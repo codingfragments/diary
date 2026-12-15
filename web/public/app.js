@@ -12,6 +12,8 @@ const state = {
   dirty: false,
   previewObjectUrl: null,
   previewTimer: null,
+  previewSeq: 0,
+  previewAbort: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -57,8 +59,17 @@ function formatBytes(n) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+// Typst-compatible defaults: omitted include flags default to true!
 function computeClientBreakdown(cfg) {
   const inc = cfg.options?.include || {};
+  const incYear = inc.year ?? true;
+  const incProjects = inc.projects ?? true;
+  const incAreas = inc.areas ?? true;
+  const incMonths = inc.months ?? true;
+  const incWeeks = inc.weeks ?? true;
+  const incDays = inc.days ?? true;
+  const incNotesPool = inc.notes_pool ?? true;
+
   const year = cfg.year || 2027;
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const totalDays = leap ? 366 : 365;
@@ -76,20 +87,20 @@ function computeClientBreakdown(cfg) {
   let weeks = 0;
   for (let cur = firstMon; cur <= dec31; cur += 7 * 86400 * 1000) weeks++;
 
-  const yearP = inc.year ? 1 : 0;
+  const yearP = incYear ? 1 : 0;
   const projSlots = (cfg.projects?.items?.length || 0) + Math.max(0, cfg.projects?.spares || 0);
-  const projP = inc.projects && projSlots > 0 ? 1 + projSlots * (1 + Math.max(0, cfg.projects?.notes_per_item || 0)) : 0;
+  const projP = incProjects && projSlots > 0 ? 1 + projSlots * (1 + Math.max(0, cfg.projects?.notes_per_item || 0)) : 0;
   const areaSlots = (cfg.areas?.items?.length || 0) + Math.max(0, cfg.areas?.spares || 0);
-  const areaP = inc.areas && areaSlots > 0 ? 1 + areaSlots * (1 + Math.max(0, cfg.areas?.notes_per_item || 0)) : 0;
-  const monthP = inc.months ? 12 : 0;
-  const weekP = inc.weeks ? weeks : 0;
-  const dayP = inc.days ? weekdays + weekends : 0;
-  const wdNotesP = inc.days && cfg.options?.weekday_notes_page ? weekdays : 0;
+  const areaP = incAreas && areaSlots > 0 ? 1 + areaSlots * (1 + Math.max(0, cfg.areas?.notes_per_item || 0)) : 0;
+  const monthP = incMonths ? 12 : 0;
+  const weekP = incWeeks ? weeks : 0;
+  const dayP = incDays ? weekdays + weekends : 0;
+  const wdNotesP = incDays && cfg.options?.weekday_notes_page ? weekdays : 0;
   const poolCount =
     Math.max(0, cfg.notes_pool?.dotted || 0) +
     Math.max(0, cfg.notes_pool?.lined || 0) +
     Math.max(0, cfg.notes_pool?.blank || 0);
-  const notesP = inc.notes_pool && poolCount > 0 ? (cfg.notes_pool?.index !== false ? 1 : 0) + poolCount : 0;
+  const notesP = incNotesPool && poolCount > 0 ? (cfg.notes_pool?.index !== false ? 1 : 0) + poolCount : 0;
   const customP = (cfg.options?.custom_pages || []).filter((c) => c.enabled !== false).length;
 
   return {
@@ -104,6 +115,12 @@ function computeClientBreakdown(cfg) {
     custom_pages: customP,
     total: yearP + projP + areaP + monthP + weekP + dayP + wdNotesP + notesP + customP,
   };
+}
+
+function resetPreviewSelectionFallback() {
+  state.selectedPage = "day-weekday";
+  const hit = state.pageCatalog.find((p) => p.id === "day-weekday");
+  $("#preview-title").textContent = hit ? hit.label : "Weekday (Fri 15 Jan)";
 }
 
 function markDirty() {
@@ -129,6 +146,11 @@ function schedulePreview() {
 
 async function renderPreview() {
   if (!state.config) return;
+  const seq = ++state.previewSeq;
+  if (state.previewAbort) state.previewAbort.abort();
+  const controller = new AbortController();
+  state.previewAbort = controller;
+
   const loading = $("#preview-loading");
   const errBox = $("#preview-error");
   const img = $("#preview-img");
@@ -139,6 +161,7 @@ async function renderPreview() {
   try {
     const res = await fetch("/api/preview", {
       method: "POST",
+      signal: controller.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         profile: state.previewProfile,
@@ -146,22 +169,36 @@ async function renderPreview() {
         config: state.config,
       }),
     });
+    if (seq !== state.previewSeq) return;
     if (!res.ok) {
       const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
       throw new Error((data.errors && data.errors.join("\n")) || data.error || "Preview failed");
     }
     const blob = await res.blob();
+    if (seq !== state.previewSeq) return;
     if (state.previewObjectUrl) URL.revokeObjectURL(state.previewObjectUrl);
     state.previewObjectUrl = URL.createObjectURL(blob);
     img.src = state.previewObjectUrl;
     img.classList.remove("hidden");
   } catch (err) {
+    if (err?.name === "AbortError" || seq !== state.previewSeq) return;
     img.classList.add("hidden");
     errBox.textContent = String(err.message || err);
     errBox.classList.remove("hidden");
   } finally {
-    loading.classList.add("hidden");
+    if (seq === state.previewSeq) loading.classList.add("hidden");
   }
+}
+
+function renderAllConfigEditors() {
+  $("#opt-weekday-notes").checked = !!state.config.options?.weekday_notes_page;
+  $("#opt-weekend-lighter").checked = state.config.options?.weekend_lighter !== false;
+  updatePageCountBadges();
+  renderCustomPages();
+  renderCatalog();
+  renderAreasEditor();
+  renderProjectsEditor();
+  renderNotesAndTemplateFields();
 }
 
 function renderSectionsList(bd) {
@@ -180,9 +217,9 @@ function renderSectionsList(bd) {
   for (const r of rows) {
     const cb = el("input", {
       type: "checkbox",
-      checked: !!inc[r.key],
+      checked: inc[r.key] ?? true,
       onchange: (e) => {
-        inc[r.key] = e.target.checked;
+        state.config.options.include[r.key] = e.target.checked;
         markDirty();
       },
     });
@@ -208,7 +245,12 @@ function renderCustomPages() {
       type: "checkbox",
       checked: cp.enabled !== false,
       onchange: (e) => {
-        cp.enabled = e.target.checked;
+        const cur = state.config.options.custom_pages[idx];
+        if (!cur) return;
+        cur.enabled = e.target.checked;
+        if (!cur.enabled && state.selectedPage === `custom:${cur.slug}`) {
+          resetPreviewSelectionFallback();
+        }
         renderCatalog();
         markDirty();
       },
@@ -217,7 +259,12 @@ function renderCustomPages() {
       type: "text",
       value: cp.title,
       onchange: (e) => {
-        cp.title = e.target.value.trim() || cp.title;
+        const cur = state.config.options.custom_pages[idx];
+        if (!cur) return;
+        cur.title = e.target.value.trim() || cur.title;
+        if (state.selectedPage === `custom:${cur.slug}`) {
+          $("#preview-title").textContent = cur.title;
+        }
         renderCatalog();
         markDirty();
       },
@@ -226,7 +273,9 @@ function renderCustomPages() {
       "select",
       {
         onchange: (e) => {
-          cp.style = e.target.value;
+          const cur = state.config.options.custom_pages[idx];
+          if (!cur) return;
+          cur.style = e.target.value;
           markDirty();
         },
       },
@@ -236,8 +285,10 @@ function renderCustomPages() {
       class: "btn danger small",
       text: "×",
       onclick: () => {
-        list.splice(idx, 1);
-        if (state.selectedPage === `custom:${cp.slug}`) state.selectedPage = "day-weekday";
+        const removed = state.config.options.custom_pages.splice(idx, 1)[0];
+        if (removed && state.selectedPage === `custom:${removed.slug}`) {
+          resetPreviewSelectionFallback();
+        }
         renderCustomPages();
         renderCatalog();
         markDirty();
@@ -263,7 +314,6 @@ function renderCatalog() {
     );
   }
 
-  // Also sync request target dropdown
   const reqTarget = $("#req-target");
   const prevTarget = reqTarget.value;
   reqTarget.innerHTML = "";
@@ -299,7 +349,6 @@ function renderAreasEditor() {
   $("#areas-spares").value = state.config.areas.spares;
   $("#areas-notes").value = state.config.areas.notes_per_item;
 
-  // Sync new project area dropdown
   const newProjArea = $("#new-proj-area");
   newProjArea.innerHTML = "";
   newProjArea.appendChild(el("option", { value: "", text: "(No area)" }));
@@ -314,9 +363,11 @@ function renderAreasEditor() {
       value: a.slug,
       title: "Label slug (a-z, 0-9, -)",
       onchange: (e) => {
-        const oldSlug = a.slug;
+        const cur = state.config.areas.items[idx];
+        if (!cur) return;
+        const oldSlug = cur.slug;
         const nextSlug = slugify(e.target.value);
-        a.slug = nextSlug;
+        cur.slug = nextSlug;
         e.target.value = nextSlug;
         for (const p of state.config.projects.items) {
           if (p.area === oldSlug) p.area = nextSlug;
@@ -330,7 +381,9 @@ function renderAreasEditor() {
       type: "text",
       value: a.title,
       onchange: (e) => {
-        a.title = e.target.value.trim() || a.title;
+        const cur = state.config.areas.items[idx];
+        if (!cur) return;
+        cur.title = e.target.value.trim() || cur.title;
         renderProjectsEditor();
         markDirty();
       },
@@ -339,10 +392,11 @@ function renderAreasEditor() {
       class: "btn danger small",
       text: "×",
       onclick: () => {
-        const removed = a.slug;
-        areas.splice(idx, 1);
-        for (const p of state.config.projects.items) {
-          if (p.area === removed) p.area = null;
+        const removed = state.config.areas.items.splice(idx, 1)[0];
+        if (removed) {
+          for (const p of state.config.projects.items) {
+            if (p.area === removed.slug) p.area = null;
+          }
         }
         renderAreasEditor();
         renderProjectsEditor();
@@ -368,8 +422,10 @@ function renderProjectsEditor() {
       value: p.slug,
       title: "Label slug (a-z, 0-9, -)",
       onchange: (e) => {
-        p.slug = slugify(e.target.value);
-        e.target.value = p.slug;
+        const cur = state.config.projects.items[idx];
+        if (!cur) return;
+        cur.slug = slugify(e.target.value);
+        e.target.value = cur.slug;
         markDirty();
       },
     });
@@ -377,7 +433,9 @@ function renderProjectsEditor() {
       type: "text",
       value: p.title,
       onchange: (e) => {
-        p.title = e.target.value.trim() || p.title;
+        const cur = state.config.projects.items[idx];
+        if (!cur) return;
+        cur.title = e.target.value.trim() || cur.title;
         markDirty();
       },
     });
@@ -385,7 +443,9 @@ function renderProjectsEditor() {
       "select",
       {
         onchange: (e) => {
-          p.area = e.target.value || null;
+          const cur = state.config.projects.items[idx];
+          if (!cur) return;
+          cur.area = e.target.value || null;
           markDirty();
         },
       },
@@ -398,7 +458,7 @@ function renderProjectsEditor() {
       class: "btn danger small",
       text: "×",
       onclick: () => {
-        projects.splice(idx, 1);
+        state.config.projects.items.splice(idx, 1);
         renderProjectsEditor();
         markDirty();
       },
@@ -414,12 +474,12 @@ function renderNotesAndTemplateFields() {
   $("#pool-blank").value = cfg.notes_pool.blank;
   $("#pool-index").checked = cfg.notes_pool.index !== false;
 
-  const sched = (cfg.templates.day_weekday.left || []).find((b) => b.type === "schedule") || {};
-  const top3 = (cfg.templates.day_weekday.right || []).find((b) => b.type === "top_priorities") || {};
-  const dayTasks = (cfg.templates.day_weekday.right || []).find((b) => b.type === "task_list") || {};
-  const weTasks = (cfg.templates.day_weekend.top || []).find((b) => b.type === "task_list") || {};
-  const habits = (cfg.templates.week.blocks || []).find((b) => b.type === "habit_tracker") || {};
-  const mGoals = (cfg.templates.month.blocks || []).find((b) => b.type === "month_goals") || {};
+  const sched = (cfg.templates?.day_weekday?.left || []).find((b) => b.type === "schedule") || {};
+  const top3 = (cfg.templates?.day_weekday?.right || []).find((b) => b.type === "top_priorities") || {};
+  const dayTasks = (cfg.templates?.day_weekday?.right || []).find((b) => b.type === "task_list") || {};
+  const weTasks = (cfg.templates?.day_weekend?.top || []).find((b) => b.type === "task_list") || {};
+  const habits = (cfg.templates?.week?.blocks || []).find((b) => b.type === "habit_tracker") || {};
+  const mGoals = (cfg.templates?.month?.blocks || []).find((b) => b.type === "month_goals") || {};
 
   $("#tmpl-sched-start").value = sched.start_hour ?? 7;
   $("#tmpl-sched-end").value = sched.end_hour ?? 21;
@@ -453,7 +513,7 @@ function renderFixedDates() {
           class: "btn danger small",
           text: "×",
           onclick: () => {
-            list.splice(idx, 1);
+            state.config.fixed_dates.splice(idx, 1);
             renderFixedDates();
             markDirty();
           },
@@ -475,7 +535,7 @@ function renderProfileEditor(name) {
       type: "color",
       value: prof.colors[key],
       oninput: (e) => {
-        prof.colors[key] = e.target.value;
+        state.profiles[name].colors[key] = e.target.value;
         hexIn.value = e.target.value;
       },
     });
@@ -484,8 +544,9 @@ function renderProfileEditor(name) {
       class: "mono",
       value: prof.colors[key],
       onchange: (e) => {
-        prof.colors[key] = e.target.value.trim();
-        if (/^#[0-9a-fA-F]{6}$/.test(prof.colors[key])) picker.value = prof.colors[key];
+        const val = e.target.value.trim();
+        state.profiles[name].colors[key] = val;
+        if (/^#[0-9a-fA-F]{6}$/.test(val)) picker.value = val;
       },
     });
     colorSection.appendChild(el("div", { class: "color-row" }, [el("span", { class: "mono small", text: key }), picker, hexIn]));
@@ -500,7 +561,7 @@ function renderProfileEditor(name) {
       max: "4",
       value: prof.strokes_pt[key],
       onchange: (e) => {
-        prof.strokes_pt[key] = Number(e.target.value);
+        state.profiles[name].strokes_pt[key] = Number(e.target.value);
       },
     });
     strokesGrid.appendChild(el("label", { class: "field" }, [`${key} (pt)`, inp]));
@@ -515,7 +576,7 @@ function renderProfileEditor(name) {
       max: "80",
       value: prof.margins_pt[key],
       onchange: (e) => {
-        prof.margins_pt[key] = Number(e.target.value);
+        state.profiles[name].margins_pt[key] = Number(e.target.value);
       },
     });
     marginsGrid.appendChild(el("label", { class: "field" }, [`margin ${key} (pt)`, inp]));
@@ -526,6 +587,31 @@ function renderProfileEditor(name) {
   container.appendChild(strokesGrid);
   container.appendChild(el("div", { class: "catalog-group-title", text: "Margins (Calibrated)" }));
   container.appendChild(marginsGrid);
+}
+
+// Targeted refreshers so builds/feedback/requests NEVER overwrite unsaved state.config drafts!
+async function refreshBuilds() {
+  const res = await fetch("/api/builds");
+  if (res.ok) {
+    state.builds = (await res.json()).builds;
+    renderBuildsHistory();
+  }
+}
+
+async function refreshRequests() {
+  const res = await fetch("/api/requests");
+  if (res.ok) {
+    state.requests = (await res.json()).requests;
+    renderRequests();
+  }
+}
+
+async function refreshFeedback() {
+  const res = await fetch("/api/feedback");
+  if (res.ok) {
+    state.feedback = (await res.json()).feedback;
+    renderFeedback();
+  }
 }
 
 function renderRequests() {
@@ -583,10 +669,12 @@ function renderRequests() {
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || "LLM run failed");
           showToast(`Iteration ${data.request.iterations.length} complete (${data.request.status})`);
-          await refreshState();
+          await refreshRequests();
+          if (!state.dirty) await loadInitialState();
+          else renderPreview();
         } catch (err) {
           showToast(String(err.message || err), true);
-          await refreshState();
+          await refreshRequests();
         }
       },
     });
@@ -597,7 +685,7 @@ function renderRequests() {
         const res = await fetch(`/api/requests/${r.id}/accept`, { method: "POST" });
         if (res.ok) {
           showToast("Request marked applied");
-          await refreshState();
+          await refreshRequests();
         }
       },
     });
@@ -609,8 +697,10 @@ function renderRequests() {
         const data = await res.json();
         if (!res.ok) showToast(data.error || "Revert failed", true);
         else {
-          showToast("Files restored to pre-request snapshot");
-          await refreshState();
+          showToast(`Restored ${data.restoredFiles.length} file(s)`);
+          await refreshRequests();
+          if (!state.dirty) await loadInitialState();
+          else renderPreview();
         }
       },
     });
@@ -646,7 +736,7 @@ function renderFeedback() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status: f.status === "open" ? "resolved" : "open" }),
         });
-        await refreshState();
+        await refreshFeedback();
       },
     });
     const delBtn = el("button", {
@@ -654,7 +744,7 @@ function renderFeedback() {
       text: "Delete",
       onclick: async () => {
         await fetch(`/api/feedback/${f.id}`, { method: "DELETE" });
-        await refreshState();
+        await refreshFeedback();
       },
     });
     container.appendChild(
@@ -723,12 +813,13 @@ async function saveConfig() {
   state.config = data.config;
   state.dirty = false;
   $("#dirty-badge").classList.add("hidden");
-  updatePageCountBadges();
+  // Re-render ALL config-bound editors so handlers bind cleanly to the saved config object
+  renderAllConfigEditors();
   showToast(`Saved config/2027.yaml (${data.breakdown.total} pages)`);
   return true;
 }
 
-async function refreshState() {
+async function loadInitialState() {
   const res = await fetch("/api/state");
   const data = await res.json();
   state.config = data.config;
@@ -740,15 +831,7 @@ async function refreshState() {
   state.dirty = false;
   $("#dirty-badge").classList.add("hidden");
 
-  $("#opt-weekday-notes").checked = !!state.config.options?.weekday_notes_page;
-  $("#opt-weekend-lighter").checked = state.config.options?.weekend_lighter !== false;
-
-  updatePageCountBadges();
-  renderCustomPages();
-  renderCatalog();
-  renderAreasEditor();
-  renderProjectsEditor();
-  renderNotesAndTemplateFields();
+  renderAllConfigEditors();
   renderProfileEditor("manta");
   renderProfileEditor("rmpro");
   renderRequests();
@@ -758,7 +841,6 @@ async function refreshState() {
 }
 
 function wireEvents() {
-  // Tabs
   $$(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       $$(".tab").forEach((b) => b.classList.remove("active"));
@@ -768,7 +850,6 @@ function wireEvents() {
     });
   });
 
-  // Preview profile toggle
   $$(".seg").forEach((btn) => {
     btn.addEventListener("click", () => {
       $$(".seg").forEach((b) => b.classList.remove("active"));
@@ -781,13 +862,20 @@ function wireEvents() {
   $("#btn-refresh-preview").addEventListener("click", () => renderPreview());
   $("#btn-request-this-page").addEventListener("click", () => {
     $("#req-kind").value = "change";
+    $("#req-target-wrap").classList.remove("hidden");
+    $("#req-new-slug-wrap").classList.add("hidden");
     $("#req-target").value = state.selectedPage;
     $("#req-profile").value = state.previewProfile;
     $$(".tab").find((b) => b.dataset.tab === "studio")?.click();
     $("#req-title").focus();
   });
 
-  // Diary options
+  $("#req-kind").addEventListener("change", (e) => {
+    const isNew = e.target.value === "new_page";
+    $("#req-target-wrap").classList.toggle("hidden", isNew);
+    $("#req-new-slug-wrap").classList.toggle("hidden", !isNew);
+  });
+
   $("#opt-weekday-notes").addEventListener("change", (e) => {
     state.config.options.weekday_notes_page = e.target.checked;
     markDirty();
@@ -797,7 +885,6 @@ function wireEvents() {
     markDirty();
   });
 
-  // Custom pages
   $("#btn-add-custom").addEventListener("click", () => {
     const title = $("#new-custom-title").value.trim();
     if (!title) return;
@@ -813,13 +900,13 @@ function wireEvents() {
     markDirty();
   });
 
-  // Areas & Projects add / counts
   $("#areas-spares").addEventListener("change", (e) => {
     state.config.areas.spares = Math.max(0, parseInt(e.target.value || "0", 10));
     markDirty();
   });
   $("#areas-notes").addEventListener("change", (e) => {
-    state.config.areas.notes_per_item = Math.max(0, parseInt(e.target.value || "0", 10));
+    state.config.areas.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.areas.notes_per_item;
     markDirty();
   });
   $("#btn-add-area").addEventListener("click", () => {
@@ -841,7 +928,8 @@ function wireEvents() {
     markDirty();
   });
   $("#projects-notes").addEventListener("change", (e) => {
-    state.config.projects.notes_per_item = Math.max(0, parseInt(e.target.value || "0", 10));
+    state.config.projects.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.projects.notes_per_item;
     markDirty();
   });
   $("#btn-add-proj").addEventListener("click", () => {
@@ -858,7 +946,6 @@ function wireEvents() {
     markDirty();
   });
 
-  // Notes pool & templates
   $("#pool-dotted").addEventListener("change", (e) => {
     state.config.notes_pool.dotted = Math.max(0, parseInt(e.target.value || "0", 10));
     markDirty();
@@ -877,12 +964,12 @@ function wireEvents() {
   });
 
   const syncTemplates = () => {
-    const sched = state.config.templates.day_weekday.left.find((b) => b.type === "schedule");
-    const top3 = state.config.templates.day_weekday.right.find((b) => b.type === "top_priorities");
-    const dayTasks = state.config.templates.day_weekday.right.find((b) => b.type === "task_list");
-    const weTasks = state.config.templates.day_weekend.top.find((b) => b.type === "task_list");
-    const habits = state.config.templates.week.blocks.find((b) => b.type === "habit_tracker");
-    const mGoals = state.config.templates.month.blocks.find((b) => b.type === "month_goals");
+    const sched = state.config.templates?.day_weekday?.left?.find((b) => b.type === "schedule");
+    const top3 = state.config.templates?.day_weekday?.right?.find((b) => b.type === "top_priorities");
+    const dayTasks = state.config.templates?.day_weekday?.right?.find((b) => b.type === "task_list");
+    const weTasks = state.config.templates?.day_weekend?.top?.find((b) => b.type === "task_list");
+    const habits = state.config.templates?.week?.blocks?.find((b) => b.type === "habit_tracker");
+    const mGoals = state.config.templates?.month?.blocks?.find((b) => b.type === "month_goals");
     if (sched) {
       sched.start_hour = parseInt($("#tmpl-sched-start").value || "7", 10);
       sched.end_hour = parseInt($("#tmpl-sched-end").value || "21", 10);
@@ -919,7 +1006,6 @@ function wireEvents() {
     markDirty();
   });
 
-  // Save config & profiles
   $("#btn-save-config").addEventListener("click", () => saveConfig());
   $$("[data-save-profile]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -932,21 +1018,24 @@ function wireEvents() {
       const data = await res.json();
       if (!res.ok) showToast((data.errors && data.errors.join("; ")) || data.error || "Profile save failed", true);
       else {
+        state.profiles[name] = data.profile;
+        renderProfileEditor(name);
         showToast(`Saved profiles/${name}.yaml`);
         renderPreview();
       }
     });
   });
 
-  // LLM Request creation
   $("#form-new-request").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const kind = $("#req-kind").value;
+    const targetPage = kind === "new_page" ? slugify($("#req-new-slug").value || $("#req-title").value) : $("#req-target").value;
     const res = await fetch("/api/requests", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        kind: $("#req-kind").value,
-        targetPage: $("#req-target").value,
+        kind,
+        targetPage,
         profile: $("#req-profile").value,
         title: $("#req-title").value.trim(),
         prompt: $("#req-prompt").value.trim(),
@@ -959,11 +1048,11 @@ function wireEvents() {
     }
     $("#req-title").value = "";
     $("#req-prompt").value = "";
+    $("#req-new-slug").value = "";
     showToast("Request created — click Run LLM Loop to iterate");
-    await refreshState();
+    await refreshRequests();
   });
 
-  // Feedback form
   $("#form-feedback").addEventListener("submit", async (e) => {
     e.preventDefault();
     const res = await fetch("/api/feedback", {
@@ -987,11 +1076,10 @@ function wireEvents() {
     $("#fb-details").value = "";
     $("#fb-page").value = "";
     showToast("Feedback logged");
-    await refreshState();
+    await refreshFeedback();
   });
   $("#fb-filter").addEventListener("change", () => renderFeedback());
 
-  // Build Modal
   const openModal = () => {
     updatePageCountBadges();
     renderBuildsHistory();
@@ -1028,7 +1116,8 @@ function wireEvents() {
       if (!res.ok) throw new Error(data.error || "Build failed");
       status.textContent = `Build ${data.build.id} complete: ${data.build.pageCount} pages in ${(data.build.durationMs / 1000).toFixed(1)}s (parity OK).`;
       showToast("PDFs ready for download!");
-      await refreshState();
+      // Preserve any unsaved draft in state.config — refresh ONLY builds history!
+      await refreshBuilds();
     } catch (err) {
       status.className = "build-status error";
       status.textContent = String(err.message || err);
@@ -1040,4 +1129,4 @@ function wireEvents() {
 }
 
 wireEvents();
-refreshState().catch((err) => showToast(`Failed to load studio: ${err}`, true));
+loadInitialState().catch((err) => showToast(`Failed to load studio: ${err}`, true));

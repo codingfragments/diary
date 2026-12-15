@@ -10,6 +10,7 @@ import {
   PAGE_CATALOG,
   computePageBreakdown,
   isValidSlug,
+  normalizeConfig,
   validateConfig,
   validateProfile,
   type PlannerConfig,
@@ -81,6 +82,13 @@ export interface BuildRecord {
   log: string;
 }
 
+interface RequestSnapshot {
+  trackedRoots: string[];
+  beforeHashes: Record<string, string>; // relPath -> sha256
+  touchedFiles: string[];               // files created or modified by this request
+  afterHashes: Record<string, string>;  // relPath -> sha256 after last iteration of this request
+}
+
 async function runCmd(
   argv: string[],
   cwd: string,
@@ -121,12 +129,24 @@ async function atomicWrite(filePath: string, content: string): Promise<void> {
   await rename(tmp, filePath);
 }
 
-async function readJsonFile<T>(filePath: string, fallback: T): Promise<T> {
+// Strict JSON reader: returns fallback ONLY on ENOENT, throws on malformed JSON or I/O errors.
+async function readJsonStore<T>(filePath: string, fallback: T): Promise<T> {
   try {
     const raw = await readFile(filePath, "utf8");
     return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
+  } catch (err: any) {
+    if (err && err.code === "ENOENT") return fallback;
+    throw new Error(`Failed reading JSON store ${path.basename(filePath)}: ${err?.message ?? err}`);
+  }
+}
+
+async function sha256File(filePath: string): Promise<string | null> {
+  try {
+    const data = await readFile(filePath);
+    return crypto.createHash("sha256").update(data).digest("hex");
+  } catch (err: any) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
   }
 }
 
@@ -179,6 +199,27 @@ async function listRelativeFiles(dir: string, base = ""): Promise<string[]> {
   return out;
 }
 
+// Per-key async promise queue for serializing JSON read-modify-write stores without losing updates.
+function createKeyedMutex() {
+  const chains = new Map<string, Promise<unknown>>();
+  return async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = chains.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((res) => {
+      release = res;
+    });
+    const combined = prev.then(() => next);
+    chains.set(key, combined);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (chains.get(key) === combined) chains.delete(key);
+    }
+  };
+}
+
 export function createApp(repoRoot: string) {
   const publicDir = path.resolve(repoRoot, "web", "public");
   const studioDir = path.resolve(repoRoot, "studio");
@@ -190,8 +231,11 @@ export function createApp(repoRoot: string) {
   const requestsPath = path.join(studioDir, "requests.json");
   const configPath = path.join(repoRoot, "config", "2027.yaml");
 
+  const withStoreLock = createKeyedMutex();
+
+  // Synchronous non-reentrant workspace locks (acquired before any await, released in finally).
+  let workspaceBusy = false; // covers LLM runs, reverts, config/profile writes
   let buildBusy = false;
-  let llmBusy = false;
 
   async function ensureStudioDirs() {
     await Promise.all([
@@ -204,7 +248,7 @@ export function createApp(repoRoot: string) {
 
   async function loadConfig(): Promise<PlannerConfig> {
     const raw = await readFile(configPath, "utf8");
-    return Bun.YAML.parse(raw) as PlannerConfig;
+    return normalizeConfig(Bun.YAML.parse(raw));
   }
 
   async function loadProfile(name: string): Promise<Record<string, unknown>> {
@@ -219,8 +263,12 @@ export function createApp(repoRoot: string) {
     const records: BuildRecord[] = [];
     for (const d of dirs) {
       if (!d.isDirectory()) continue;
-      const meta = await readJsonFile<BuildRecord | null>(path.join(buildsDir, d.name, "meta.json"), null);
-      if (meta) records.push(meta);
+      try {
+        const meta = await readJsonStore<BuildRecord | null>(path.join(buildsDir, d.name, "meta.json"), null);
+        if (meta) records.push(meta);
+      } catch {
+        // skip corrupted partial build dir
+      }
     }
     records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return records.slice(0, 20);
@@ -231,7 +279,7 @@ export function createApp(repoRoot: string) {
     if (pageType.startsWith("custom:")) {
       const slug = pageType.slice(7);
       if (!isValidSlug(slug)) return false;
-      return (cfg.options?.custom_pages ?? []).some((c) => c.slug === slug && c.enabled !== false);
+      return cfg.options.custom_pages.some((c) => c.slug === slug && c.enabled !== false);
     }
     return false;
   }
@@ -292,59 +340,103 @@ export function createApp(repoRoot: string) {
     }
   }
 
-  // Backup editable Typst & config files before an LLM loop run so Revert is 100% deterministic.
-  async function snapshotForRequest(reqId: string): Promise<void> {
-    const dest = path.join(backupsDir, reqId);
-    try {
-      await stat(path.join(dest, "snapshot.json"));
-      return; // baseline already captured before iteration 1
-    } catch {
-      // create fresh snapshot
-    }
-    await mkdir(dest, { recursive: true });
-    const trackedRoots = ["pages", "lib", "profiles"];
-    const singleFiles = ["config/2027.yaml", "planner.typ"];
+  async function scanWorkspaceHashes(trackedRoots: string[], singleFiles: string[]): Promise<Record<string, string>> {
     const files: string[] = [...singleFiles];
     for (const r of trackedRoots) {
       const sub = await listRelativeFiles(path.join(repoRoot, r));
       for (const rel of sub) files.push(`${r}/${rel}`);
     }
+    const hashes: Record<string, string> = {};
     for (const rel of files) {
+      const h = await sha256File(path.join(repoRoot, rel));
+      if (h) hashes[rel] = h;
+    }
+    return hashes;
+  }
+
+  // Capture per-request baseline hashes + file backups (only once before iteration 1).
+  async function ensureRequestSnapshot(reqId: string): Promise<RequestSnapshot> {
+    const dest = path.join(backupsDir, reqId);
+    const snapPath = path.join(dest, "snapshot.json");
+    const existing = await readJsonStore<RequestSnapshot | null>(snapPath, null);
+    if (existing) return existing;
+
+    const trackedRoots = ["pages", "lib", "profiles"];
+    const singleFiles = ["config/2027.yaml", "planner.typ"];
+    const beforeHashes = await scanWorkspaceHashes(trackedRoots, singleFiles);
+
+    await mkdir(dest, { recursive: true });
+    for (const rel of Object.keys(beforeHashes)) {
       const src = path.join(repoRoot, rel);
       const out = path.join(dest, "files", rel);
       await mkdir(path.dirname(out), { recursive: true });
       await copyFile(src, out);
     }
-    await atomicWrite(path.join(dest, "snapshot.json"), JSON.stringify({ files, trackedRoots }, null, 2));
+
+    const snap: RequestSnapshot = {
+      trackedRoots,
+      beforeHashes,
+      touchedFiles: [],
+      afterHashes: { ...beforeHashes },
+    };
+    await atomicWrite(snapPath, JSON.stringify(snap, null, 2));
+    return snap;
   }
 
-  async function revertRequestSnapshot(reqId: string): Promise<boolean> {
-    const dest = path.join(backupsDir, reqId);
-    const snap = await readJsonFile<{ files: string[]; trackedRoots: string[] } | null>(
-      path.join(dest, "snapshot.json"),
-      null,
-    );
-    if (!snap) return false;
-
-    const origSet = new Set(snap.files);
-    // Delete any new files created inside pages/, lib/, profiles/ during LLM run
-    for (const r of snap.trackedRoots) {
-      const cur = await listRelativeFiles(path.join(repoRoot, r));
-      for (const rel of cur) {
-        const fullRel = `${r}/${rel}`;
-        if (!origSet.has(fullRel)) {
-          await rm(path.join(repoRoot, fullRel), { force: true });
-        }
+  // Record exactly which files changed during an iteration and their post-iteration hashes.
+  async function recordPostIterationHashes(reqId: string, snap: RequestSnapshot): Promise<RequestSnapshot> {
+    const singleFiles = ["config/2027.yaml", "planner.typ"];
+    const current = await scanWorkspaceHashes(snap.trackedRoots, singleFiles);
+    const touched = new Set<string>(snap.touchedFiles);
+    const allKeys = new Set([...Object.keys(snap.beforeHashes), ...Object.keys(current)]);
+    for (const rel of allKeys) {
+      if (snap.beforeHashes[rel] !== current[rel]) {
+        touched.add(rel);
       }
     }
-    // Restore original files
-    for (const rel of snap.files) {
-      const bak = path.join(dest, "files", rel);
-      const target = path.join(repoRoot, rel);
-      await mkdir(path.dirname(target), { recursive: true });
-      await copyFile(bak, target);
+    snap.touchedFiles = [...touched].sort();
+    snap.afterHashes = current;
+    await atomicWrite(path.join(backupsDir, reqId, "snapshot.json"), JSON.stringify(snap, null, 2));
+    return snap;
+  }
+
+  // Safe scoped revert: only restores files touched by this request, and refuses (409) if any touched
+  // file was modified externally since this request's last iteration.
+  async function revertRequestSnapshot(
+    reqId: string,
+  ): Promise<{ ok: true; restoredFiles: string[] } | { ok: false; status: number; error: string; conflicts?: string[] }> {
+    const dest = path.join(backupsDir, reqId);
+    const snap = await readJsonStore<RequestSnapshot | null>(path.join(dest, "snapshot.json"), null);
+    if (!snap) return { ok: false, status: 404, error: "No backup snapshot found for this request" };
+
+    const conflicts: string[] = [];
+    for (const rel of snap.touchedFiles) {
+      const curHash = await sha256File(path.join(repoRoot, rel));
+      const expectedAfter = snap.afterHashes[rel] ?? null;
+      if (curHash !== expectedAfter) {
+        conflicts.push(rel);
+      }
     }
-    return true;
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Refusing revert: files were modified after this request (${conflicts.join(", ")})`,
+        conflicts,
+      };
+    }
+
+    for (const rel of snap.touchedFiles) {
+      const target = path.join(repoRoot, rel);
+      if (rel in snap.beforeHashes) {
+        const bak = path.join(dest, "files", rel);
+        await mkdir(path.dirname(target), { recursive: true });
+        await copyFile(bak, target);
+      } else {
+        await rm(target, { force: true });
+      }
+    }
+    return { ok: true, restoredFiles: snap.touchedFiles };
   }
 
   async function handleRequest(req: Request): Promise<Response> {
@@ -360,8 +452,8 @@ export function createApp(repoRoot: string) {
           loadProfile("manta"),
           loadProfile("rmpro"),
           listBuilds(),
-          readJsonFile<PageRequest[]>(requestsPath, []),
-          readJsonFile<FeedbackItem[]>(feedbackPath, []),
+          readJsonStore<PageRequest[]>(requestsPath, []),
+          readJsonStore<FeedbackItem[]>(feedbackPath, []),
         ]);
         return jsonRes({
           config,
@@ -371,22 +463,33 @@ export function createApp(repoRoot: string) {
           builds,
           requests,
           feedback,
-          locks: { buildBusy, llmBusy },
+          locks: { buildBusy, llmBusy: workspaceBusy },
         });
+      }
+
+      // ---------- API: BUILDS LIST ----------
+      if (req.method === "GET" && pathname === "/api/builds") {
+        return jsonRes({ builds: await listBuilds() });
       }
 
       // ---------- API: SAVE CONFIG ----------
       if (req.method === "PUT" && pathname === "/api/config") {
-        const body = await req.json();
-        const check = validateConfig(body);
-        if (!check.ok) return jsonRes({ error: "Invalid configuration", errors: check.errors }, 400);
-        const yamlOut = `# Diary 2027 configuration (managed via Diary Studio or edited by hand)\n${Bun.YAML.stringify(check.config, null, 2)}\n`;
-        await atomicWrite(configPath, yamlOut);
-        return jsonRes({
-          ok: true,
-          config: check.config,
-          breakdown: computePageBreakdown(check.config),
-        });
+        if (workspaceBusy) return jsonRes({ error: "Workspace is busy (LLM run or revert in progress)" }, 409);
+        workspaceBusy = true;
+        try {
+          const body = await req.json();
+          const check = validateConfig(body);
+          if (!check.ok) return jsonRes({ error: "Invalid configuration", errors: check.errors }, 400);
+          const yamlOut = `# Diary 2027 configuration (managed via Diary Studio or edited by hand)\n${Bun.YAML.stringify(check.config, null, 2)}\n`;
+          await atomicWrite(configPath, yamlOut);
+          return jsonRes({
+            ok: true,
+            config: check.config,
+            breakdown: computePageBreakdown(check.config),
+          });
+        } finally {
+          workspaceBusy = false;
+        }
       }
 
       // ---------- API: SAVE PROFILE ----------
@@ -394,15 +497,21 @@ export function createApp(repoRoot: string) {
       if (req.method === "PUT" && profMatch) {
         const name = profMatch[1]!;
         if (!VALID_PROFILES.has(name)) return jsonRes({ error: "Unknown profile" }, 404);
-        const body = await req.json();
-        const check = validateProfile(body);
-        if (!check.ok) return jsonRes({ error: "Invalid profile", errors: check.errors }, 400);
-        if (check.profile.name !== name) {
-          return jsonRes({ error: "Profile name mismatch" }, 400);
+        if (workspaceBusy) return jsonRes({ error: "Workspace is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const body = await req.json();
+          const check = validateProfile(body);
+          if (!check.ok) return jsonRes({ error: "Invalid profile", errors: check.errors }, 400);
+          if (check.profile.name !== name) {
+            return jsonRes({ error: "Profile name mismatch" }, 400);
+          }
+          const yamlOut = `# ${check.profile.device} profile (managed via Diary Studio)\n${Bun.YAML.stringify(check.profile, null, 2)}\n`;
+          await atomicWrite(path.join(repoRoot, "profiles", `${name}.yaml`), yamlOut);
+          return jsonRes({ ok: true, profile: check.profile });
+        } finally {
+          workspaceBusy = false;
         }
-        const yamlOut = `# ${check.profile.device} profile (managed via Diary Studio)\n${Bun.YAML.stringify(check.profile, null, 2)}\n`;
-        await atomicWrite(path.join(repoRoot, "profiles", `${name}.yaml`), yamlOut);
-        return jsonRes({ ok: true, profile: check.profile });
       }
 
       // ---------- API: LIVE SINGLE-PAGE PREVIEW ----------
@@ -440,42 +549,45 @@ export function createApp(repoRoot: string) {
 
       // ---------- API: BUILD & DOWNLOAD PDFs ----------
       if (req.method === "POST" && pathname === "/api/build") {
-        if (buildBusy) return jsonRes({ error: "Another build is already running" }, 409);
-        const body = (await req.json()) as {
-          mode?: "full" | "sampler";
-          profiles?: string[];
-          config?: unknown;
-        };
-        const mode = body.mode === "sampler" ? "sampler" : "full";
-        const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
-        const profiles = [...new Set(requestedProfiles)].filter((p) => VALID_PROFILES.has(p));
-        if (profiles.length === 0) return jsonRes({ error: "Select at least one valid profile (manta, rmpro)" }, 400);
-
-        let cfgToUse: PlannerConfig;
-        if (body.config !== undefined) {
-          const check = validateConfig(body.config);
-          if (!check.ok) return jsonRes({ error: "Invalid config", errors: check.errors }, 400);
-          cfgToUse = check.config;
-        } else {
-          cfgToUse = await loadConfig();
+        if (buildBusy || workspaceBusy) {
+          return jsonRes({ error: "Another build or workspace edit is already running" }, 409);
         }
-
+        // Acquire synchronously before any await
         buildBusy = true;
-        const started = Date.now();
-        await ensureStudioDirs();
-        const buildId = `b-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${crypto.randomBytes(2).toString("hex")}`;
-        const bdir = path.join(buildsDir, buildId);
-        await mkdir(bdir, { recursive: true });
-        const buildCfgPath = path.join(bdir, "config.yaml");
-        await writeFile(buildCfgPath, Bun.YAML.stringify(cfgToUse, null, 2), "utf8");
-        const cfgRel = path.relative(repoRoot, buildCfgPath);
-
-        const logs: string[] = [];
-        const manifests: Record<string, Array<{ id: string; page: number }>> = {};
-        const linkCounts: Record<string, number> = {};
-        const artifacts: BuildArtifact[] = [];
-
         try {
+          const body = (await req.json()) as {
+            mode?: "full" | "sampler";
+            profiles?: string[];
+            config?: unknown;
+          };
+          const mode = body.mode === "sampler" ? "sampler" : "full";
+          const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
+          const profiles = [...new Set(requestedProfiles)].filter((p) => VALID_PROFILES.has(p));
+          if (profiles.length === 0) return jsonRes({ error: "Select at least one valid profile (manta, rmpro)" }, 400);
+
+          let cfgToUse: PlannerConfig;
+          if (body.config !== undefined) {
+            const check = validateConfig(body.config);
+            if (!check.ok) return jsonRes({ error: "Invalid config", errors: check.errors }, 400);
+            cfgToUse = check.config;
+          } else {
+            cfgToUse = await loadConfig();
+          }
+
+          const started = Date.now();
+          await ensureStudioDirs();
+          const buildId = `b-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${crypto.randomBytes(2).toString("hex")}`;
+          const bdir = path.join(buildsDir, buildId);
+          await mkdir(bdir, { recursive: true });
+          const buildCfgPath = path.join(bdir, "config.yaml");
+          await writeFile(buildCfgPath, Bun.YAML.stringify(cfgToUse, null, 2), "utf8");
+          const cfgRel = path.relative(repoRoot, buildCfgPath);
+
+          const logs: string[] = [];
+          const manifests: Record<string, Array<{ id: string; page: number }>> = {};
+          const linkCounts: Record<string, number> = {};
+          const artifacts: BuildArtifact[] = [];
+
           for (const prof of profiles) {
             const pdfName = `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
             const pdfPath = path.join(bdir, pdfName);
@@ -534,7 +646,6 @@ export function createApp(repoRoot: string) {
               kind: "pdf",
             });
 
-            // For sampler mode, also generate a crisp contact sheet PNG
             if (mode === "sampler") {
               const prevPrefix = path.join(bdir, `prev-${prof}`);
               const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], repoRoot, 60_000);
@@ -567,10 +678,31 @@ export function createApp(repoRoot: string) {
             }
           }
 
-          // Check manifest parity across selected profiles
-          let parityOk = true;
+          // Enforce full manifest invariants (matching CLI): non-empty, contiguous 1..N, unique IDs, cross-profile parity, full-build count match
           const firstProf = profiles[0]!;
           const firstManifest = manifests[firstProf] ?? [];
+          if (firstManifest.length === 0) {
+            return jsonRes({ error: "Generated manifest is empty", log: logs.join("\n") }, 500);
+          }
+          const uniqueIds = new Set(firstManifest.map((x) => x.id));
+          if (uniqueIds.size !== firstManifest.length) {
+            return jsonRes({ error: "Duplicate page label detected in manifest", log: logs.join("\n") }, 500);
+          }
+          const contiguous = firstManifest.every((x, i) => x.page === i + 1);
+          if (!contiguous) {
+            return jsonRes({ error: "Page numbering gap or overflow detected in manifest", log: logs.join("\n") }, 500);
+          }
+          if (mode === "full") {
+            const expectedTotal = computePageBreakdown(cfgToUse).total;
+            if (firstManifest.length !== expectedTotal) {
+              return jsonRes(
+                { error: `Full build produced ${firstManifest.length} pages, expected ${expectedTotal}`, log: logs.join("\n") },
+                500,
+              );
+            }
+          }
+
+          let parityOk = true;
           const firstJson = JSON.stringify(firstManifest);
           for (const prof of profiles.slice(1)) {
             if (JSON.stringify(manifests[prof]) !== firstJson) {
@@ -613,7 +745,7 @@ export function createApp(repoRoot: string) {
         }
       }
 
-      // ---------- API: DOWNLOAD BUILD ARTIFACT ----------
+      // ---------- API: STREAM BUILD ARTIFACT DOWNLOAD ----------
       const dlMatch = pathname.match(/^\/api\/builds\/([^/]+)\/([^/]+)$/);
       if (req.method === "GET" && dlMatch) {
         const buildId = dlMatch[1]!;
@@ -625,24 +757,23 @@ export function createApp(repoRoot: string) {
         if (!target.startsWith(path.resolve(buildsDir, buildId) + path.sep)) {
           return jsonRes({ error: "Forbidden" }, 403);
         }
-        try {
-          const data = await readFile(target);
-          const headers: Record<string, string> = {
-            "Content-Type": mimeFor(target),
-            "Cache-Control": "no-store",
-          };
-          if (filename.endsWith(".pdf") || filename.endsWith(".json")) {
-            headers["Content-Disposition"] = `attachment; filename="${filename}"`;
-          }
-          return new Response(data, { status: 200, headers });
-        } catch {
+        const file = Bun.file(target);
+        if (!(await file.exists())) {
           return jsonRes({ error: "Artifact not found" }, 404);
         }
+        const headers: Record<string, string> = {
+          "Content-Type": mimeFor(target),
+          "Cache-Control": "no-store",
+        };
+        if (filename.endsWith(".pdf") || filename.endsWith(".json")) {
+          headers["Content-Disposition"] = `attachment; filename="${filename}"`;
+        }
+        return new Response(file, { status: 200, headers });
       }
 
       // ---------- API: LLM PAGE REQUESTS ----------
       if (req.method === "GET" && pathname === "/api/requests") {
-        const list = await readJsonFile<PageRequest[]>(requestsPath, []);
+        const list = await readJsonStore<PageRequest[]>(requestsPath, []);
         return jsonRes({ requests: list });
       }
 
@@ -662,62 +793,72 @@ export function createApp(repoRoot: string) {
         if (kind === "change" && !isValidPageType(targetPage, cfg)) {
           return jsonRes({ error: `Unknown targetPage '${targetPage}'` }, 400);
         }
+        if (kind === "new_page" && !isValidSlug(targetPage.replace(/^custom:/, ""))) {
+          return jsonRes({ error: "For new_page, targetPage must be a valid slug (a-z, 0-9, -)" }, 400);
+        }
 
-        const list = await readJsonFile<PageRequest[]>(requestsPath, []);
-        const now = new Date().toISOString();
-        const item: PageRequest = {
-          id: `req-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
-          createdAt: now,
-          updatedAt: now,
-          kind,
-          targetPage,
-          title: title.slice(0, 120),
-          prompt: prompt.slice(0, 4000),
-          profile,
-          status: "draft",
-          beforePreviewUrl: null,
-          iterations: [],
-        };
-        list.unshift(item);
-        await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+        const item = await withStoreLock(requestsPath, async () => {
+          const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+          const now = new Date().toISOString();
+          const created: PageRequest = {
+            id: `req-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
+            createdAt: now,
+            updatedAt: now,
+            kind,
+            targetPage,
+            title: title.slice(0, 120),
+            prompt: prompt.slice(0, 4000),
+            profile,
+            status: "draft",
+            beforePreviewUrl: null,
+            iterations: [],
+          };
+          list.unshift(created);
+          await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+          return created;
+        });
         return jsonRes({ ok: true, request: item }, 201);
       }
 
       // Run one iterative LLM edit + compile + before/after preview cycle
       const runMatch = pathname.match(/^\/api\/requests\/([^/]+)\/run$/);
       if (req.method === "POST" && runMatch) {
-        if (llmBusy) return jsonRes({ error: "An LLM studio run is already in progress" }, 409);
         const reqId = runMatch[1]!;
         if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
-
-        const list = await readJsonFile<PageRequest[]>(requestsPath, []);
-        const item = list.find((r) => r.id === reqId);
-        if (!item) return jsonRes({ error: "Request not found" }, 404);
-
-        const body = (await req.json().catch(() => ({}))) as { followupPrompt?: string };
-        const iterPrompt = (body.followupPrompt ?? "").trim() || item.prompt;
-
-        llmBusy = true;
-        item.status = "running";
-        item.updatedAt = new Date().toISOString();
-        await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-
+        if (workspaceBusy || buildBusy) {
+          return jsonRes({ error: "Workspace or build is already busy" }, 409);
+        }
+        // Acquire synchronously before any await
+        workspaceBusy = true;
         try {
-          await ensureStudioDirs();
-          await snapshotForRequest(item.id);
+          const body = (await req.json().catch(() => ({}))) as { followupPrompt?: string };
+          const currentReq = await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            const found = list.find((r) => r.id === reqId);
+            if (!found) return null;
+            found.status = "running";
+            found.updatedAt = new Date().toISOString();
+            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+            return structuredClone(found);
+          });
+          if (!currentReq) return jsonRes({ error: "Request not found" }, 404);
 
-          // Capture Before preview once for existing pages
+          const iterPrompt = (body.followupPrompt ?? "").trim() || currentReq.prompt;
+          await ensureStudioDirs();
+          const snap = await ensureRequestSnapshot(currentReq.id);
+
+          let beforePreviewUrl = currentReq.beforePreviewUrl;
           const cfgBefore = await loadConfig();
-          if (!item.beforePreviewUrl && isValidPageType(item.targetPage, cfgBefore)) {
-            const beforePng = await renderSinglePagePng(item.profile, item.targetPage);
+          if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore)) {
+            const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
             if (beforePng.ok) {
-              const beforeName = `${item.id}-before.png`;
+              const beforeName = `${currentReq.id}-before.png`;
               await writeFile(path.join(previewsDir, beforeName), beforePng.pngBytes);
-              item.beforePreviewUrl = `/api/previews/${beforeName}`;
+              beforePreviewUrl = `/api/previews/${beforeName}`;
             }
           }
 
-          const pageMeta = PAGE_CATALOG.find((p) => p.id === item.targetPage);
+          const pageMeta = PAGE_CATALOG.find((p) => p.id === currentReq.targetPage);
           const scopedPrompt = [
             "You are editing the Diary 2027 Typst planner inside this repository.",
             "Strict invariants from AGENTS.md and docs/SETUP.md:",
@@ -727,37 +868,50 @@ export function createApp(repoRoot: string) {
             "- Links must always use semantic Typst labels from lib/nav.typ, never page numbers.",
             "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, planner.typ) or config/2027.yaml.",
             "",
-            `Request kind: ${item.kind}`,
-            `Target page: ${item.targetPage}${pageMeta ? ` (${pageMeta.file})` : ""}`,
-            `Title: ${item.title}`,
-            `User instruction (iteration ${item.iterations.length + 1}):`,
+            `Request kind: ${currentReq.kind}`,
+            `Target page: ${currentReq.targetPage}${pageMeta ? ` (${pageMeta.file})` : ""}`,
+            `Title: ${currentReq.title}`,
+            `User instruction (iteration ${currentReq.iterations.length + 1}):`,
             iterPrompt,
             "",
             "After making the edit, compile `typst compile --input profile=rmpro --input mode=sampler planner.typ out/studio-check.pdf` to verify zero errors and summarize what you changed concisely.",
           ].join("\n");
 
           const llmRes = await runCmd(["pi", "-p", scopedPrompt], repoRoot, 180_000);
+          await recordPostIterationHashes(currentReq.id, snap);
 
-          // Verify compilation cleanly
           const compCheck = await runCmd(
-            ["typst", "compile", "--input", `profile=${item.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${item.id}-verify.pdf`)],
+            ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
             repoRoot,
             60_000,
           );
-          await rm(path.join(tmpDir, `${item.id}-verify.pdf`), { force: true });
+          await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
 
           const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
 
-          const iterNum = item.iterations.length + 1;
+          const iterNum = currentReq.iterations.length + 1;
           let afterPreviewUrl: string | null = null;
+          let previewRendered = false;
           const cfgAfter = await loadConfig().catch(() => cfgBefore);
-          const previewTarget = isValidPageType(item.targetPage, cfgAfter) ? item.targetPage : "day-weekday";
+          const candidateTarget =
+            currentReq.kind === "new_page" && !currentReq.targetPage.startsWith("custom:")
+              ? `custom:${currentReq.targetPage}`
+              : currentReq.targetPage;
+
           if (compCheck.exitCode === 0) {
-            const afterPng = await renderSinglePagePng(item.profile, previewTarget);
-            if (afterPng.ok) {
-              const afterName = `${item.id}-iter${iterNum}.png`;
-              await writeFile(path.join(previewsDir, afterName), afterPng.pngBytes);
-              afterPreviewUrl = `/api/previews/${afterName}`;
+            const targetToRender = isValidPageType(candidateTarget, cfgAfter)
+              ? candidateTarget
+              : isValidPageType(currentReq.targetPage, cfgAfter)
+                ? currentReq.targetPage
+                : null;
+            if (targetToRender) {
+              const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender);
+              if (afterPng.ok) {
+                const afterName = `${currentReq.id}-iter${iterNum}.png`;
+                await writeFile(path.join(previewsDir, afterName), afterPng.pngBytes);
+                afterPreviewUrl = `/api/previews/${afterName}`;
+                previewRendered = true;
+              }
             }
           }
 
@@ -771,13 +925,43 @@ export function createApp(repoRoot: string) {
             diffStat: diffStatRes.stdout.trim() || "(no tracked file changes)",
             afterPreviewUrl,
           };
-          item.iterations.push(iteration);
-          item.status = llmRes.exitCode === 0 && compCheck.exitCode === 0 ? "preview_ready" : "failed";
-          item.updatedAt = new Date().toISOString();
-          await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-          return jsonRes({ ok: true, request: item });
+
+          const updated = await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            const target = list.find((r) => r.id === reqId);
+            if (!target) return null;
+            target.beforePreviewUrl = beforePreviewUrl;
+            target.iterations.push(iteration);
+            target.status = llmRes.exitCode === 0 && compCheck.exitCode === 0 && previewRendered ? "preview_ready" : "failed";
+            target.updatedAt = new Date().toISOString();
+            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+            return target;
+          });
+          return jsonRes({ ok: true, request: updated });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            const target = list.find((r) => r.id === reqId);
+            if (target) {
+              target.status = "failed";
+              target.updatedAt = new Date().toISOString();
+              target.iterations.push({
+                iter: target.iterations.length + 1,
+                timestamp: target.updatedAt,
+                prompt: target.prompt,
+                exitCode: 1,
+                compileOk: false,
+                output: `Run error: ${msg}`,
+                diffStat: "",
+                afterPreviewUrl: null,
+              });
+              await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+            }
+          }).catch(() => undefined);
+          return jsonRes({ error: msg }, 500);
         } finally {
-          llmBusy = false;
+          workspaceBusy = false;
         }
       }
 
@@ -785,29 +969,48 @@ export function createApp(repoRoot: string) {
       if (req.method === "POST" && acceptMatch) {
         const reqId = acceptMatch[1]!;
         if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
-        const list = await readJsonFile<PageRequest[]>(requestsPath, []);
-        const item = list.find((r) => r.id === reqId);
-        if (!item) return jsonRes({ error: "Request not found" }, 404);
-        item.status = "applied";
-        item.updatedAt = new Date().toISOString();
-        await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-        return jsonRes({ ok: true, request: item });
+        const updated = await withStoreLock(requestsPath, async () => {
+          const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+          const item = list.find((r) => r.id === reqId);
+          if (!item) return null;
+          item.status = "applied";
+          item.updatedAt = new Date().toISOString();
+          await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+          return item;
+        });
+        if (!updated) return jsonRes({ error: "Request not found" }, 404);
+        return jsonRes({ ok: true, request: updated });
       }
 
       const revertMatch = pathname.match(/^\/api\/requests\/([^/]+)\/revert$/);
       if (req.method === "POST" && revertMatch) {
-        if (llmBusy) return jsonRes({ error: "Cannot revert while an LLM run is active" }, 409);
         const reqId = revertMatch[1]!;
         if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
-        const list = await readJsonFile<PageRequest[]>(requestsPath, []);
-        const item = list.find((r) => r.id === reqId);
-        if (!item) return jsonRes({ error: "Request not found" }, 404);
-        const restored = await revertRequestSnapshot(reqId);
-        if (!restored) return jsonRes({ error: "No backup snapshot found for this request" }, 404);
-        item.status = "reverted";
-        item.updatedAt = new Date().toISOString();
-        await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-        return jsonRes({ ok: true, request: item });
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const exists = await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            return list.some((r) => r.id === reqId);
+          });
+          if (!exists) return jsonRes({ error: "Request not found" }, 404);
+
+          const resRev = await revertRequestSnapshot(reqId);
+          if (!resRev.ok) return jsonRes({ error: resRev.error, conflicts: resRev.conflicts }, resRev.status);
+
+          const updated = await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            const item = list.find((r) => r.id === reqId);
+            if (!item) return null;
+            item.status = "reverted";
+            item.updatedAt = new Date().toISOString();
+            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+            return item;
+          });
+          return jsonRes({ ok: true, request: updated, restoredFiles: resRev.restoredFiles });
+        } finally {
+          workspaceBusy = false;
+        }
       }
 
       // ---------- API: PREVIEW IMAGES (LLM before/after) ----------
@@ -821,22 +1024,19 @@ export function createApp(repoRoot: string) {
         if (!target.startsWith(path.resolve(previewsDir) + path.sep)) {
           return jsonRes({ error: "Forbidden" }, 403);
         }
-        try {
-          const data = await readFile(target);
-          return new Response(data, { status: 200, headers: { "Content-Type": "image/png", "Cache-Control": "no-store" } });
-        } catch {
-          return jsonRes({ error: "Preview not found" }, 404);
-        }
+        const file = Bun.file(target);
+        if (!(await file.exists())) return jsonRes({ error: "Preview not found" }, 404);
+        return new Response(file, { status: 200, headers: { "Content-Type": "image/png", "Cache-Control": "no-store" } });
       }
 
       // ---------- API: PROJECT FEEDBACK ----------
       if (req.method === "GET" && pathname === "/api/feedback") {
-        const items = await readJsonFile<FeedbackItem[]>(feedbackPath, []);
+        const items = await readJsonStore<FeedbackItem[]>(feedbackPath, []);
         return jsonRes({ feedback: items });
       }
 
       if (req.method === "GET" && pathname === "/api/feedback/export") {
-        const items = await readJsonFile<FeedbackItem[]>(feedbackPath, []);
+        const items = await readJsonStore<FeedbackItem[]>(feedbackPath, []);
         const lines = ["# Diary 2027 Project Feedback", ""];
         if (items.length === 0) {
           lines.push("_No feedback logged yet._");
@@ -870,22 +1070,25 @@ export function createApp(repoRoot: string) {
 
         if (!title) return jsonRes({ error: "Feedback title is required" }, 400);
 
-        const items = await readJsonFile<FeedbackItem[]>(feedbackPath, []);
-        const now = new Date().toISOString();
-        const entry: FeedbackItem = {
-          id: `fb-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`,
-          createdAt: now,
-          updatedAt: now,
-          category,
-          device,
-          pageRef,
-          priority,
-          status: "open",
-          title: title.slice(0, 140),
-          details: details.slice(0, 4000),
-        };
-        items.unshift(entry);
-        await atomicWrite(feedbackPath, JSON.stringify(items, null, 2));
+        const entry = await withStoreLock(feedbackPath, async () => {
+          const items = await readJsonStore<FeedbackItem[]>(feedbackPath, []);
+          const now = new Date().toISOString();
+          const created: FeedbackItem = {
+            id: `fb-${Date.now().toString(36)}-${crypto.randomBytes(3).toString("hex")}`,
+            createdAt: now,
+            updatedAt: now,
+            category,
+            device,
+            pageRef,
+            priority,
+            status: "open",
+            title: title.slice(0, 140),
+            details: details.slice(0, 4000),
+          };
+          items.unshift(created);
+          await atomicWrite(feedbackPath, JSON.stringify(items, null, 2));
+          return created;
+        });
         return jsonRes({ ok: true, item: entry }, 201);
       }
 
@@ -893,25 +1096,31 @@ export function createApp(repoRoot: string) {
       if (fbMatch && (req.method === "PATCH" || req.method === "DELETE")) {
         const id = fbMatch[1]!;
         if (!SAFE_ID_RE.test(id)) return jsonRes({ error: "Invalid feedback id" }, 400);
-        const items = await readJsonFile<FeedbackItem[]>(feedbackPath, []);
-        const idx = items.findIndex((f) => f.id === id);
-        if (idx === -1) return jsonRes({ error: "Feedback item not found" }, 404);
+        const patchBody = req.method === "PATCH" ? ((await req.json()) as Partial<FeedbackItem>) : null;
 
-        if (req.method === "DELETE") {
-          items.splice(idx, 1);
+        const result = await withStoreLock(feedbackPath, async () => {
+          const items = await readJsonStore<FeedbackItem[]>(feedbackPath, []);
+          const idx = items.findIndex((f) => f.id === id);
+          if (idx === -1) return null;
+
+          if (req.method === "DELETE") {
+            items.splice(idx, 1);
+            await atomicWrite(feedbackPath, JSON.stringify(items, null, 2));
+            return { deleted: true };
+          }
+
+          const target = items[idx]!;
+          if (patchBody?.status === "open" || patchBody?.status === "resolved") target.status = patchBody.status;
+          if (typeof patchBody?.title === "string" && patchBody.title.trim()) target.title = patchBody.title.trim().slice(0, 140);
+          if (typeof patchBody?.details === "string") target.details = patchBody.details.trim().slice(0, 4000);
+          if (VALID_PRIORITIES.has(String(patchBody?.priority))) target.priority = String(patchBody?.priority);
+          target.updatedAt = new Date().toISOString();
           await atomicWrite(feedbackPath, JSON.stringify(items, null, 2));
-          return jsonRes({ ok: true });
-        }
+          return { item: target };
+        });
 
-        const body = (await req.json()) as Partial<FeedbackItem>;
-        const target = items[idx]!;
-        if (body.status === "open" || body.status === "resolved") target.status = body.status;
-        if (typeof body.title === "string" && body.title.trim()) target.title = body.title.trim().slice(0, 140);
-        if (typeof body.details === "string") target.details = body.details.trim().slice(0, 4000);
-        if (VALID_PRIORITIES.has(String(body.priority))) target.priority = String(body.priority);
-        target.updatedAt = new Date().toISOString();
-        await atomicWrite(feedbackPath, JSON.stringify(items, null, 2));
-        return jsonRes({ ok: true, item: target });
+        if (!result) return jsonRes({ error: "Feedback item not found" }, 404);
+        return jsonRes({ ok: true, ...result });
       }
 
       // ---------- STATIC UI FILES ----------
@@ -921,18 +1130,15 @@ export function createApp(repoRoot: string) {
         if (resolved !== publicDir && !resolved.startsWith(publicDir + path.sep)) {
           return jsonRes({ error: "Forbidden" }, 403);
         }
-        try {
-          const data = await readFile(resolved);
-          return new Response(data, {
-            status: 200,
-            headers: {
-              "Content-Type": mimeFor(resolved),
-              "Cache-Control": "no-store",
-            },
-          });
-        } catch {
-          return jsonRes({ error: "Not found" }, 404);
-        }
+        const file = Bun.file(resolved);
+        if (!(await file.exists())) return jsonRes({ error: "Not found" }, 404);
+        return new Response(file, {
+          status: 200,
+          headers: {
+            "Content-Type": mimeFor(resolved),
+            "Cache-Control": "no-store",
+          },
+        });
       }
 
       return jsonRes({ error: "Method not allowed" }, 405);

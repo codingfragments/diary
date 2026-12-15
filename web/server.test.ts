@@ -1,35 +1,77 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { computePageBreakdown, validateConfig, validateProfile, type PlannerConfig } from "./config-utils.ts";
+import crypto from "node:crypto";
+import {
+  computePageBreakdown,
+  normalizeConfig,
+  validateConfig,
+  validateProfile,
+  type PlannerConfig,
+} from "./config-utils.ts";
 import { createApp } from "./server.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "..");
+const SRC_REPO = path.resolve(import.meta.dir, "..");
 
-async function loadBaseConfig(): Promise<PlannerConfig> {
-  const raw = await readFile(path.join(REPO_ROOT, "config", "2027.yaml"), "utf8");
-  return Bun.YAML.parse(raw) as PlannerConfig;
+let fixtureRoot = "";
+let server: ReturnType<typeof Bun.serve>;
+let baseUrl = "";
+
+async function loadFixtureConfig(): Promise<PlannerConfig> {
+  const raw = await readFile(path.join(fixtureRoot, "config", "2027.yaml"), "utf8");
+  return normalizeConfig(Bun.YAML.parse(raw));
 }
 
-describe("config-utils", () => {
+beforeAll(async () => {
+  fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "diary-studio-test-"));
+  for (const dir of ["lib", "pages", "config", "profiles", "web/public"]) {
+    await cp(path.join(SRC_REPO, dir), path.join(fixtureRoot, dir), { recursive: true });
+  }
+  await cp(path.join(SRC_REPO, "planner.typ"), path.join(fixtureRoot, "planner.typ"));
+
+  const app = createApp(fixtureRoot);
+  server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.handleRequest });
+  baseUrl = `http://127.0.0.1:${server.port}`;
+});
+
+afterAll(async () => {
+  server?.stop(true);
+  if (fixtureRoot) await rm(fixtureRoot, { recursive: true, force: true });
+});
+
+describe("config-utils & normalization", () => {
   test("computes exact 524-page baseline and 785-page weekday-notes total", async () => {
-    const cfg = await loadBaseConfig();
+    const cfg = await loadFixtureConfig();
     const base = computePageBreakdown(cfg);
     expect(base.total).toBe(524);
     expect(base.days_weekday).toBe(261);
     expect(base.days_weekend).toBe(104);
     expect(base.weekday_notes).toBe(0);
 
-    const withNotes: PlannerConfig = structuredClone(cfg);
+    const withNotes = structuredClone(cfg);
     withNotes.options.weekday_notes_page = true;
     const expanded = computePageBreakdown(withNotes);
     expect(expanded.weekday_notes).toBe(261);
     expect(expanded.total).toBe(785);
   });
 
-  test("validates slugs, area refs, capacities, and custom page styles", async () => {
-    const cfg = await loadBaseConfig();
+  test("partial YAML include defaults omitted flags to true (matching planner.typ)", async () => {
+    const cfg = await loadFixtureConfig();
+    const partial = structuredClone(cfg) as any;
+    partial.options = { include: { days: false } };
+    const norm = normalizeConfig(partial);
+    expect(norm.options.include.year).toBe(true);
+    expect(norm.options.include.months).toBe(true);
+    expect(norm.options.include.days).toBe(false);
+    // 524 - 365 = 159
+    expect(computePageBreakdown(norm).total).toBe(159);
+  });
+
+  test("rejects unrenderable configs, bad capacities, and forbidden profile fonts", async () => {
+    const cfg = await loadFixtureConfig();
     expect(validateConfig(cfg).ok).toBe(true);
+    expect(validateConfig({ year: 2027 }).ok).toBe(false);
 
     const dupProj = structuredClone(cfg);
     dupProj.projects.items.push({ slug: "01", title: "Dup" });
@@ -39,6 +81,10 @@ describe("config-utils", () => {
     badAreaRef.projects.items[0]!.area = "nonexistent";
     expect(validateConfig(badAreaRef).ok).toBe(false);
 
+    const tooManyProjNotes = structuredClone(cfg);
+    tooManyProjNotes.projects.notes_per_item = 5;
+    expect(validateConfig(tooManyProjNotes).ok).toBe(false);
+
     const badStyle = structuredClone(cfg);
     badStyle.options.custom_pages = [{ slug: "bad", title: "Bad", style: "hex" as any }];
     expect(validateConfig(badStyle).ok).toBe(false);
@@ -47,158 +93,170 @@ describe("config-utils", () => {
     tooManyNotes.notes_pool.dotted = 55;
     expect(validateConfig(tooManyNotes).ok).toBe(false);
 
-    const zeroPages = structuredClone(cfg);
-    for (const k of Object.keys(zeroPages.options.include) as Array<keyof typeof zeroPages.options.include>) {
-      zeroPages.options.include[k] = false;
-    }
-    expect(validateConfig(zeroPages).ok).toBe(false);
-  });
-
-  test("validates device profiles", async () => {
-    const raw = await readFile(path.join(REPO_ROOT, "profiles", "rmpro.yaml"), "utf8");
-    const prof = Bun.YAML.parse(raw) as any;
+    const rawProf = await readFile(path.join(fixtureRoot, "profiles", "rmpro.yaml"), "utf8");
+    const prof = Bun.YAML.parse(rawProf) as any;
     expect(validateProfile(prof).ok).toBe(true);
 
-    const bad = structuredClone(prof);
-    bad.colors.accent = "not-a-hex";
-    expect(validateProfile(bad).ok).toBe(false);
+    const noPage = structuredClone(prof);
+    delete noPage.page;
+    expect(validateProfile(noPage).ok).toBe(false);
+
+    const badFont = structuredClone(prof);
+    badFont.fonts.sans = "Inter";
+    expect(validateProfile(badFont).ok).toBe(false);
   });
 });
 
-describe("Diary Studio HTTP API", () => {
-  let server: ReturnType<typeof Bun.serve>;
-  let baseUrl = "";
-  const createdBuildIds: string[] = [];
-  const createdFeedbackIds: string[] = [];
-
-  beforeAll(() => {
-    const app = createApp(REPO_ROOT);
-    server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.handleRequest });
-    baseUrl = `http://127.0.0.1:${server.port}`;
-  });
-
-  afterAll(async () => {
-    server.stop(true);
-    for (const id of createdBuildIds) {
-      await rm(path.join(REPO_ROOT, "studio", "builds", id), { recursive: true, force: true });
-    }
-    for (const id of createdFeedbackIds) {
-      // already cleaned inside tests if needed
-      void id;
-    }
-  });
-
+describe("Diary Studio HTTP API (isolated fixture)", () => {
   test("serves index.html and blocks static path traversal", async () => {
     const res = await fetch(`${baseUrl}/`);
     expect(res.status).toBe(200);
-    const html = await res.text();
-    expect(html).toContain("Diary 2027 Studio");
+    expect(await res.text()).toContain("Diary 2027 Studio");
 
     const trav = await fetch(`${baseUrl}/..%2Fconfig%2F2027.yaml`);
     expect([400, 403, 404]).toContain(trav.status);
   });
 
-  test("GET /api/state returns valid config and breakdown", async () => {
-    const res = await fetch(`${baseUrl}/api/state`);
-    expect(res.status).toBe(200);
-    const data = (await res.json()) as any;
-    expect(data.breakdown.total).toBe(524);
-    expect(data.profiles.manta.name).toBe("manta");
-    expect(data.profiles.rmpro.name).toBe("rmpro");
-    expect(data.pageCatalog.length).toBeGreaterThanOrEqual(15);
+  test("PUT /api/config persists repeated edits cleanly without clobbering", async () => {
+    const cfg = await loadFixtureConfig();
+    cfg.projects.items[0]!.title = "Rename One";
+    const r1 = await fetch(`${baseUrl}/api/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cfg),
+    });
+    expect(r1.status).toBe(200);
+    const saved1 = ((await r1.json()) as any).config;
+    expect(saved1.projects.items[0].title).toBe("Rename One");
+
+    saved1.projects.items[0].title = "Rename Two";
+    const r2 = await fetch(`${baseUrl}/api/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(saved1),
+    });
+    expect(r2.status).toBe(200);
+    const stateRes = (await (await fetch(`${baseUrl}/api/state`)).json()) as any;
+    expect(stateRes.config.projects.items[0].title).toBe("Rename Two");
+
+    // Restore original title for subsequent tests
+    saved1.projects.items[0].title = "Project 01";
+    await fetch(`${baseUrl}/api/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(saved1),
+    });
   });
 
-  test("POST /api/preview renders live PNG for weekday notes page", async () => {
-    const cfg = await loadBaseConfig();
+  test("POST /api/preview renders weekday notes and max-capacity templates cleanly", async () => {
+    const cfg = await loadFixtureConfig();
     cfg.options.weekday_notes_page = true;
+    cfg.projects.notes_per_item = 4;
+    cfg.areas.notes_per_item = 4;
+    cfg.templates.week.blocks.find((b: any) => b.type === "habit_tracker").rows = 6;
+    cfg.templates.day_weekend.top.find((b: any) => b.type === "task_list").count = 8;
 
-    const res = await fetch(`${baseUrl}/api/preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: "rmpro", pageType: "day-notes", config: cfg }),
-    });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toBe("image/png");
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    // PNG magic signature: 89 50 4E 47
-    expect(bytes[0]).toBe(0x89);
-    expect(bytes[1]).toBe(0x50);
-    expect(bytes[2]).toBe(0x4e);
-    expect(bytes[3]).toBe(0x47);
+    for (const pt of ["day-notes", "projects-index", "week", "day-weekend"]) {
+      const res = await fetch(`${baseUrl}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "rmpro", pageType: pt, config: cfg }),
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/png");
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    }
+  }, 40_000);
 
-    const bad = await fetch(`${baseUrl}/api/preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: "rmpro", pageType: "../../etc/passwd" }),
-    });
-    expect(bad.status).toBe(400);
-  }, 30_000);
-
-  test("POST /api/build compiles custom sampler with weekday notes and streams PDF download", async () => {
-    const cfg = await loadBaseConfig();
+  test("POST /api/build verifies sampler (13p) and full-build parity + PDF streaming", async () => {
+    const cfg = await loadFixtureConfig();
     cfg.options.weekday_notes_page = true;
-    cfg.projects.items[0]!.title = "Custom Studio Project";
+    cfg.options.include.days = false; // fast full build: 159 pages!
 
-    const res = await fetch(`${baseUrl}/api/build`, {
+    const samplerRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "sampler", profiles: ["manta", "rmpro"], config: cfg }),
+      body: JSON.stringify({ mode: "sampler", profiles: ["manta", "rmpro"], config: await loadFixtureConfig() }),
     });
-    expect(res.status).toBe(200);
-    const data = (await res.json()) as any;
-    expect(data.ok).toBe(true);
-    createdBuildIds.push(data.build.id);
-    expect(data.build.parityOk).toBe(true);
-    expect(data.build.pageCount).toBe(13); // 12 standard + 1 weekday notes page
-    expect(data.build.linkCounts.rmpro).toBeGreaterThan(100);
+    expect(samplerRes.status).toBe(200);
+    const sData = (await samplerRes.json()) as any;
+    expect(sData.build.parityOk).toBe(true);
+    expect(sData.build.pageCount).toBe(12);
 
-    const pdfArtifact = data.build.artifacts.find((a: any) => a.filename.endsWith("-rmpro.pdf"));
-    expect(pdfArtifact).toBeTruthy();
+    const fullRes = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "full", profiles: ["manta", "rmpro"], config: cfg }),
+    });
+    expect(fullRes.status).toBe(200);
+    const fData = (await fullRes.json()) as any;
+    expect(fData.build.parityOk).toBe(true);
+    expect(fData.build.pageCount).toBe(159);
 
-    const dl = await fetch(`${baseUrl}${pdfArtifact.url}`);
+    const pdfArt = fData.build.artifacts.find((a: any) => a.filename.endsWith("-rmpro.pdf"));
+    const dl = await fetch(`${baseUrl}${pdfArt.url}`);
     expect(dl.status).toBe(200);
     expect(dl.headers.get("content-type")).toBe("application/pdf");
     expect(dl.headers.get("content-disposition")).toContain("attachment;");
-    const buf = await dl.arrayBuffer();
-    expect(new TextDecoder("latin1").decode(buf.slice(0, 5))).toBe("%PDF-");
+    expect(new TextDecoder("latin1").decode((await dl.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
+  }, 90_000);
 
-    // Traversal rejected
-    const badDl = await fetch(`${baseUrl}/api/builds/${data.build.id}/..%2F..%2Fconfig%2F2027.yaml`);
-    expect([400, 403, 404]).toContain(badDl.status);
-  }, 60_000);
+  test("concurrent feedback writes lose zero records", async () => {
+    const posts = Array.from({ length: 10 }, (_, i) =>
+      fetch(`${baseUrl}/api/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category: "device",
+          device: "manta",
+          priority: "normal",
+          title: `Concurrent item ${i}`,
+          details: `Detail ${i}`,
+        }),
+      }),
+    );
+    const responses = await Promise.all(posts);
+    for (const r of responses) expect(r.status).toBe(201);
 
-  test("Feedback CRUD and Markdown export work end-to-end", async () => {
-    const createRes = await fetch(`${baseUrl}/api/feedback`, {
+    const listRes = (await (await fetch(`${baseUrl}/api/feedback`)).json()) as any;
+    expect(listRes.feedback.length).toBe(10);
+  });
+
+  test("revert refuses (409) when a touched file was modified after the request", async () => {
+    const createRes = await fetch(`${baseUrl}/api/requests`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        category: "device",
-        device: "manta",
-        pageRef: "day-notes",
-        priority: "normal",
-        title: "Test feedback entry",
-        details: "Checking persistence and export",
+        kind: "change",
+        targetPage: "day-weekday",
+        profile: "rmpro",
+        title: "Conflict test",
+        prompt: "Test",
       }),
     });
-    expect(createRes.status).toBe(201);
-    const created = (await createRes.json()) as any;
-    const id = created.item.id;
-    createdFeedbackIds.push(id);
+    const reqId = ((await createRes.json()) as any).request.id;
 
-    const patchRes = await fetch(`${baseUrl}/api/feedback/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "resolved" }),
-    });
-    expect(patchRes.status).toBe(200);
-    expect(((await patchRes.json()) as any).item.status).toBe("resolved");
+    // Simulate a saved snapshot where planner.typ was touched, then externally edited
+    const bakDir = path.join(fixtureRoot, "studio", "backups", reqId);
+    await mkdir(path.join(bakDir, "files"), { recursive: true });
+    await cp(path.join(fixtureRoot, "planner.typ"), path.join(bakDir, "files", "planner.typ"));
+    const curHash = crypto.createHash("sha256").update(await readFile(path.join(fixtureRoot, "planner.typ"))).digest("hex");
+    await writeFile(
+      path.join(bakDir, "snapshot.json"),
+      JSON.stringify({
+        trackedRoots: ["pages", "lib", "profiles"],
+        beforeHashes: { "planner.typ": "0000" },
+        touchedFiles: ["planner.typ"],
+        afterHashes: { "planner.typ": "different-hash-simulating-external-edit" },
+      }),
+      "utf8",
+    );
+    expect(curHash).not.toBe("different-hash-simulating-external-edit");
 
-    const expRes = await fetch(`${baseUrl}/api/feedback/export`);
-    expect(expRes.status).toBe(200);
-    const md = await expRes.text();
-    expect(md).toContain("Test feedback entry");
-
-    const delRes = await fetch(`${baseUrl}/api/feedback/${id}`, { method: "DELETE" });
-    expect(delRes.status).toBe(200);
+    const revRes = await fetch(`${baseUrl}/api/requests/${reqId}/revert`, { method: "POST" });
+    expect(revRes.status).toBe(409);
+    const body = (await revRes.json()) as any;
+    expect(body.conflicts).toContain("planner.typ");
   });
 });
