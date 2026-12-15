@@ -193,7 +193,17 @@
     let tmpl = cfg.templates.day_weekend
     let gap = 16pt
     let col-w = (body-w - gap) / 2
-    let top-h = 114pt
+    let top-max-h = 114pt
+    for blk in tmpl.top {
+      if blk.type == "lined_block" {
+        let lh = 20pt + blk.at("lines", default: 3) * 24pt + 6pt
+        if lh > top-max-h { top-max-h = lh }
+      } else if blk.type == "task_list" {
+        let th = 16pt + blk.at("count", default: 5) * 18pt + 6pt
+        if th > top-max-h { top-max-h = th }
+      }
+    }
+    let top-h = top-max-h
 
     for (idx, blk) in tmpl.top.enumerate() {
       let bx = if idx == 0 { ml } else { ml + col-w + gap }

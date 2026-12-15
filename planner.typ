@@ -50,7 +50,12 @@
 #let area-notes-n = cfg.at("areas", default: (:)).at("notes_per_item", default: 0)
 #let notes-has-index = cfg.at("notes_pool", default: (:)).at("index", default: true)
 
-// Validate custom page styles eagerly (never silently fall back on typos)
+// Validate capacities & custom page styles eagerly (protects direct YAML builds as well as web studio)
+#assert(pool-list.len() <= 54, message: "notes_pool exceeds 54-page index capacity (got " + str(pool-list.len()) + ")")
+#assert(proj-list.len() <= 20, message: "Total projects (active + spares) exceeds 20-slot index capacity (got " + str(proj-list.len()) + ")")
+#assert(area-list.len() <= 20, message: "Total areas (active + spares) exceeds 20-slot index capacity (got " + str(area-list.len()) + ")")
+#assert(proj-notes-n <= 4, message: "projects.notes_per_item must be <= 4 (got " + str(proj-notes-n) + ")")
+#assert(area-notes-n <= 4, message: "areas.notes_per_item must be <= 4 (got " + str(area-notes-n) + ")")
 #for cp in custom-pages {
   let st = cp.at("style", default: "dotted")
   assert(st in ("dotted", "lined", "blank"), message: "Invalid custom page style '" + str(st) + "' for slug '" + str(cp.slug) + "' (expected dotted, lined, or blank)")

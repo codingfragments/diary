@@ -134,7 +134,7 @@
     let is-last = idx == crumbs.len() - 1
     let piece = box(
       height: tap-h,
-      inset: (x: 3pt),
+      inset: (x: if idx == 0 { 0pt } else { 3pt }),
       align(left + horizon,
         mono(prof, size: 7pt, weight: if is-last { "bold" } else { "regular" }, color: if is-last { "ink" } else { "mid" })[#label-text]
       )
@@ -144,7 +144,7 @@
       crumb-nodes.push(box(height: tap-h, align(center + horizon, mono(prof, size: 7pt, color: "faint", " / "))))
     }
   }
-  place(top + left, dx: ml - 3pt, dy: tap-top, stack(dir: ltr, ..crumb-nodes))
+  place(top + left, dx: ml, dy: tap-top, stack(dir: ltr, ..crumb-nodes))
 
   // Position counter right
   place(top + right, dx: -mr, dy: tap-top,

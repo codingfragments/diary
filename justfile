@@ -35,8 +35,8 @@ sampler:
     @echo "Sampler manifest parity OK (manta == rmpro)"
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-manta.pdf {{out_dir}}/prev-sampler-manta
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-rmpro.pdf {{out_dir}}/prev-sampler-rmpro
-    montage {{out_dir}}/prev-sampler-manta-*.png -tile 4x3 -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-manta.png
-    montage {{out_dir}}/prev-sampler-rmpro-*.png -tile 4x3 -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-rmpro.png
+    montage {{out_dir}}/prev-sampler-manta-*.png -tile 4x -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-manta.png
+    montage {{out_dir}}/prev-sampler-rmpro-*.png -tile 4x -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-rmpro.png
     @ls -lh {{out_dir}}/planner-2027-sampler-*.pdf {{out_dir}}/contact-sheet-*.png
 
 # Watch planner.typ sampler mode for a profile (default: rmpro)

@@ -73,8 +73,8 @@
   // Table header
   let hdr-h = 16pt
   let col-num = 24pt
-  let col-notes = 56pt
-  let col-area = 130pt
+  let col-notes = calc.max(56pt, notes-n * 26pt)
+  let col-area = 120pt
   let col-focus = body-w - col-num - col-area - col-notes
 
   place(top + left, dx: ml, dy: body-top,

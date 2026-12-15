@@ -109,7 +109,8 @@
   habit-tracker-block(prof, habit-x, body-top, habit-w, rows: habit-rows, days: habit-days)
 
   // ---------- BODY MAIN: 2 x 4 DAY CARD GRID ----------
-  let gtop = body-top + 78pt
+  let top-block-h = calc.max(20pt + intent-lines * 19pt, 13pt + habit-rows * 14pt + 10pt)
+  let gtop = body-top + calc.max(78pt, top-block-h + 8pt)
   let gbot = body-bot
   let gap = 8pt
   let cwid = (body-w - gap) / 2
