@@ -34,11 +34,14 @@ A generator for a hyperlinked 2027 planner and diary PDF, rendered per device fo
 3. Render PNG previews and look at them before reporting done. Check overflow, clipping, alignment and that links point to existing labels.
 4. Commit in small steps with a clear message.
 
-Commands (until `build.sh` exists):
+Commands (via `justfile`):
 
 ```
-python3 prototype/planner_sample.py samples
-pdftoppm -r 110 -png samples/planner-2027-sample-manta.pdf samples/prev-manta
+just                  # list all recipes
+just calibration      # build out/calibration.pdf and PNG previews
+just watch-calibration
+just skim             # open out/calibration.pdf in Skim
+just check            # verify fonts, docs punctuation, calibration build, and PDF links
 ```
 
 ## Keep the docs current

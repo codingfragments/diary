@@ -17,7 +17,7 @@ Target devices: Supernote Manta and reMarkable Paper Pro.
 
 Yes, as a hyperlinked PDF opened as a document.
 
-- Both devices follow internal links inside PDFs. Third-party planner sellers ship hyperlinked PDFs for both. reMarkable's own docs did not confirm link behavior, so test on device.
+- Both devices follow internal links inside PDFs. Verified directly on Manta, reMarkable Paper Pro, and Supernote Nomad with `out/calibration.pdf`.
 - Native template slots (the background chosen for a new notebook) are static images. They cannot carry links. Navigation therefore requires the PDF route.
 - Trade-off: Supernote keyword and heading recognition works in native notes, not in annotated PDFs.
 
@@ -58,34 +58,35 @@ Sample: Friday 15 January 2027 (ISO week 02) and week 02 (11 to 17 Jan). Files i
 - Week page: big week number, mini month with the week highlighted, intentions, 4-row habit tracker, 7 day cards plus a Next week card.
 - Chrome: top tab bar (year, 12 months, week, Projects, Areas) at 20 pt = 7 mm tap height, footer breadcrumbs.
 - Profiles: in v0 only colors differ. Manta uses neutral grays with a black accent. Paper Pro uses Catppuccin Latte grays with Latte blue accent.
+- Calendar: ISO Monday week start; 1 to 3 Jan 2027 get a dedicated `2026-W53` week page at the start (53 week pages total).
 
 ## Planned profile differences
 
+Updated from Phase 2 calibration photos (`out/calibration.pdf` on both devices):
+
 | Setting | Manta | Paper Pro | Why |
 |---|---|---|---|
-| Faint gray | darker, about #b0b0b0 | as now | Mono panel may drop very light grays (expectation, not tested) |
-| Line weight | 0.4 pt | 0.5 to 0.6 pt | Lower PPI renders thin lines with fewer pixels |
-| Side margins | asymmetric, toolbar side | asymmetric, toolbar side | Measure on device |
-| Accent | none | tabs, current day, area colors | Color only pays off on Paper Pro |
-| Hour height | 10 mm | 10 mm or more | Pen feel, test on device |
+| Faint gray | #b4b4b4 | #b8bcc8 | On both panels #ddd/#eee hairlines wash out; #ccc is borderline on Paper Pro |
+| Dot grid | #b0b0b0, r=0.65 pt | #a8aebd, r=0.65 pt | #c8c8c8 at 0.55 pt nearly disappears on Paper Pro and is too faint on Manta |
+| Line weight | 0.4 pt | 0.5 pt | 300 PPI Manta resolves 0.4 pt crisply; 229 PPI Paper Pro needs 0.5 pt for gray rules |
+| Left margin | 40 pt (14 mm) | 42.5 pt (15 mm) | Both devices open their vertical toolbar on the left (11 mm Manta, 12 mm Paper Pro), overlaying the page |
+| Top-right & bottom | Bottom 30 pt clear | Top-right 15 x 15 mm clear | Manta has a ~10 mm bottom page bar; Paper Pro has a top-right close (`x`) button |
+| Accent | none (#111111) | #1e66f5 (Latte blue) | Confirmed clean and legible on Paper Pro color panel |
+| Hour height | 10 mm | 10 mm | Verified comfortable for writing on all devices |
 
 Page order and page count stay identical across profiles.
 
 ## Risks
 
 - Page order shift after writing starts moves handwriting onto the wrong page. Mitigation: freeze plus manifest check, reserved spare pages.
-- Large link-heavy PDFs may turn pages slowly, mainly on reMarkable (expectation, not verified).
-- Link survival on reMarkable is only partly confirmed.
-- Toolbar occlusion of nav targets. See SETUP.md.
+- Large link-heavy PDFs may turn pages slowly, mainly on reMarkable (expectation, not verified; test with full-year build in phase 5).
 - Time: three weeks to 1 Jan 2027.
 
 ## Open questions
 
-- Exact content per page type (my input).
-- Project and area list for 2027.
-- Week start: ISO Monday assumed.
-- How to handle 1 to 3 Jan 2027, which fall in ISO week 2026-W53.
-- Toolbar positions and gesture zones on both devices, to be measured.
+- Exact content per page type (my input, phase 1).
+- Project and area list for 2027, plus spare counts and holidays (phase 1).
+- Whether Manta's bottom page bar is normally kept visible (currently assumed visible, with footer at y = 570 to 584 pt).
 
 ## Sources
 

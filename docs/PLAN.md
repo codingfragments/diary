@@ -7,9 +7,9 @@ Tick boxes as work lands. Keep dates current.
 ## Phase 0: Project setup (by 13 Dec)
 
 - [x] Repo skeleton, docs, prototype sample
-- [ ] `git init`, first commit
-- [ ] Install Typst (`brew install typst`) and a PDF viewer that auto-reloads (Skim)
-- [ ] Decide week start (ISO Monday assumed) and the 2026-W53 handling for 1 to 3 Jan
+- [x] `git init`, first commit
+- [x] Install Typst (`brew install typst`) and a PDF viewer that auto-reloads (Skim), plus Poppins and Noto Sans Mono fonts
+- [x] Decide week start (ISO Monday) and the 2026-W53 handling for 1 to 3 Jan (dedicated `2026-W53` page)
 
 ## Phase 1: Content definition (by 15 Dec, my input)
 
@@ -19,9 +19,9 @@ Tick boxes as work lands. Keep dates current.
 
 ## Phase 2: Calibration (by 16 Dec)
 
-- [ ] Build a calibration page: mm rulers on all four edges, a 10 mm grid, labeled tap targets of 5, 7 and 9 mm, gray steps from #000 to #eee, line weights 0.3 to 0.8 pt
-- [ ] Load it on both devices, open and close toolbars, note occluded areas and gesture zones
-- [ ] Record results in SETUP.md (toolbars section) and set per-profile margins
+- [x] Build a calibration page: mm rulers on all four edges, a 10 mm grid, labeled tap targets of 5, 7 and 9 mm, gray steps from #000 to #eee, line weights 0.3 to 0.8 pt (`pages/calibration.typ`, `calibration.typ`, `out/calibration.pdf`)
+- [x] Load it on both devices, open and close toolbars, note occluded areas and gesture zones (verified links work on all devices, 7 mm tap floor comfortable even on Nomad, 10 mm hour height comfortable)
+- [x] Record results in SETUP.md (toolbars section) and set per-profile margins (`profiles/manta.yaml`, `profiles/rmpro.yaml`)
 
 ## Phase 3: Port to Typst and data model (by 18 Dec)
 
