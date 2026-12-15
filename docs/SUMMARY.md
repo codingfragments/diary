@@ -59,6 +59,7 @@ Sample: Friday 15 January 2027 (ISO week 02) and week 02 (11 to 17 Jan). Files i
 - Chrome: top tab bar (year, 12 months, week, Projects, Areas) at 20 pt = 7 mm tap height, footer breadcrumbs.
 - Profiles: in v0 only colors differ. Manta uses neutral grays with a black accent. Paper Pro uses Catppuccin Latte grays with Latte blue accent.
 - Calendar: ISO Monday week start; 1 to 3 Jan 2027 get a dedicated `2026-W53` week page at the start (53 week pages total).
+- Content (Phase 1, `config/2027.yaml`): weekday Day keeps v0 layout; Sat/Sun use a lighter Weekend Day page (Plans + 5 tasks + large dotted diary); Week, Month, and Year keep the `SETUP.md` proposals; 6 editable starter projects + 6 spares and 5 starter areas + 3 spares, each with 1 overview + 2 linked dotted notes pages; 30-page back Notes pool (20 dotted, 5 lined, 5 blank) + Notes index; US federal (with observed dates) + Germany NRW public holidays. Exact total: 524 pages.
 
 ## Planned profile differences
 
@@ -84,8 +85,7 @@ Page order and page count stay identical across profiles.
 
 ## Open questions
 
-- Exact content per page type (my input, phase 1).
-- Project and area list for 2027, plus spare counts and holidays (phase 1).
+- Replace editable starter names in `config/2027.yaml` (6 projects, 5 areas) and add any personal fixed dates before `v2027.0` freeze.
 - Whether Manta's bottom page bar is normally kept visible (currently assumed visible, with footer at y = 570 to 584 pt).
 
 ## Sources

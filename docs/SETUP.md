@@ -29,33 +29,34 @@ Corners: measured on device. Paper Pro places its toolbar toggle in the top-left
 
 ## 3. Page templates needed
 
-| Page type | Count | Content (v0 proposal) | Links out |
+| Page type | Count | Content (Phase 1 spec, in `config/2027.yaml`) | Links out |
 |---|---|---|---|
-| Year index | 1 | 12 mini months, every date and week number tappable, list of projects and areas | months, weeks, days, indexes |
-| Month | 12 | Month grid with room per day, month goals, notes | weeks, days, prev/next month |
-| Week | 53 | Big week no., mini month, intentions, habits, 7 day cards, next week | days, month, prev/next week |
-| Day | 365 | Big date, week strip, schedule 07 to 21, Top 3, tasks, notes | week, month, prev/next day, projects |
-| Projects index | 1 | List of projects with status column | each project |
-| Project | N + spares | Goal, outcome, next actions, log, notes | projects index, area, linked weeks |
-| Areas index | 1 | List of areas | each area |
-| Area | M + spares | Purpose, standards, active projects, notes | areas index, projects |
-| Notes | pool | Dot grid, blank, lined variants | back to the owning page |
-| Calibration | 1, build only | Rulers, grid, tap sizes, gray and line steps | none, not in the final PDF |
+| Year index | 1 | 12 mini months (dates and week numbers tappable), links to projects, areas, notes | months, weeks, days, indexes |
+| Month | 12 | Month grid with room per day and holidays, month goals (4 lines), dotted notes | weeks, days, prev/next month |
+| Week | 53 | Big week no., mini month, intentions (3 lines), 4-row habit tracker, 7 day cards, next week | days, month, prev/next week |
+| Day (Mon to Fri) | 261 | Big date, week strip, schedule 07 to 21 (10 mm/hr + half-hour ticks), Top 3, 7 tasks, dotted notes | week, month, prev/next day, projects |
+| Day (Sat, Sun) | 104 | Big date, week strip, Weekend Plans (3 lines), 5 tasks, large dotted diary/notes area | week, month, prev/next day |
+| Projects index | 1 | Table of 6 starter projects + 6 spares with area, status, and notes links | each project and its notes |
+| Project + notes | 36 | 12 slots (6 + 6 spares), each: 1 overview (Goal/Outcome, Next Actions, Log, Notes) + 2 dotted notes pages | projects index, area, own notes |
+| Areas index | 1 | Table of 5 starter areas + 3 spares with focus and notes links | each area and its notes |
+| Area + notes | 24 | 8 slots (5 + 3 spares), each: 1 overview (Purpose/Standards, Active Projects, Notes) + 2 dotted notes pages | areas index, projects, own notes |
+| Notes index + pool | 31 | 1 tappable Notes index + 30 back-of-book pages (20 dotted, 5 lined, 5 blank) | notes index, each pool page |
+| Calibration | 1, build only | Rulers, grid, tap sizes, gray and line steps (`pages/calibration.typ`) | none, not in the final PDF |
 
 Week count: 53. Weeks start on ISO Monday. 1 to 3 Jan 2027 fall in ISO week 2026-W53 and get a dedicated `week-2026-W53` page at the start, followed by 2027 ISO weeks 01 to 52 (with W52 ending Sun 2 Jan 2028).
 
-Estimated total: 1 + 12 + 53 + 365 + indexes + projects, areas and notes, so 450 to 550 pages.
+Exact total: 1 + 1 + 36 + 1 + 24 + 12 + 53 + 365 + 1 + 30 = **524 pages**.
 
-Page order (proposed):
+Page order (frozen at `v2027.0`):
 
 ```
 year index
-projects index, project pages (incl. spares)
-areas index, area pages (incl. spares)
-for each month:
+projects index, then for each project (and spare): project page, notes 1, notes 2
+areas index, then for each area (and spare): area page, notes 1, notes 2
+for each month (01 to 12):
   month page
   for each week starting in that month: week page, then its day pages
-notes pool
+notes index, then notes pool (20 dotted, 5 lined, 5 blank)
 ```
 
 Weeks follow their Monday. Day pages always sit after their week page, so prev/next turning reads naturally.
@@ -111,9 +112,12 @@ All link targets use stable, date- or slug-based labels. Never page numbers.
 | Day | `day-2027-01-15` |
 | Projects index | `projects` |
 | Project | `project-<slug>`, spares `project-spare-01` |
+| Project notes | `notes-project-<slug>-01`, `notes-project-<slug>-02` |
 | Areas index | `areas` |
 | Area | `area-<slug>`, spares `area-spare-01` |
-| Notes | `notes-<owner-label>-<n>` |
+| Area notes | `notes-area-<slug>-01`, `notes-area-<slug>-02` |
+| Notes index | `notes-index` |
+| Notes pool | `notes-pool-01` to `notes-pool-30` |
 
 The build writes `manifest.json` mapping label to page number. The freeze check compares manifests (PLAN.md, phase 6).
 

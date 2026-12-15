@@ -1,0 +1,257 @@
+# Diary 2027 content, calendar, holidays, projects, areas, notes, and page-type block config.
+# Edit project/area names and fixed_dates freely before the v2027.0 freeze.
+# After freeze, never add/remove slots here: use the reserved spare pages instead.
+
+year: 2027
+week_start: monday
+include_2026_w53: true
+
+# Public holidays: Germany (NRW) + US Federal (including observed dates).
+# Regions: "DE-NRW", "US", "DE-NRW/US"
+holidays:
+  - date: "2027-01-01"
+    name: "Neujahr / New Year's Day"
+    short: "New Year"
+    region: "DE-NRW/US"
+  - date: "2027-01-18"
+    name: "MLK Jr. Day"
+    short: "MLK Day"
+    region: "US"
+  - date: "2027-02-15"
+    name: "Presidents' Day"
+    short: "Presidents' Day"
+    region: "US"
+  - date: "2027-03-26"
+    name: "Karfreitag"
+    short: "Karfreitag"
+    region: "DE-NRW"
+  - date: "2027-03-29"
+    name: "Ostermontag"
+    short: "Ostermontag"
+    region: "DE-NRW"
+  - date: "2027-05-01"
+    name: "Tag der Arbeit"
+    short: "Tag der Arbeit"
+    region: "DE-NRW"
+  - date: "2027-05-06"
+    name: "Christi Himmelfahrt"
+    short: "Himmelfahrt"
+    region: "DE-NRW"
+  - date: "2027-05-17"
+    name: "Pfingstmontag"
+    short: "Pfingstmontag"
+    region: "DE-NRW"
+  - date: "2027-05-27"
+    name: "Fronleichnam"
+    short: "Fronleichnam"
+    region: "DE-NRW"
+  - date: "2027-05-31"
+    name: "Memorial Day"
+    short: "Memorial Day"
+    region: "US"
+  - date: "2027-06-18"
+    name: "Juneteenth (observed)"
+    short: "Juneteenth (obs)"
+    region: "US"
+  - date: "2027-06-19"
+    name: "Juneteenth"
+    short: "Juneteenth"
+    region: "US"
+  - date: "2027-07-04"
+    name: "Independence Day"
+    short: "Independence Day"
+    region: "US"
+  - date: "2027-07-05"
+    name: "Independence Day (observed)"
+    short: "Jul 4 (obs)"
+    region: "US"
+  - date: "2027-09-06"
+    name: "Labor Day"
+    short: "Labor Day"
+    region: "US"
+  - date: "2027-10-03"
+    name: "Tag der Deutschen Einheit"
+    short: "Dt. Einheit"
+    region: "DE-NRW"
+  - date: "2027-10-11"
+    name: "Columbus Day"
+    short: "Columbus Day"
+    region: "US"
+  - date: "2027-11-01"
+    name: "Allerheiligen"
+    short: "Allerheiligen"
+    region: "DE-NRW"
+  - date: "2027-11-11"
+    name: "Veterans Day"
+    short: "Veterans Day"
+    region: "US"
+  - date: "2027-11-25"
+    name: "Thanksgiving"
+    short: "Thanksgiving"
+    region: "US"
+  - date: "2027-12-24"
+    name: "Christmas Day (observed)"
+    short: "Christmas (obs)"
+    region: "US"
+  - date: "2027-12-25"
+    name: "1. Weihnachtstag / Christmas Day"
+    short: "Christmas"
+    region: "DE-NRW/US"
+  - date: "2027-12-26"
+    name: "2. Weihnachtstag"
+    short: "2. Weihnachtstag"
+    region: "DE-NRW"
+
+# Personal fixed dates (birthdays, anniversaries, recurring milestones).
+# Example:
+#   - date: "2027-04-12"
+#     name: "Mom's Birthday"
+fixed_dates: []
+
+# Projects: 6 editable starter slots + 6 reserved spares (1 overview + 2 linked dotted notes each)
+projects:
+  notes_per_item: 2
+  spares: 6
+  items:
+    - slug: "project-01"
+      title: "Project 01"
+      area: "area-01"
+    - slug: "project-02"
+      title: "Project 02"
+      area: "area-01"
+    - slug: "project-03"
+      title: "Project 03"
+      area: "area-02"
+    - slug: "project-04"
+      title: "Project 04"
+      area: "area-02"
+    - slug: "project-05"
+      title: "Project 05"
+      area: "area-03"
+    - slug: "project-06"
+      title: "Project 06"
+      area: "area-04"
+
+# Areas: 5 editable starter slots + 3 reserved spares (1 overview + 2 linked dotted notes each)
+areas:
+  notes_per_item: 2
+  spares: 3
+  items:
+    - slug: "area-01"
+      title: "Area 01"
+    - slug: "area-02"
+      title: "Area 02"
+    - slug: "area-03"
+      title: "Area 03"
+    - slug: "area-04"
+      title: "Area 04"
+    - slug: "area-05"
+      title: "Area 05"
+
+# Back-of-book Notes pool (30 pages + 1 tappable Notes index = 31 pages)
+notes_pool:
+  index: true
+  dotted: 20
+  lined: 5
+  blank: 5
+
+# Page-type block specifications (consumed by pages/*.typ in Phase 3+)
+templates:
+  year:
+    blocks:
+      - type: mini_months_grid
+        columns: 3
+        rows: 4
+        tappable_days: true
+        tappable_weeks: true
+      - type: index_links
+        targets: ["projects", "areas", "notes-index"]
+
+  month:
+    blocks:
+      - type: month_calendar_grid
+        show_week_numbers: true
+        show_holidays: true
+      - type: month_goals
+        lines: 4
+      - type: dot_notes
+        label: "Notes"
+
+  week:
+    blocks:
+      - type: intentions
+        lines: 3
+      - type: habit_tracker
+        rows: 4
+        days: 7
+      - type: week_day_cards
+        include_next_week: true
+
+  day_weekday:
+    layout: two_column
+    left:
+      - type: schedule
+        start_hour: 7
+        end_hour: 21
+        half_hour_ticks: true
+    right:
+      - type: top_priorities
+        label: "Top 3"
+        count: 3
+      - type: task_list
+        label: "Tasks"
+        count: 7
+      - type: dot_notes
+        label: "Notes"
+
+  day_weekend:
+    layout: stacked
+    top:
+      - type: lined_block
+        label: "Weekend Plans"
+        lines: 3
+      - type: task_list
+        label: "Tasks"
+        count: 5
+    bottom:
+      - type: dot_notes
+        label: "Diary & Notes"
+
+  projects_index:
+    blocks:
+      - type: item_table
+        columns: ["Project", "Area", "Status", "Notes"]
+
+  project:
+    blocks:
+      - type: lined_block
+        label: "Goal & Outcome"
+        lines: 3
+      - type: task_list
+        label: "Next Actions"
+        count: 7
+      - type: lined_block
+        label: "Progress Log"
+        lines: 5
+      - type: dot_notes
+        label: "Notes"
+
+  areas_index:
+    blocks:
+      - type: item_table
+        columns: ["Area", "Focus", "Notes"]
+
+  area:
+    blocks:
+      - type: lined_block
+        label: "Purpose & Standards"
+        lines: 4
+      - type: linked_projects
+        label: "Active Projects"
+      - type: dot_notes
+        label: "Notes"
+
+  notes_index:
+    blocks:
+      - type: notes_pool_table
+        columns: ["#", "Type", "Title / Topic"]

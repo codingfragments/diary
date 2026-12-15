@@ -13,9 +13,9 @@ Tick boxes as work lands. Keep dates current.
 
 ## Phase 1: Content definition (by 15 Dec, my input)
 
-- [ ] Write down what each page type must hold, from current habits (see SETUP.md, page templates)
-- [ ] List projects and areas for 2027, plus spare slots for each
-- [ ] Holidays and fixed dates to print
+- [x] Write down what each page type must hold, from current habits (see `SETUP.md`, page templates, and `config/2027.yaml`)
+- [x] List projects and areas for 2027, plus spare slots for each (6 projects + 6 spares, 5 areas + 3 spares, 2 linked notes pages each, editable placeholders in `config/2027.yaml`; plus 30-page back Notes pool)
+- [x] Holidays and fixed dates to print (US federal + Germany NRW 2027 in `config/2027.yaml`, plus `fixed_dates` hook)
 
 ## Phase 2: Calibration (by 16 Dec)
 
