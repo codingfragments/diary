@@ -1,0 +1,192 @@
+// Week page template driven by config/2027.yaml -> templates.week.
+
+#import "../lib/calendar.typ": (
+  MONTH_NAMES, MONTH_SHORT, WEEKDAY_SHORT, pad2,
+  iso-date, iso-week-info, quarter-of,
+)
+#import "../lib/nav.typ": (
+  lbl-year, lbl-month, lbl-week, lbl-day, page-anchor, safe-link,
+)
+#import "../lib/components.typ": (
+  p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer,
+  mini-month, lined-block, habit-tracker-block, dot-grid-box,
+)
+
+// Render one Week page for a week entry from calendar.typ / iso-week-info.
+#let week-page(
+  prof,
+  cfg,
+  week,
+  prev-week-lbl: none,
+  next-week-lbl: none,
+  holidays-by-date: (:),
+  available: none,
+) = {
+  let pw = p-pt(prof.page.width_pt)
+  let ml = p-pt(prof.margins_pt.left)
+  let mr = p-pt(prof.margins_pt.right)
+  let body-w = pw - ml - mr
+  let body-top = p-pt(prof.zones_pt.body_top)
+  let body-bot = p-pt(prof.zones_pt.body_bottom)
+
+  let year = cfg.year
+  let wlbl = lbl-week(week.iso_year, week.iso_week)
+  let a = week.monday
+  let b = week.sunday
+  let owner-month = week.at("owner_month", default: if a.year() < year { 1 } else { a.month() })
+
+  // Date range title (en dash allowed in ranges per AGENTS.md)
+  let range-title = if a.month() == b.month() {
+    str(a.day()) + " – " + str(b.day()) + " " + MONTH_NAMES.at(b.month() - 1)
+  } else {
+    str(a.day()) + " " + MONTH_SHORT.at(a.month() - 1) + " – " + str(b.day()) + " " + MONTH_SHORT.at(b.month() - 1)
+  }
+  let range-footer = pad2(a.day()) + " " + MONTH_SHORT.at(a.month() - 1) + " – " + pad2(b.day()) + " " + MONTH_SHORT.at(b.month() - 1)
+
+  page-anchor(wlbl)
+  top-nav(
+    prof,
+    year: year,
+    active: "week",
+    active-month: owner-month,
+    active-week-lbl: wlbl,
+    active-week-num: week.iso_week,
+    available: available,
+  )
+
+  // ---------- HEADER (y = 50 .. 130 pt) ----------
+  place(top + left, dx: ml, dy: 47pt, section-label(prof, "Week"))
+  place(top + left, dx: ml - 3pt, dy: 55pt,
+    sans(prof, size: 58pt, weight: "light", color: "ink")[#pad2(week.iso_week)]
+  )
+
+  let hx = ml + 82pt
+  place(top + left, dx: hx, dy: 64pt,
+    sans(prof, size: 17pt, weight: "medium", color: "ink")[#range-title]
+  )
+  place(top + left, dx: hx, dy: 88pt,
+    sans(prof, size: 11.5pt, weight: "light", color: "mid")[#week.iso_year · Q#quarter-of(owner-month)]
+  )
+  // Prev / next week navigation
+  place(top + left, dx: hx, dy: 106pt,
+    stack(dir: ltr, spacing: 8pt,
+      safe-link(prev-week-lbl, available, mono(prof, size: 6.8pt, color: if prev-week-lbl != none { "mid" } else { "faint" })[‹ Prev week]),
+      safe-link(next-week-lbl, available, mono(prof, size: 6.8pt, color: if next-week-lbl != none { "mid" } else { "faint" })[Next week ›]),
+    )
+  )
+
+  // Mini month (header right)
+  mini-month(prof, year, owner-month, highlight-monday: week.monday, available: available)
+
+  // Heavy header divider
+  hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
+
+  // ---------- BODY TOP: INTENTIONS + HABITS (from config/2027.yaml) ----------
+  let tmpl = cfg.templates.week
+  let intent-lines = 3
+  let habit-rows = 4
+  let habit-days = 7
+  for blk in tmpl.blocks {
+    if blk.type == "intentions" {
+      intent-lines = blk.at("lines", default: 3)
+    } else if blk.type == "habit_tracker" {
+      habit-rows = blk.at("rows", default: 4)
+      habit-days = blk.at("days", default: 7)
+    }
+  }
+
+  let top-gap = 16pt
+  let intent-w = body-w * 0.52
+  let habit-x = ml + intent-w + top-gap
+  let habit-w = body-w - intent-w - top-gap
+
+  lined-block(prof, ml, body-top, intent-w, label-text: "Intentions", lines: intent-lines, spacing: 19pt)
+  habit-tracker-block(prof, habit-x, body-top, habit-w, rows: habit-rows, days: habit-days)
+
+  // ---------- BODY MAIN: 2 x 4 DAY CARD GRID ----------
+  let gtop = body-top + 78pt
+  let gbot = body-bot
+  let gap = 8pt
+  let cwid = (body-w - gap) / 2
+  let ch = (gbot - gtop - 3 * gap) / 4
+
+  for k in range(8) {
+    let r = calc.quo(k, 2)
+    let col = calc.rem(k, 2)
+    let cx = ml + col * (cwid + gap)
+    let cy = gtop + r * (ch + gap)
+
+    // Card frame
+    place(top + left, dx: cx, dy: cy,
+      rect(width: cwid, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    )
+
+    if k < 7 {
+      let d = week.days.at(k)
+      let in-year = d.year() == year
+      let dlbl = if in-year { lbl-day(d) } else { none }
+      let is-we = d.weekday() >= 6
+      let evs = holidays-by-date.at(iso-date(d), default: ())
+      let ev-short = if evs.len() > 0 { evs.at(0).short } else { none }
+
+      let header-col = if not in-year { "faint" } else if is-we { "mid" } else { "ink" }
+
+      // Clickable card header (full width x 22 pt = >7 mm tap target!)
+      let card-hdr = box(
+        width: cwid,
+        height: 22pt,
+        inset: (x: 9pt),
+        align(horizon, grid(
+          columns: (auto, auto, 1fr, auto),
+          column-gutter: 5pt,
+          align: (left + horizon, left + horizon, left + horizon, right + horizon),
+          mono(prof, size: 6.5pt, weight: "bold", color: header-col, tracking: 0.8pt)[#upper(WEEKDAY_SHORT.at(k))],
+          sans(prof, size: 9.5pt, weight: "medium", color: header-col)[#d.day()],
+          if ev-short != none and in-year {
+            mono(prof, size: 5.5pt, color: "accent")[#ev-short]
+          } else { [] },
+          if in-year {
+            sans(prof, size: 10pt, color: "line")[›]
+          } else {
+            mono(prof, size: 5.2pt, color: "faint")[#d.year()]
+          },
+        ))
+      )
+      place(top + left, dx: cx, dy: cy, safe-link(dlbl, available, card-hdr))
+
+      // Subtle writing lines inside card
+      let ly = cy + 34pt
+      while ly < cy + ch - 6pt {
+        hrule(prof, cx + 9pt, cx + cwid - 9pt, ly, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+        ly += 14.5pt
+      }
+    } else {
+      // 8th card: NEXT WEEK (header links to next week!)
+      let nw-hdr = box(
+        width: cwid,
+        height: 22pt,
+        inset: (x: 9pt),
+        align(horizon, grid(
+          columns: (1fr, auto),
+          align: (left + horizon, right + horizon),
+          mono(prof, size: 6.5pt, weight: "bold", color: "mid", tracking: 0.8pt)[NEXT WEEK],
+          if next-week-lbl != none { sans(prof, size: 10pt, color: "line")[›] } else { [] },
+        ))
+      )
+      place(top + left, dx: cx, dy: cy, safe-link(next-week-lbl, available, nw-hdr))
+      place(top + left, dx: cx + 9pt, dy: cy + 23pt, dot-grid-box(prof, cwid - 18pt, ch - 29pt))
+    }
+  }
+
+  // ---------- FOOTER (y = 570 .. 584 pt) ----------
+  page-footer(
+    prof,
+    (
+      (str(year), lbl-year(year)),
+      (MONTH_NAMES.at(owner-month - 1), lbl-month(year, owner-month)),
+      ("Week " + pad2(week.iso_week), wlbl),
+    ),
+    range-footer,
+    available: available,
+  )
+}

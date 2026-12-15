@@ -1,0 +1,44 @@
+// Stable label scheme, safe internal link helper, and manifest page tagging.
+// Matches docs/SETUP.md section 5 exactly. Never link by page number.
+
+#import "calendar.typ": pad2, iso-date
+
+#let lbl-year(year) = "year-" + str(year)
+#let lbl-month(year, month) = "month-" + str(year) + "-" + pad2(month)
+#let lbl-week(iso-year, iso-week) = "week-" + str(iso-year) + "-W" + pad2(iso-week)
+#let lbl-day(d) = "day-" + iso-date(d)
+
+#let lbl-projects() = "projects"
+#let lbl-project(slug) = "project-" + slug
+#let lbl-project-note(slug, n) = "notes-project-" + slug + "-" + pad2(n)
+
+#let lbl-areas() = "areas"
+#let lbl-area(slug) = "area-" + slug
+#let lbl-area-note(slug, n) = "notes-area-" + slug + "-" + pad2(n)
+
+#let lbl-notes-index() = "notes-index"
+#let lbl-notes-pool(n) = "notes-pool-" + pad2(n)
+
+// Stamp a page's semantic label and emit a queryable manifest marker.
+// Extract manifest with: typst query planner.typ "<planner-page>"
+#let page-anchor(id) = {
+  place(top + left, {
+    [#metadata(id)#label(id)]
+    [#metadata((id: id))<planner-page>]
+  })
+}
+
+// Link to `dest` label.
+// - When `available == none` (full build): always emits a strict link so Typst fails
+//   at compile time if any label is missing.
+// - When `available` is an array of labels (partial/sample build): emits a real link
+//   if `dest in available`, otherwise renders `body` unlinked.
+#let safe-link(dest, available, body) = {
+  if dest == none {
+    body
+  } else if available == none or dest in available {
+    link(label(dest), body)
+  } else {
+    body
+  }
+}

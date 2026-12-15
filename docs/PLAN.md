@@ -25,21 +25,22 @@ Tick boxes as work lands. Keep dates current.
 
 ## Phase 3: Port to Typst and data model (by 18 Dec)
 
-- [ ] Target layout:
+- [x] Target layout:
 
 ```
 config/2027.yaml       year, week start, holidays, projects, areas, spares
 profiles/manta.yaml    page size, margins, line weights, grays, accent off
 profiles/rmpro.yaml
 pages/*.typ            one file per page type
+lib/calendar.typ       pure date, ISO week, and holiday helpers
 lib/components.typ     nav, breadcrumbs, lines, dots, checkbox, schedule, mini month
-lib/nav.typ            label scheme and link helpers
+lib/nav.typ            label scheme, safe links, and manifest anchors
 planner.typ            entry point, page order
-build.sh               renders all profiles, sampler, manifest, PNG contact sheet
+justfile               renders all profiles, sampler, manifest parity, PNG previews
 ```
 
-- [ ] Port day and week pages from `prototype/planner_sample.py`
-- [ ] Page types read their block list from YAML
+- [x] Port day (weekday + lighter weekend) and week pages from `prototype/planner_sample.py`
+- [x] Page types read their block list from YAML (`config/2027.yaml`)
 
 ## Phase 4: Page types (by 22 Dec)
 
