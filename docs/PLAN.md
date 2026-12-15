@@ -1,0 +1,67 @@
+# Plan
+
+Target: a frozen, hyperlinked 2027 planner on both devices before 1 Jan 2027. Fallback: if iteration runs late, ship January in full plus a stable year, month and week skeleton. Structure must be frozen; visual polish can follow as long as page order does not change.
+
+Tick boxes as work lands. Keep dates current.
+
+## Phase 0: Project setup (by 13 Dec)
+
+- [x] Repo skeleton, docs, prototype sample
+- [ ] `git init`, first commit
+- [ ] Install Typst (`brew install typst`) and a PDF viewer that auto-reloads (Skim)
+- [ ] Decide week start (ISO Monday assumed) and the 2026-W53 handling for 1 to 3 Jan
+
+## Phase 1: Content definition (by 15 Dec, my input)
+
+- [ ] Write down what each page type must hold, from current habits (see SETUP.md, page templates)
+- [ ] List projects and areas for 2027, plus spare slots for each
+- [ ] Holidays and fixed dates to print
+
+## Phase 2: Calibration (by 16 Dec)
+
+- [ ] Build a calibration page: mm rulers on all four edges, a 10 mm grid, labeled tap targets of 5, 7 and 9 mm, gray steps from #000 to #eee, line weights 0.3 to 0.8 pt
+- [ ] Load it on both devices, open and close toolbars, note occluded areas and gesture zones
+- [ ] Record results in SETUP.md (toolbars section) and set per-profile margins
+
+## Phase 3: Port to Typst and data model (by 18 Dec)
+
+- [ ] Target layout:
+
+```
+config/2027.yaml       year, week start, holidays, projects, areas, spares
+profiles/manta.yaml    page size, margins, line weights, grays, accent off
+profiles/rmpro.yaml
+pages/*.typ            one file per page type
+lib/components.typ     nav, breadcrumbs, lines, dots, checkbox, schedule, mini month
+lib/nav.typ            label scheme and link helpers
+planner.typ            entry point, page order
+build.sh               renders all profiles, sampler, manifest, PNG contact sheet
+```
+
+- [ ] Port day and week pages from `prototype/planner_sample.py`
+- [ ] Page types read their block list from YAML
+
+## Phase 4: Page types (by 22 Dec)
+
+- [ ] Year index, month, week, day, projects index, project, areas index, area, notes, calibration
+- [ ] Sampler build: one page per type with working links
+- [ ] Contact sheet PNG for both profiles
+
+## Phase 5: Device iteration (by 28 Dec, 3 to 5 rounds)
+
+- [ ] Each round: sampler on both devices, write on every page type, note issues, adjust, commit
+- [ ] Tune per profile: grays, line weights, hour height, margins
+- [ ] Full year build, check page-turn speed and link tap reliability on both devices
+
+## Phase 6: Freeze (by 30 Dec)
+
+- [ ] Build writes `manifest.json` (page label to page number)
+- [ ] Tag `v2027.0`, store the frozen manifest
+- [ ] `build.sh` fails if a new manifest reorders or removes any frozen page
+- [ ] Load final PDFs on both devices, back up the files
+
+## After freeze
+
+- Visual changes allowed if the manifest check passes.
+- New projects go into reserved spare pages, never inserted.
+- Re-render, verify manifest, replace the PDF on the device only if the device keeps annotations by page index. Test this once with a throwaway copy first.
