@@ -11,6 +11,8 @@ const state = {
   previewProfile: "rmpro",
   dirty: false,
   editRev: 0,
+  profileDirty: { manta: false, rmpro: false },
+  profileRev: { manta: 0, rmpro: 0 },
   previewObjectUrl: null,
   previewTimer: null,
   previewSeq: 0,
@@ -549,6 +551,8 @@ function renderProfileEditor(name) {
       oninput: (e) => {
         state.profiles[name].colors[key] = e.target.value;
         hexIn.value = e.target.value;
+        state.profileDirty[name] = true;
+        state.profileRev[name] += 1;
       },
     });
     const hexIn = el("input", {
@@ -558,6 +562,8 @@ function renderProfileEditor(name) {
       onchange: (e) => {
         const val = e.target.value.trim();
         state.profiles[name].colors[key] = val;
+        state.profileDirty[name] = true;
+        state.profileRev[name] += 1;
         if (/^#[0-9a-fA-F]{6}$/.test(val)) picker.value = val;
       },
     });
@@ -574,6 +580,8 @@ function renderProfileEditor(name) {
       value: prof.strokes_pt[key],
       onchange: (e) => {
         state.profiles[name].strokes_pt[key] = Number(e.target.value);
+        state.profileDirty[name] = true;
+        state.profileRev[name] += 1;
       },
     });
     strokesGrid.appendChild(el("label", { class: "field" }, [`${key} (pt)`, inp]));
@@ -589,6 +597,8 @@ function renderProfileEditor(name) {
       value: prof.margins_pt[key],
       onchange: (e) => {
         state.profiles[name].margins_pt[key] = Number(e.target.value);
+        state.profileDirty[name] = true;
+        state.profileRev[name] += 1;
       },
     });
     marginsGrid.appendChild(el("label", { class: "field" }, [`margin ${key} (pt)`, inp]));
@@ -836,9 +846,9 @@ async function saveConfig() {
 
 async function loadInitialState() {
   const revAtFetch = state.editRev;
+  const profRevs = { manta: state.profileRev.manta, rmpro: state.profileRev.rmpro };
   const res = await fetch("/api/state");
   const data = await res.json();
-  state.profiles = data.profiles;
   state.pageCatalog = data.pageCatalog;
   state.builds = data.builds;
   state.requests = data.requests;
@@ -849,8 +859,13 @@ async function loadInitialState() {
     $("#dirty-badge").classList.add("hidden");
     renderAllConfigEditors();
   }
-  renderProfileEditor("manta");
-  renderProfileEditor("rmpro");
+  for (const pname of ["manta", "rmpro"]) {
+    if (!state.profiles[pname] || (!state.profileDirty[pname] && state.profileRev[pname] === profRevs[pname])) {
+      state.profiles[pname] = data.profiles[pname];
+      state.profileDirty[pname] = false;
+      renderProfileEditor(pname);
+    }
+  }
   renderRequests();
   renderFeedback();
   renderBuildsHistory();
@@ -1027,6 +1042,7 @@ function wireEvents() {
   $$("[data-save-profile]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const name = btn.dataset.saveProfile;
+      const revAtSend = state.profileRev[name];
       const res = await fetch(`/api/profiles/${name}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -1035,8 +1051,11 @@ function wireEvents() {
       const data = await res.json();
       if (!res.ok) showToast((data.errors && data.errors.join("; ")) || data.error || "Profile save failed", true);
       else {
-        state.profiles[name] = data.profile;
-        renderProfileEditor(name);
+        if (state.profileRev[name] === revAtSend) {
+          state.profiles[name] = data.profile;
+          state.profileDirty[name] = false;
+          renderProfileEditor(name);
+        }
         showToast(`Saved profiles/${name}.yaml`);
         renderPreview();
       }

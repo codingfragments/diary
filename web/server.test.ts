@@ -114,10 +114,14 @@ describe("config-utils & normalization", () => {
     nullZone.zones_pt.body_top = null;
     expect(validateProfile(nullZone).ok).toBe(false);
 
-    // Reject malformed empty template block object {}
+    // Reject malformed empty template block object {} and string schedule hours
     const badBlock = structuredClone(cfg);
     badBlock.templates.project.blocks = [{}];
     expect(validateConfig(badBlock).ok).toBe(false);
+
+    const strHour = structuredClone(cfg);
+    strHour.templates.day_weekday.left.find((b: any) => b.type === "schedule").start_hour = "7";
+    expect(validateConfig(strHour).ok).toBe(false);
   });
 });
 
@@ -303,5 +307,14 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(revRes.status).toBe(409);
     const body = (await revRes.json()) as any;
     expect(body.conflicts).toContain("planner.typ");
+
+    // Follow-up LLM run must also refuse (409) before invoking pi when a touched file was modified externally
+    const runRes = await fetch(`${baseUrl}/api/requests/${reqId}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ followupPrompt: "Another tweak" }),
+    });
+    expect(runRes.status).toBe(409);
+    expect(((await runRes.json()) as any).conflicts).toContain("planner.typ");
   });
 });

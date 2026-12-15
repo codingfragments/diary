@@ -863,6 +863,33 @@ export function createApp(repoRoot: string) {
           const iterPrompt = (body.followupPrompt ?? "").trim() || currentReq.prompt;
           await ensureStudioDirs();
           const { snap, iterPreHashes } = await capturePreIterationState(currentReq.id);
+
+          // Reject follow-up iteration if any file previously touched by this request was modified externally
+          const preConflicts: string[] = [];
+          for (const rel of snap.touchedFiles) {
+            const curH = iterPreHashes[rel] ?? null;
+            const prevAfter = snap.afterHashes[rel] ?? null;
+            if (curH !== prevAfter) preConflicts.push(rel);
+          }
+          if (preConflicts.length > 0) {
+            await withStoreLock(requestsPath, async () => {
+              const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+              const target = list.find((r) => r.id === reqId);
+              if (target) {
+                target.status = currentReq.status === "running" ? "preview_ready" : currentReq.status;
+                target.updatedAt = new Date().toISOString();
+                await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+              }
+            });
+            return jsonRes(
+              {
+                error: `Refusing follow-up run: previously touched file(s) changed externally (${preConflicts.join(", ")})`,
+                conflicts: preConflicts,
+              },
+              409,
+            );
+          }
+
           const iterPreBackupDir = path.join(tmpDir, `pre-${currentReq.id}-${Date.now()}`);
           try {
             await mkdir(iterPreBackupDir, { recursive: true });

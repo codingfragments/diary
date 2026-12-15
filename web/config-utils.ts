@@ -270,10 +270,14 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
     } else {
       const sched = tmpl.day_weekday.left.find((b: any) => b?.type === "schedule");
       if (sched) {
-        const s = Number(sched.start_hour);
-        const e = Number(sched.end_hour);
-        if (!Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e > 23 || s >= e) {
-          errors.push("templates.day_weekday schedule start_hour/end_hour must satisfy 0 <= start_hour < end_hour <= 23");
+        if (
+          !Number.isInteger(sched.start_hour) ||
+          !Number.isInteger(sched.end_hour) ||
+          sched.start_hour < 0 ||
+          sched.end_hour > 23 ||
+          sched.start_hour >= sched.end_hour
+        ) {
+          errors.push("templates.day_weekday schedule start_hour/end_hour must be integers satisfying 0 <= start_hour < end_hour <= 23");
         }
       }
       const top = tmpl.day_weekday.right.find((b: any) => b?.type === "top_priorities");
