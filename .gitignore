@@ -3,3 +3,7 @@ out/
 __pycache__/
 .DS_Store
 samples/prev-*.png
+studio/tmp/
+studio/builds/
+studio/backups/
+studio/previews/

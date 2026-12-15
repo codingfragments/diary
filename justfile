@@ -85,11 +85,19 @@ check-docs:
 check-links file=(out_dir + "/planner-2027-sampler-rmpro.pdf"):
     @python3 -c 'import re, sys; data = open(sys.argv[1], "rb").read(); n = len(re.findall(rb"/Subtype\s*/Link", data)); print(f"Links OK ({n} annotations) in {sys.argv[1]}") if n > 0 else (print(f"No links found in {sys.argv[1]}"), sys.exit(1))' "{{file}}"
 
-# Run all checks, calibration build, and dual-profile sampler + contact sheets
-check: check-fonts check-docs calibration sampler
+# Run all checks, calibration build, dual-profile sampler + contact sheets, and web tests
+check: check-fonts check-docs calibration sampler test-web
     @just check-links {{out_dir}}/calibration.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-manta.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-rmpro.pdf
+
+# Start Diary 2027 Studio web app on http://127.0.0.1:4270
+studio port="4270":
+    PORT={{port}} bun run web/server.ts
+
+# Run Diary Studio web server & config validation tests
+test-web:
+    bun test web/server.test.ts
 
 # Remove generated build artifacts in out/
 clean:

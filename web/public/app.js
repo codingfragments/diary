@@ -1,0 +1,1043 @@
+// Diary 2027 Studio frontend (vanilla ES module, zero build step, DOM-safe rendering).
+
+const state = {
+  config: null,
+  profiles: { manta: null, rmpro: null },
+  pageCatalog: [],
+  builds: [],
+  requests: [],
+  feedback: [],
+  selectedPage: "day-weekday",
+  previewProfile: "rmpro",
+  dirty: false,
+  previewObjectUrl: null,
+  previewTimer: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined && v !== false) node.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const ch of Array.isArray(children) ? children : [children]) {
+    if (ch === null || ch === undefined) continue;
+    node.appendChild(typeof ch === "string" ? document.createTextNode(ch) : ch);
+  }
+  return node;
+}
+
+function showToast(msg, isError = false) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = isError ? "toast error" : "toast";
+  clearTimeout(showToast._timer);
+  showToast._timer = setTimeout(() => t.classList.add("hidden"), 3200);
+}
+
+function slugify(s) {
+  return (
+    s
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "item"
+  );
+}
+
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function computeClientBreakdown(cfg) {
+  const inc = cfg.options?.include || {};
+  const year = cfg.year || 2027;
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const totalDays = leap ? 366 : 365;
+  let weekdays = 0;
+  let weekends = 0;
+  for (let i = 0; i < totalDays; i++) {
+    const wd = new Date(Date.UTC(year, 0, 1 + i)).getUTCDay();
+    if (wd === 0 || wd === 6) weekends++;
+    else weekdays++;
+  }
+  const jan1 = new Date(Date.UTC(year, 0, 1));
+  const jan1IsoWd = (jan1.getUTCDay() + 6) % 7;
+  const firstMon = Date.UTC(year, 0, 1 - jan1IsoWd);
+  const dec31 = Date.UTC(year, 11, 31);
+  let weeks = 0;
+  for (let cur = firstMon; cur <= dec31; cur += 7 * 86400 * 1000) weeks++;
+
+  const yearP = inc.year ? 1 : 0;
+  const projSlots = (cfg.projects?.items?.length || 0) + Math.max(0, cfg.projects?.spares || 0);
+  const projP = inc.projects && projSlots > 0 ? 1 + projSlots * (1 + Math.max(0, cfg.projects?.notes_per_item || 0)) : 0;
+  const areaSlots = (cfg.areas?.items?.length || 0) + Math.max(0, cfg.areas?.spares || 0);
+  const areaP = inc.areas && areaSlots > 0 ? 1 + areaSlots * (1 + Math.max(0, cfg.areas?.notes_per_item || 0)) : 0;
+  const monthP = inc.months ? 12 : 0;
+  const weekP = inc.weeks ? weeks : 0;
+  const dayP = inc.days ? weekdays + weekends : 0;
+  const wdNotesP = inc.days && cfg.options?.weekday_notes_page ? weekdays : 0;
+  const poolCount =
+    Math.max(0, cfg.notes_pool?.dotted || 0) +
+    Math.max(0, cfg.notes_pool?.lined || 0) +
+    Math.max(0, cfg.notes_pool?.blank || 0);
+  const notesP = inc.notes_pool && poolCount > 0 ? (cfg.notes_pool?.index !== false ? 1 : 0) + poolCount : 0;
+  const customP = (cfg.options?.custom_pages || []).filter((c) => c.enabled !== false).length;
+
+  return {
+    year: yearP,
+    projects: projP,
+    areas: areaP,
+    months: monthP,
+    weeks: weekP,
+    days: dayP,
+    weekday_notes: wdNotesP,
+    notes_pool: notesP,
+    custom_pages: customP,
+    total: yearP + projP + areaP + monthP + weekP + dayP + wdNotesP + notesP + customP,
+  };
+}
+
+function markDirty() {
+  state.dirty = true;
+  $("#dirty-badge").classList.remove("hidden");
+  updatePageCountBadges();
+  schedulePreview();
+}
+
+function updatePageCountBadges() {
+  if (!state.config) return;
+  const bd = computeClientBreakdown(state.config);
+  $("#page-count-pill").textContent = `${bd.total} pages`;
+  $("#breakdown-summary").textContent = `${bd.total} total`;
+  $("#build-estimate").textContent = `Full build: ${bd.total} pages (weekday notes: ${state.config.options?.weekday_notes_page ? "ON" : "OFF"})`;
+  renderSectionsList(bd);
+}
+
+function schedulePreview() {
+  clearTimeout(state.previewTimer);
+  state.previewTimer = setTimeout(() => renderPreview(), 220);
+}
+
+async function renderPreview() {
+  if (!state.config) return;
+  const loading = $("#preview-loading");
+  const errBox = $("#preview-error");
+  const img = $("#preview-img");
+
+  loading.classList.remove("hidden");
+  errBox.classList.add("hidden");
+
+  try {
+    const res = await fetch("/api/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        profile: state.previewProfile,
+        pageType: state.selectedPage,
+        config: state.config,
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      throw new Error((data.errors && data.errors.join("\n")) || data.error || "Preview failed");
+    }
+    const blob = await res.blob();
+    if (state.previewObjectUrl) URL.revokeObjectURL(state.previewObjectUrl);
+    state.previewObjectUrl = URL.createObjectURL(blob);
+    img.src = state.previewObjectUrl;
+    img.classList.remove("hidden");
+  } catch (err) {
+    img.classList.add("hidden");
+    errBox.textContent = String(err.message || err);
+    errBox.classList.remove("hidden");
+  } finally {
+    loading.classList.add("hidden");
+  }
+}
+
+function renderSectionsList(bd) {
+  const container = $("#sections-list");
+  container.innerHTML = "";
+  const inc = state.config.options.include;
+  const rows = [
+    { key: "year", label: "Year Index", count: bd.year },
+    { key: "months", label: "Months (12)", count: bd.months },
+    { key: "weeks", label: "Weeks (53 ISO)", count: bd.weeks },
+    { key: "days", label: "Days (365)" + (bd.weekday_notes ? ` + ${bd.weekday_notes} notes` : ""), count: bd.days + bd.weekday_notes },
+    { key: "projects", label: "Projects + Notes", count: bd.projects },
+    { key: "areas", label: "Areas + Notes", count: bd.areas },
+    { key: "notes_pool", label: "Notes Pool", count: bd.notes_pool },
+  ];
+  for (const r of rows) {
+    const cb = el("input", {
+      type: "checkbox",
+      checked: !!inc[r.key],
+      onchange: (e) => {
+        inc[r.key] = e.target.checked;
+        markDirty();
+      },
+    });
+    container.appendChild(
+      el("div", { class: "section-item" }, [
+        el("label", {}, [cb, el("span", { text: r.label })]),
+        el("span", { class: "mono muted small", text: `${r.count}p` }),
+      ]),
+    );
+  }
+}
+
+function renderCustomPages() {
+  const container = $("#custom-pages-list");
+  container.innerHTML = "";
+  const list = state.config.options.custom_pages || [];
+  if (list.length === 0) {
+    container.appendChild(el("div", { class: "muted small", text: "No custom optional pages added yet." }));
+    return;
+  }
+  list.forEach((cp, idx) => {
+    const enabledCb = el("input", {
+      type: "checkbox",
+      checked: cp.enabled !== false,
+      onchange: (e) => {
+        cp.enabled = e.target.checked;
+        renderCatalog();
+        markDirty();
+      },
+    });
+    const titleInput = el("input", {
+      type: "text",
+      value: cp.title,
+      onchange: (e) => {
+        cp.title = e.target.value.trim() || cp.title;
+        renderCatalog();
+        markDirty();
+      },
+    });
+    const styleSel = el(
+      "select",
+      {
+        onchange: (e) => {
+          cp.style = e.target.value;
+          markDirty();
+        },
+      },
+      ["dotted", "lined", "blank"].map((s) => el("option", { value: s, selected: cp.style === s, text: s })),
+    );
+    const delBtn = el("button", {
+      class: "btn danger small",
+      text: "×",
+      onclick: () => {
+        list.splice(idx, 1);
+        if (state.selectedPage === `custom:${cp.slug}`) state.selectedPage = "day-weekday";
+        renderCustomPages();
+        renderCatalog();
+        markDirty();
+      },
+    });
+    container.appendChild(el("div", { class: "item-row" }, [enabledCb, titleInput, styleSel, delBtn]));
+  });
+}
+
+function renderCatalog() {
+  const container = $("#page-catalog");
+  container.innerHTML = "";
+  const groups = new Map();
+  for (const item of state.pageCatalog) {
+    if (!groups.has(item.group)) groups.set(item.group, []);
+    groups.get(item.group).push(item);
+  }
+  const customs = (state.config?.options?.custom_pages || []).filter((c) => c.enabled !== false);
+  if (customs.length > 0) {
+    groups.set(
+      "Custom Pages",
+      customs.map((c) => ({ id: `custom:${c.slug}`, label: c.title, group: "Custom Pages" })),
+    );
+  }
+
+  // Also sync request target dropdown
+  const reqTarget = $("#req-target");
+  const prevTarget = reqTarget.value;
+  reqTarget.innerHTML = "";
+
+  for (const [groupName, items] of groups.entries()) {
+    const btns = items.map((it) => {
+      reqTarget.appendChild(el("option", { value: it.id, text: `${groupName}: ${it.label}` }));
+      return el("button", {
+        class: `cat-btn${state.selectedPage === it.id ? " active" : ""}`,
+        text: it.label,
+        onclick: () => {
+          state.selectedPage = it.id;
+          $("#preview-title").textContent = it.label;
+          renderCatalog();
+          renderPreview();
+        },
+      });
+    });
+    container.appendChild(
+      el("div", {}, [
+        el("div", { class: "catalog-group-title", text: groupName }),
+        el("div", { class: "catalog-buttons" }, btns),
+      ]),
+    );
+  }
+  if (prevTarget) reqTarget.value = prevTarget;
+}
+
+function renderAreasEditor() {
+  const container = $("#areas-editor");
+  container.innerHTML = "";
+  const areas = state.config.areas.items;
+  $("#areas-spares").value = state.config.areas.spares;
+  $("#areas-notes").value = state.config.areas.notes_per_item;
+
+  // Sync new project area dropdown
+  const newProjArea = $("#new-proj-area");
+  newProjArea.innerHTML = "";
+  newProjArea.appendChild(el("option", { value: "", text: "(No area)" }));
+  for (const a of areas) {
+    newProjArea.appendChild(el("option", { value: a.slug, text: a.title }));
+  }
+
+  areas.forEach((a, idx) => {
+    const slugIn = el("input", {
+      type: "text",
+      class: "slug-input",
+      value: a.slug,
+      title: "Label slug (a-z, 0-9, -)",
+      onchange: (e) => {
+        const oldSlug = a.slug;
+        const nextSlug = slugify(e.target.value);
+        a.slug = nextSlug;
+        e.target.value = nextSlug;
+        for (const p of state.config.projects.items) {
+          if (p.area === oldSlug) p.area = nextSlug;
+        }
+        renderAreasEditor();
+        renderProjectsEditor();
+        markDirty();
+      },
+    });
+    const titleIn = el("input", {
+      type: "text",
+      value: a.title,
+      onchange: (e) => {
+        a.title = e.target.value.trim() || a.title;
+        renderProjectsEditor();
+        markDirty();
+      },
+    });
+    const delBtn = el("button", {
+      class: "btn danger small",
+      text: "×",
+      onclick: () => {
+        const removed = a.slug;
+        areas.splice(idx, 1);
+        for (const p of state.config.projects.items) {
+          if (p.area === removed) p.area = null;
+        }
+        renderAreasEditor();
+        renderProjectsEditor();
+        markDirty();
+      },
+    });
+    container.appendChild(el("div", { class: "item-row" }, [slugIn, titleIn, delBtn]));
+  });
+}
+
+function renderProjectsEditor() {
+  const container = $("#projects-editor");
+  container.innerHTML = "";
+  const projects = state.config.projects.items;
+  const areas = state.config.areas.items;
+  $("#projects-spares").value = state.config.projects.spares;
+  $("#projects-notes").value = state.config.projects.notes_per_item;
+
+  projects.forEach((p, idx) => {
+    const slugIn = el("input", {
+      type: "text",
+      class: "slug-input",
+      value: p.slug,
+      title: "Label slug (a-z, 0-9, -)",
+      onchange: (e) => {
+        p.slug = slugify(e.target.value);
+        e.target.value = p.slug;
+        markDirty();
+      },
+    });
+    const titleIn = el("input", {
+      type: "text",
+      value: p.title,
+      onchange: (e) => {
+        p.title = e.target.value.trim() || p.title;
+        markDirty();
+      },
+    });
+    const areaSel = el(
+      "select",
+      {
+        onchange: (e) => {
+          p.area = e.target.value || null;
+          markDirty();
+        },
+      },
+      [
+        el("option", { value: "", selected: !p.area, text: "(No area)" }),
+        ...areas.map((a) => el("option", { value: a.slug, selected: p.area === a.slug, text: a.title })),
+      ],
+    );
+    const delBtn = el("button", {
+      class: "btn danger small",
+      text: "×",
+      onclick: () => {
+        projects.splice(idx, 1);
+        renderProjectsEditor();
+        markDirty();
+      },
+    });
+    container.appendChild(el("div", { class: "item-row" }, [slugIn, titleIn, areaSel, delBtn]));
+  });
+}
+
+function renderNotesAndTemplateFields() {
+  const cfg = state.config;
+  $("#pool-dotted").value = cfg.notes_pool.dotted;
+  $("#pool-lined").value = cfg.notes_pool.lined;
+  $("#pool-blank").value = cfg.notes_pool.blank;
+  $("#pool-index").checked = cfg.notes_pool.index !== false;
+
+  const sched = (cfg.templates.day_weekday.left || []).find((b) => b.type === "schedule") || {};
+  const top3 = (cfg.templates.day_weekday.right || []).find((b) => b.type === "top_priorities") || {};
+  const dayTasks = (cfg.templates.day_weekday.right || []).find((b) => b.type === "task_list") || {};
+  const weTasks = (cfg.templates.day_weekend.top || []).find((b) => b.type === "task_list") || {};
+  const habits = (cfg.templates.week.blocks || []).find((b) => b.type === "habit_tracker") || {};
+  const mGoals = (cfg.templates.month.blocks || []).find((b) => b.type === "month_goals") || {};
+
+  $("#tmpl-sched-start").value = sched.start_hour ?? 7;
+  $("#tmpl-sched-end").value = sched.end_hour ?? 21;
+  $("#tmpl-half-hour").checked = sched.half_hour_ticks !== false;
+  $("#tmpl-top-count").value = top3.count ?? 3;
+  $("#tmpl-day-tasks").value = dayTasks.count ?? 7;
+  $("#tmpl-we-tasks").value = weTasks.count ?? 5;
+  $("#tmpl-habit-rows").value = habits.rows ?? 4;
+  $("#tmpl-month-goals").value = mGoals.lines ?? 4;
+
+  const regions = cfg.options.holiday_regions || [];
+  $("#hol-de-nrw").checked = regions.includes("DE-NRW");
+  $("#hol-us").checked = regions.includes("US");
+  renderFixedDates();
+}
+
+function renderFixedDates() {
+  const container = $("#fixed-dates-list");
+  container.innerHTML = "";
+  const list = state.config.fixed_dates || [];
+  if (list.length === 0) {
+    container.appendChild(el("div", { class: "muted small", text: "No personal fixed dates added yet." }));
+    return;
+  }
+  list.forEach((fd, idx) => {
+    container.appendChild(
+      el("div", { class: "item-row" }, [
+        el("span", { class: "mono small", text: fd.date }),
+        el("span", { style: "flex:1", text: fd.name }),
+        el("button", {
+          class: "btn danger small",
+          text: "×",
+          onclick: () => {
+            list.splice(idx, 1);
+            renderFixedDates();
+            markDirty();
+          },
+        }),
+      ]),
+    );
+  });
+}
+
+function renderProfileEditor(name) {
+  const prof = state.profiles[name];
+  const container = $(`#profile-form-${name}`);
+  container.innerHTML = "";
+  if (!prof) return;
+
+  const colorSection = el("div", { class: "stack-sm" }, [el("div", { class: "catalog-group-title", text: "Colors" })]);
+  for (const key of ["ink", "mid", "line", "faint", "accent", "dot"]) {
+    const picker = el("input", {
+      type: "color",
+      value: prof.colors[key],
+      oninput: (e) => {
+        prof.colors[key] = e.target.value;
+        hexIn.value = e.target.value;
+      },
+    });
+    const hexIn = el("input", {
+      type: "text",
+      class: "mono",
+      value: prof.colors[key],
+      onchange: (e) => {
+        prof.colors[key] = e.target.value.trim();
+        if (/^#[0-9a-fA-F]{6}$/.test(prof.colors[key])) picker.value = prof.colors[key];
+      },
+    });
+    colorSection.appendChild(el("div", { class: "color-row" }, [el("span", { class: "mono small", text: key }), picker, hexIn]));
+  }
+
+  const strokesGrid = el("div", { class: "form-grid" });
+  for (const key of ["hairline", "rule", "heavy", "dot_radius"]) {
+    const inp = el("input", {
+      type: "number",
+      step: "0.05",
+      min: "0.1",
+      max: "4",
+      value: prof.strokes_pt[key],
+      onchange: (e) => {
+        prof.strokes_pt[key] = Number(e.target.value);
+      },
+    });
+    strokesGrid.appendChild(el("label", { class: "field" }, [`${key} (pt)`, inp]));
+  }
+
+  const marginsGrid = el("div", { class: "form-grid" });
+  for (const key of ["left", "right", "top", "bottom"]) {
+    const inp = el("input", {
+      type: "number",
+      step: "0.5",
+      min: "0",
+      max: "80",
+      value: prof.margins_pt[key],
+      onchange: (e) => {
+        prof.margins_pt[key] = Number(e.target.value);
+      },
+    });
+    marginsGrid.appendChild(el("label", { class: "field" }, [`margin ${key} (pt)`, inp]));
+  }
+
+  container.appendChild(colorSection);
+  container.appendChild(el("div", { class: "catalog-group-title", text: "Line Weights & Dot Radius" }));
+  container.appendChild(strokesGrid);
+  container.appendChild(el("div", { class: "catalog-group-title", text: "Margins (Calibrated)" }));
+  container.appendChild(marginsGrid);
+}
+
+function renderRequests() {
+  const container = $("#requests-list");
+  container.innerHTML = "";
+  if (state.requests.length === 0) {
+    container.appendChild(el("div", { class: "muted small", text: "No page change or new-page requests yet." }));
+    return;
+  }
+
+  for (const r of state.requests) {
+    const lastIter = r.iterations[r.iterations.length - 1];
+    const cardChildren = [
+      el("div", { class: "req-head" }, [
+        el("div", {}, [
+          el("strong", { text: r.title }),
+          el("div", { class: "mono muted small", text: `${r.kind} · target: ${r.targetPage} · ${r.profile}` }),
+        ]),
+        el("span", { class: `status-chip ${r.status}`, text: r.status }),
+      ]),
+      el("div", { class: "small", text: r.prompt }),
+    ];
+
+    if (r.beforePreviewUrl || lastIter?.afterPreviewUrl) {
+      const ba = el("div", { class: "before-after" }, [
+        el("div", {}, [
+          el("div", { class: "mono muted small", text: "Before" }),
+          r.beforePreviewUrl ? el("img", { src: `${r.beforePreviewUrl}?t=${Date.now()}`, alt: "Before preview" }) : el("div", { class: "muted small", text: "N/A (new page)" }),
+        ]),
+        el("div", {}, [
+          el("div", { class: "mono muted small", text: `After (iter ${lastIter?.iter ?? 0})` }),
+          lastIter?.afterPreviewUrl ? el("img", { src: `${lastIter.afterPreviewUrl}?t=${Date.now()}`, alt: "After preview" }) : el("div", { class: "muted small", text: "Not rendered yet" }),
+        ]),
+      ]);
+      cardChildren.push(ba);
+    }
+
+    if (lastIter) {
+      cardChildren.push(el("pre", { class: "code-box", text: `${lastIter.diffStat}\n\n${lastIter.output}` }));
+    }
+
+    const followIn = el("input", { type: "text", placeholder: "Follow-up refinement prompt for next iteration..." });
+    const runBtn = el("button", {
+      class: "btn primary small",
+      text: r.iterations.length === 0 ? "Run LLM Loop" : "Run Next Iteration",
+      onclick: async () => {
+        runBtn.disabled = true;
+        runBtn.textContent = "Running LLM...";
+        try {
+          const res = await fetch(`/api/requests/${r.id}/run`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ followupPrompt: followIn.value }),
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.error || "LLM run failed");
+          showToast(`Iteration ${data.request.iterations.length} complete (${data.request.status})`);
+          await refreshState();
+        } catch (err) {
+          showToast(String(err.message || err), true);
+          await refreshState();
+        }
+      },
+    });
+    const acceptBtn = el("button", {
+      class: "btn secondary small",
+      text: "Accept",
+      onclick: async () => {
+        const res = await fetch(`/api/requests/${r.id}/accept`, { method: "POST" });
+        if (res.ok) {
+          showToast("Request marked applied");
+          await refreshState();
+        }
+      },
+    });
+    const revertBtn = el("button", {
+      class: "btn danger small",
+      text: "Revert Files",
+      onclick: async () => {
+        const res = await fetch(`/api/requests/${r.id}/revert`, { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) showToast(data.error || "Revert failed", true);
+        else {
+          showToast("Files restored to pre-request snapshot");
+          await refreshState();
+        }
+      },
+    });
+
+    cardChildren.push(
+      el("div", { class: "inline-form" }, [
+        followIn,
+        runBtn,
+        ...(r.iterations.length > 0 ? [acceptBtn, revertBtn] : []),
+      ]),
+    );
+    container.appendChild(el("div", { class: "req-card stack-sm" }, cardChildren));
+  }
+}
+
+function renderFeedback() {
+  const container = $("#feedback-list");
+  container.innerHTML = "";
+  const filter = $("#fb-filter").value;
+  const list = state.feedback.filter((f) => filter === "all" || f.status === filter);
+  if (list.length === 0) {
+    container.appendChild(el("div", { class: "muted small", text: "No feedback items matching filter." }));
+    return;
+  }
+
+  for (const f of list) {
+    const toggleBtn = el("button", {
+      class: "btn secondary small",
+      text: f.status === "open" ? "Mark Resolved" : "Reopen",
+      onclick: async () => {
+        await fetch(`/api/feedback/${f.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: f.status === "open" ? "resolved" : "open" }),
+        });
+        await refreshState();
+      },
+    });
+    const delBtn = el("button", {
+      class: "btn danger small",
+      text: "Delete",
+      onclick: async () => {
+        await fetch(`/api/feedback/${f.id}`, { method: "DELETE" });
+        await refreshState();
+      },
+    });
+    container.appendChild(
+      el("div", { class: "fb-card" }, [
+        el("div", { class: "fb-head" }, [
+          el("div", {}, [
+            el("strong", { text: f.title }),
+            el("div", {
+              class: "mono muted small",
+              text: `${f.category} · ${f.device} · ${f.priority}${f.pageRef ? ` · ${f.pageRef}` : ""}`,
+            }),
+          ]),
+          el("span", { class: `status-chip ${f.status}`, text: f.status }),
+        ]),
+        f.details ? el("p", { class: "small", style: "margin:4px 0 8px", text: f.details }) : null,
+        el("div", { class: "inline-meta" }, [toggleBtn, delBtn]),
+      ]),
+    );
+  }
+}
+
+function renderBuildsHistory() {
+  const container = $("#builds-history");
+  container.innerHTML = "";
+  if (state.builds.length === 0) {
+    container.appendChild(el("div", { class: "muted small", text: "No studio builds yet. Click Create PDFs above." }));
+    return;
+  }
+  for (const b of state.builds) {
+    const linksSummary = Object.entries(b.linkCounts || {})
+      .map(([k, v]) => `${k}: ${v} links`)
+      .join(" · ");
+    const dlLinks = b.artifacts.map((a) =>
+      el("a", {
+        href: a.url,
+        class: a.kind === "pdf" ? "btn primary small" : "btn secondary small",
+        text: `${a.label} (${formatBytes(a.sizeBytes)})`,
+      }),
+    );
+    container.appendChild(
+      el("div", { class: "build-card" }, [
+        el("div", { class: "build-head" }, [
+          el("div", {}, [
+            el("strong", { text: `${b.mode.toUpperCase()} · ${b.pageCount} pages` }),
+            el("div", { class: "mono muted small", text: `${b.id} · ${(b.durationMs / 1000).toFixed(1)}s · ${linksSummary}` }),
+          ]),
+          el("span", { class: "status-chip applied", text: b.parityOk ? "Parity OK" : "Mismatch" }),
+        ]),
+        el("div", { class: "artifact-links" }, dlLinks),
+      ]),
+    );
+  }
+}
+
+async function saveConfig() {
+  const res = await fetch("/api/config", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(state.config),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast((data.errors && data.errors.join("; ")) || data.error || "Save failed", true);
+    return false;
+  }
+  state.config = data.config;
+  state.dirty = false;
+  $("#dirty-badge").classList.add("hidden");
+  updatePageCountBadges();
+  showToast(`Saved config/2027.yaml (${data.breakdown.total} pages)`);
+  return true;
+}
+
+async function refreshState() {
+  const res = await fetch("/api/state");
+  const data = await res.json();
+  state.config = data.config;
+  state.profiles = data.profiles;
+  state.pageCatalog = data.pageCatalog;
+  state.builds = data.builds;
+  state.requests = data.requests;
+  state.feedback = data.feedback;
+  state.dirty = false;
+  $("#dirty-badge").classList.add("hidden");
+
+  $("#opt-weekday-notes").checked = !!state.config.options?.weekday_notes_page;
+  $("#opt-weekend-lighter").checked = state.config.options?.weekend_lighter !== false;
+
+  updatePageCountBadges();
+  renderCustomPages();
+  renderCatalog();
+  renderAreasEditor();
+  renderProjectsEditor();
+  renderNotesAndTemplateFields();
+  renderProfileEditor("manta");
+  renderProfileEditor("rmpro");
+  renderRequests();
+  renderFeedback();
+  renderBuildsHistory();
+  await renderPreview();
+}
+
+function wireEvents() {
+  // Tabs
+  $$(".tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".tab").forEach((b) => b.classList.remove("active"));
+      $$(".tab-panel").forEach((p) => p.classList.remove("active"));
+      btn.classList.add("active");
+      $(`#tab-${btn.dataset.tab}`).classList.add("active");
+    });
+  });
+
+  // Preview profile toggle
+  $$(".seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".seg").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.previewProfile = btn.dataset.profile;
+      renderPreview();
+    });
+  });
+
+  $("#btn-refresh-preview").addEventListener("click", () => renderPreview());
+  $("#btn-request-this-page").addEventListener("click", () => {
+    $("#req-kind").value = "change";
+    $("#req-target").value = state.selectedPage;
+    $("#req-profile").value = state.previewProfile;
+    $$(".tab").find((b) => b.dataset.tab === "studio")?.click();
+    $("#req-title").focus();
+  });
+
+  // Diary options
+  $("#opt-weekday-notes").addEventListener("change", (e) => {
+    state.config.options.weekday_notes_page = e.target.checked;
+    markDirty();
+  });
+  $("#opt-weekend-lighter").addEventListener("change", (e) => {
+    state.config.options.weekend_lighter = e.target.checked;
+    markDirty();
+  });
+
+  // Custom pages
+  $("#btn-add-custom").addEventListener("click", () => {
+    const title = $("#new-custom-title").value.trim();
+    if (!title) return;
+    const style = $("#new-custom-style").value;
+    let slug = slugify(title);
+    const existing = new Set((state.config.options.custom_pages || []).map((c) => c.slug));
+    let n = 2;
+    while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
+    state.config.options.custom_pages.push({ slug, title, style, enabled: true });
+    $("#new-custom-title").value = "";
+    renderCustomPages();
+    renderCatalog();
+    markDirty();
+  });
+
+  // Areas & Projects add / counts
+  $("#areas-spares").addEventListener("change", (e) => {
+    state.config.areas.spares = Math.max(0, parseInt(e.target.value || "0", 10));
+    markDirty();
+  });
+  $("#areas-notes").addEventListener("change", (e) => {
+    state.config.areas.notes_per_item = Math.max(0, parseInt(e.target.value || "0", 10));
+    markDirty();
+  });
+  $("#btn-add-area").addEventListener("click", () => {
+    const title = $("#new-area-title").value.trim();
+    if (!title) return;
+    let slug = slugify(title);
+    const existing = new Set(state.config.areas.items.map((a) => a.slug));
+    let n = 2;
+    while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
+    state.config.areas.items.push({ slug, title });
+    $("#new-area-title").value = "";
+    renderAreasEditor();
+    renderProjectsEditor();
+    markDirty();
+  });
+
+  $("#projects-spares").addEventListener("change", (e) => {
+    state.config.projects.spares = Math.max(0, parseInt(e.target.value || "0", 10));
+    markDirty();
+  });
+  $("#projects-notes").addEventListener("change", (e) => {
+    state.config.projects.notes_per_item = Math.max(0, parseInt(e.target.value || "0", 10));
+    markDirty();
+  });
+  $("#btn-add-proj").addEventListener("click", () => {
+    const title = $("#new-proj-title").value.trim();
+    if (!title) return;
+    let slug = slugify(title);
+    const existing = new Set(state.config.projects.items.map((p) => p.slug));
+    let n = 2;
+    while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
+    const area = $("#new-proj-area").value || null;
+    state.config.projects.items.push({ slug, title, area });
+    $("#new-proj-title").value = "";
+    renderProjectsEditor();
+    markDirty();
+  });
+
+  // Notes pool & templates
+  $("#pool-dotted").addEventListener("change", (e) => {
+    state.config.notes_pool.dotted = Math.max(0, parseInt(e.target.value || "0", 10));
+    markDirty();
+  });
+  $("#pool-lined").addEventListener("change", (e) => {
+    state.config.notes_pool.lined = Math.max(0, parseInt(e.target.value || "0", 10));
+    markDirty();
+  });
+  $("#pool-blank").addEventListener("change", (e) => {
+    state.config.notes_pool.blank = Math.max(0, parseInt(e.target.value || "0", 10));
+    markDirty();
+  });
+  $("#pool-index").addEventListener("change", (e) => {
+    state.config.notes_pool.index = e.target.checked;
+    markDirty();
+  });
+
+  const syncTemplates = () => {
+    const sched = state.config.templates.day_weekday.left.find((b) => b.type === "schedule");
+    const top3 = state.config.templates.day_weekday.right.find((b) => b.type === "top_priorities");
+    const dayTasks = state.config.templates.day_weekday.right.find((b) => b.type === "task_list");
+    const weTasks = state.config.templates.day_weekend.top.find((b) => b.type === "task_list");
+    const habits = state.config.templates.week.blocks.find((b) => b.type === "habit_tracker");
+    const mGoals = state.config.templates.month.blocks.find((b) => b.type === "month_goals");
+    if (sched) {
+      sched.start_hour = parseInt($("#tmpl-sched-start").value || "7", 10);
+      sched.end_hour = parseInt($("#tmpl-sched-end").value || "21", 10);
+      sched.half_hour_ticks = $("#tmpl-half-hour").checked;
+    }
+    if (top3) top3.count = parseInt($("#tmpl-top-count").value || "3", 10);
+    if (dayTasks) dayTasks.count = parseInt($("#tmpl-day-tasks").value || "7", 10);
+    if (weTasks) weTasks.count = parseInt($("#tmpl-we-tasks").value || "5", 10);
+    if (habits) habits.rows = parseInt($("#tmpl-habit-rows").value || "4", 10);
+    if (mGoals) mGoals.lines = parseInt($("#tmpl-month-goals").value || "4", 10);
+    markDirty();
+  };
+  ["#tmpl-sched-start", "#tmpl-sched-end", "#tmpl-half-hour", "#tmpl-top-count", "#tmpl-day-tasks", "#tmpl-we-tasks", "#tmpl-habit-rows", "#tmpl-month-goals"].forEach(
+    (s) => $(s).addEventListener("change", syncTemplates),
+  );
+
+  const syncHolidayRegions = () => {
+    const out = [];
+    if ($("#hol-de-nrw").checked) out.push("DE-NRW");
+    if ($("#hol-us").checked) out.push("US");
+    state.config.options.holiday_regions = out;
+    markDirty();
+  };
+  $("#hol-de-nrw").addEventListener("change", syncHolidayRegions);
+  $("#hol-us").addEventListener("change", syncHolidayRegions);
+
+  $("#btn-add-fixed").addEventListener("click", () => {
+    const date = $("#new-fixed-date").value;
+    const name = $("#new-fixed-name").value.trim();
+    if (!date || !name) return;
+    state.config.fixed_dates.push({ date, name, short: name.slice(0, 14) });
+    $("#new-fixed-name").value = "";
+    renderFixedDates();
+    markDirty();
+  });
+
+  // Save config & profiles
+  $("#btn-save-config").addEventListener("click", () => saveConfig());
+  $$("[data-save-profile]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const name = btn.dataset.saveProfile;
+      const res = await fetch(`/api/profiles/${name}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(state.profiles[name]),
+      });
+      const data = await res.json();
+      if (!res.ok) showToast((data.errors && data.errors.join("; ")) || data.error || "Profile save failed", true);
+      else {
+        showToast(`Saved profiles/${name}.yaml`);
+        renderPreview();
+      }
+    });
+  });
+
+  // LLM Request creation
+  $("#form-new-request").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/requests", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: $("#req-kind").value,
+        targetPage: $("#req-target").value,
+        profile: $("#req-profile").value,
+        title: $("#req-title").value.trim(),
+        prompt: $("#req-prompt").value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Could not create request", true);
+      return;
+    }
+    $("#req-title").value = "";
+    $("#req-prompt").value = "";
+    showToast("Request created — click Run LLM Loop to iterate");
+    await refreshState();
+  });
+
+  // Feedback form
+  $("#form-feedback").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        category: $("#fb-category").value,
+        device: $("#fb-device").value,
+        priority: $("#fb-priority").value,
+        pageRef: $("#fb-page").value.trim(),
+        title: $("#fb-title").value.trim(),
+        details: $("#fb-details").value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Could not save feedback", true);
+      return;
+    }
+    $("#fb-title").value = "";
+    $("#fb-details").value = "";
+    $("#fb-page").value = "";
+    showToast("Feedback logged");
+    await refreshState();
+  });
+  $("#fb-filter").addEventListener("change", () => renderFeedback());
+
+  // Build Modal
+  const openModal = () => {
+    updatePageCountBadges();
+    renderBuildsHistory();
+    $("#build-modal").classList.remove("hidden");
+  };
+  const closeModal = () => $("#build-modal").classList.add("hidden");
+  $("#btn-open-build").addEventListener("click", openModal);
+  $("#btn-close-build").addEventListener("click", closeModal);
+  $("#build-backdrop").addEventListener("click", closeModal);
+
+  $("#btn-run-build").addEventListener("click", async () => {
+    const profiles = [];
+    if ($("#build-prof-manta").checked) profiles.push("manta");
+    if ($("#build-prof-rmpro").checked) profiles.push("rmpro");
+    if (profiles.length === 0) {
+      showToast("Select at least one device profile", true);
+      return;
+    }
+    const mode = $("#build-mode").value;
+    const btn = $("#btn-run-build");
+    const status = $("#build-status");
+    btn.disabled = true;
+    btn.textContent = "Building PDFs...";
+    status.className = "build-status";
+    status.textContent = `Running typst compile (${mode}) for ${profiles.join(", ")}...`;
+
+    try {
+      const res = await fetch("/api/build", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, profiles, config: state.config }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Build failed");
+      status.textContent = `Build ${data.build.id} complete: ${data.build.pageCount} pages in ${(data.build.durationMs / 1000).toFixed(1)}s (parity OK).`;
+      showToast("PDFs ready for download!");
+      await refreshState();
+    } catch (err) {
+      status.className = "build-status error";
+      status.textContent = String(err.message || err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Create PDFs";
+    }
+  });
+}
+
+wireEvents();
+refreshState().catch((err) => showToast(`Failed to load studio: ${err}`, true));
