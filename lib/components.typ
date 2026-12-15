@@ -134,7 +134,7 @@
     let is-last = idx == crumbs.len() - 1
     let piece = box(
       height: tap-h,
-      inset: (x: if idx == 0 { 0pt } else { 3pt }),
+      inset: (left: if idx == 0 { 0pt } else { 3pt }, right: if idx == 0 { 6pt } else { 3pt }),
       align(left + horizon,
         mono(prof, size: 7pt, weight: if is-last { "bold" } else { "regular" }, color: if is-last { "ink" } else { "mid" })[#label-text]
       )

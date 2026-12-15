@@ -167,7 +167,8 @@
   let right-x = ml + left-w + gap
   let right-w = body-w - left-w - gap
 
-  lined-block(prof, ml, bot-y, left-w, label-text: "Month Goals", lines: goal-lines, spacing: 22pt)
+  let goal-spacing = if goal-lines > 1 { calc.min(22pt, (bot-h - 24pt) / (goal-lines - 1)) } else { 22pt }
+  lined-block(prof, ml, bot-y, left-w, label-text: "Month Goals", lines: goal-lines, spacing: goal-spacing)
   dot-notes-block(prof, right-x, bot-y, right-w, bot-h, label-text: notes-lbl)
 
   // ---------- FOOTER ----------

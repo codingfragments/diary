@@ -225,18 +225,20 @@
     )
   )
 
-  // Right header: linked Notes pills (20 pt tall = 7 mm)
+  // Right header: linked Notes pills (20 pt tall = 7 mm; compact N1..N4 when > 2 so they never overlap Area link)
   if notes-n > 0 {
+    let compact = notes-n > 2
     place(top + right, dx: -mr, dy: 96pt,
-      stack(dir: ltr, spacing: 6pt,
+      stack(dir: ltr, spacing: if compact { 4pt } else { 6pt },
         ..range(1, notes-n + 1).map(n =>
           safe-link(lbl-project-note(slot.slug, n), available,
             box(
+              width: if compact { 24pt } else { auto },
               height: 20pt,
-              inset: (x: 8pt),
+              inset: (x: if compact { 0pt } else { 8pt }),
               radius: 4.5pt,
               stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-              align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[Notes #n ›])
+              align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[#(if compact { "N" + str(n) } else { "Notes " + str(n) + " ›" })])
             )
           )
         )
@@ -251,9 +253,10 @@
   let actions-cnt = 7
   let log-lines = 5
   for blk in cfg.templates.project.blocks {
-    if blk.label == "Goal & Outcome" { goal-lines = blk.at("lines", default: 3) }
-    else if blk.type == "task_list" { actions-cnt = blk.at("count", default: 7) }
-    else if blk.label == "Progress Log" { log-lines = blk.at("lines", default: 5) }
+    let lbl = blk.at("label", default: "")
+    if lbl == "Goal & Outcome" { goal-lines = blk.at("lines", default: 3) }
+    else if blk.at("type", default: "") == "task_list" { actions-cnt = blk.at("count", default: 7) }
+    else if lbl == "Progress Log" { log-lines = blk.at("lines", default: 5) }
   }
 
   // Top: Goal & Outcome

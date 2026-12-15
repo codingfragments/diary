@@ -187,18 +187,20 @@
     safe-link(lbl-areas(), available, mono(prof, size: 6.8pt, color: "mid")[‹ All areas])
   )
 
-  // Right header: linked Notes pills
+  // Right header: linked Notes pills (compact N1..N4 when > 2)
   if notes-n > 0 {
+    let compact = notes-n > 2
     place(top + right, dx: -mr, dy: 96pt,
-      stack(dir: ltr, spacing: 6pt,
+      stack(dir: ltr, spacing: if compact { 4pt } else { 6pt },
         ..range(1, notes-n + 1).map(n =>
           safe-link(lbl-area-note(slot.slug, n), available,
             box(
+              width: if compact { 24pt } else { auto },
               height: 20pt,
-              inset: (x: 8pt),
+              inset: (x: if compact { 0pt } else { 8pt }),
               radius: 4.5pt,
               stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-              align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[Notes #n ›])
+              align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[#(if compact { "N" + str(n) } else { "Notes " + str(n) + " ›" })])
             )
           )
         )
@@ -211,7 +213,7 @@
   // Body driven by config/2027.yaml -> templates.area
   let purpose-lines = 4
   for blk in cfg.templates.area.blocks {
-    if blk.label == "Purpose & Standards" { purpose-lines = blk.at("lines", default: 4) }
+    if blk.at("label", default: "") == "Purpose & Standards" { purpose-lines = blk.at("lines", default: 4) }
   }
 
   // Top: Purpose & Standards
