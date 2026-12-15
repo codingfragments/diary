@@ -3,6 +3,7 @@
 #import "../lib/calendar.typ": (
   MONTH_NAMES, MONTH_SHORT, WEEKDAY_SHORT, pad2,
   month-calendar-rows, iso-week-info, iso-date, quarter-of, days-in-month,
+  enabled-holidays,
 )
 #import "../lib/nav.typ": (
   lbl-year, lbl-month, lbl-week, lbl-day, page-anchor, safe-link,
@@ -28,9 +29,9 @@
   let first-winfo = iso-week-info(rows.at(0).at(0))
   let first-wlbl = lbl-week(first-winfo.iso_year, first-winfo.iso_week)
 
-  // Collect holidays occurring in this month for compact header summary
+  // Collect enabled holidays occurring in this month for compact header summary
   let month-prefix = str(year) + "-" + pad2(month) + "-"
-  let month-hols = cfg.holidays.filter(h => h.date.starts-with(month-prefix))
+  let month-hols = enabled-holidays(cfg).filter(h => h.date.starts-with(month-prefix))
 
   page-anchor(mlbl)
   top-nav(

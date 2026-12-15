@@ -60,11 +60,11 @@
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
-  // 2-column x 15-row tappable index
+  // 2-column tappable index
   let gap = 16pt
   let col-w = (body-w - gap) / 2
-  let half = calc.ceil(pool.len() / 2)
-  let row-h = (body-bot - body-top) / half
+  let half = calc.max(1, calc.ceil(pool.len() / 2))
+  let row-h = calc.min(28pt, (body-bot - body-top) / half)
 
   for (idx, item) in pool.enumerate() {
     let col = if idx < half { 0 } else { 1 }

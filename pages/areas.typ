@@ -84,7 +84,7 @@
   hrule(prof, ml, pw - mr, body-top + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
 
   let list-top = body-top + hdr-h + 2pt
-  let row-h = (body-bot - list-top) / slots.len()
+  let row-h = if slots.len() > 0 { calc.min(48pt, (body-bot - list-top) / slots.len()) } else { 40pt }
 
   for (idx, sl) in slots.enumerate() {
     let ry = list-top + idx * row-h
@@ -183,22 +183,24 @@
     safe-link(lbl-areas(), available, mono(prof, size: 6.8pt, color: "mid")[‹ All areas])
   )
 
-  // Right header: linked Notes 1 / Notes 2 pills
-  place(top + right, dx: -mr, dy: 96pt,
-    stack(dir: ltr, spacing: 6pt,
-      ..range(1, notes-n + 1).map(n =>
-        safe-link(lbl-area-note(slot.slug, n), available,
-          box(
-            height: 20pt,
-            inset: (x: 8pt),
-            radius: 4.5pt,
-            stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-            align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[Notes #n ›])
+  // Right header: linked Notes pills
+  if notes-n > 0 {
+    place(top + right, dx: -mr, dy: 96pt,
+      stack(dir: ltr, spacing: 6pt,
+        ..range(1, notes-n + 1).map(n =>
+          safe-link(lbl-area-note(slot.slug, n), available,
+            box(
+              height: 20pt,
+              inset: (x: 8pt),
+              radius: 4.5pt,
+              stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
+              align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[Notes #n ›])
+            )
           )
         )
       )
     )
-  )
+  }
 
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 

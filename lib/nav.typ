@@ -7,6 +7,8 @@
 #let lbl-month(year, month) = "month-" + str(year) + "-" + pad2(month)
 #let lbl-week(iso-year, iso-week) = "week-" + str(iso-year) + "-W" + pad2(iso-week)
 #let lbl-day(d) = "day-" + iso-date(d)
+#let lbl-day-notes(d) = "notes-day-" + iso-date(d)
+#let lbl-custom(slug) = "custom-" + slug
 
 #let lbl-projects() = "projects"
 #let lbl-project(slug) = "project-" + slug

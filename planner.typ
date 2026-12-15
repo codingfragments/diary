@@ -1,11 +1,13 @@
 // Diary 2027 Typst entry point.
-// Modes:
-//   mode=sampler  -> 12-page sampler (one of every page type, working cross-links)
-//   mode=full     -> complete 524-page 2027 planner in exact SETUP.md frozen order
+// Inputs:
+//   --input profile=manta|rmpro
+//   --input config=config/2027.yaml
+//   --input mode=sampler|full|page
+//   --input page_type=year|month-jan|month-may|week|day-weekday|day-notes|day-weekend|...
 
 #import "lib/calendar.typ": pad2, iso-week-info, year-weeks, holidays-map
 #import "lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-custom,
   lbl-projects, lbl-project, lbl-project-note,
   lbl-areas, lbl-area, lbl-area-note,
   lbl-notes-index, lbl-notes-pool,
@@ -13,33 +15,87 @@
 #import "pages/year.typ": year-page
 #import "pages/month.typ": month-page
 #import "pages/week.typ": week-page
-#import "pages/day.typ": day-page
+#import "pages/day.typ": day-page, day-notes-page
 #import "pages/projects.typ": project-slots, projects-index-page, project-page
 #import "pages/areas.typ": area-slots, areas-index-page, area-page
 #import "pages/notes.typ": notes-pool-slots, notes-index-page, notes-page
 
 #let profile-name = sys.inputs.at("profile", default: "rmpro")
+#let config-path = sys.inputs.at("config", default: "config/2027.yaml")
 #let build-mode = sys.inputs.at("mode", default: "sampler")
+#let single-page-type = sys.inputs.at("page_type", default: "day-weekday")
 
-#let cfg = yaml("config/2027.yaml")
+#let cfg = yaml(config-path)
 #let prof = yaml("profiles/" + profile-name + ".yaml")
 #let hols = holidays-map(cfg)
 #let year = cfg.year
+
+#let opts = cfg.at("options", default: (:))
+#let inc = opts.at("include", default: (:))
+#let inc-year = inc.at("year", default: true)
+#let inc-projects = inc.at("projects", default: true)
+#let inc-areas = inc.at("areas", default: true)
+#let inc-months = inc.at("months", default: true)
+#let inc-weeks = inc.at("weeks", default: true)
+#let inc-days = inc.at("days", default: true)
+#let inc-notes-pool = inc.at("notes_pool", default: true)
+#let weekday-notes-on = opts.at("weekday_notes_page", default: false)
+#let custom-pages = opts.at("custom_pages", default: ()).filter(c => c.at("enabled", default: true))
 
 #let proj-list = project-slots(cfg)
 #let area-list = area-slots(cfg)
 #let pool-list = notes-pool-slots(cfg)
 #let all-weeks = year-weeks(year)
 
-#let total-pages = (
-  1 // year index
-  + 1 + proj-list.len() * (1 + cfg.projects.notes_per_item)
-  + 1 + area-list.len() * (1 + cfg.areas.notes_per_item)
-  + 12 // months
-  + all-weeks.len() // 53 weeks
-  + all-weeks.map(w => w.in_year_days.len()).sum() // 365 days
-  + 1 + pool-list.len() // notes index + 30 pool
-)
+// Exact dynamically computed full-build label list (preserves page order invariants)
+#let full-labels = {
+  let out = ()
+  if inc-year { out.push(lbl-year(year)) }
+  if inc-projects and proj-list.len() > 0 {
+    out.push(lbl-projects())
+    for sl in proj-list {
+      out.push(lbl-project(sl.slug))
+      for n in range(1, cfg.projects.notes_per_item + 1) {
+        out.push(lbl-project-note(sl.slug, n))
+      }
+    }
+  }
+  if inc-areas and area-list.len() > 0 {
+    out.push(lbl-areas())
+    for sl in area-list {
+      out.push(lbl-area(sl.slug))
+      for n in range(1, cfg.areas.notes_per_item + 1) {
+        out.push(lbl-area-note(sl.slug, n))
+      }
+    }
+  }
+  for m in range(1, 13) {
+    if inc-months { out.push(lbl-month(year, m)) }
+    for wk in all-weeks {
+      if wk.owner_month == m {
+        if inc-weeks { out.push(lbl-week(wk.iso_year, wk.iso_week)) }
+        if inc-days {
+          for d in wk.in_year_days {
+            out.push(lbl-day(d))
+            if weekday-notes-on and d.weekday() <= 5 {
+              out.push(lbl-day-notes(d))
+            }
+          }
+        }
+      }
+    }
+  }
+  if inc-notes-pool and pool-list.len() > 0 {
+    if cfg.notes_pool.at("index", default: true) { out.push(lbl-notes-index()) }
+    for item in pool-list { out.push(lbl-notes-pool(item.num)) }
+  }
+  for cp in custom-pages {
+    out.push(lbl-custom(cp.slug))
+  }
+  out
+}
+
+#let total-pages = full-labels.len()
 
 #set document(
   title: "Diary " + str(year) + " (" + prof.device + ")",
@@ -140,112 +196,221 @@
   )
 }
 
-#if build-mode == "sampler" {
-  // 12-page sampler: one of every page type with full working cross-links
-  let p1 = proj-list.at(0)
-  let a1 = area-list.at(0)
+// Helper: emit custom optional page
+#let emit-custom-page(cp, available) = {
+  let id = lbl-custom(cp.slug)
+  let style = cp.at("style", default: "dotted")
+  let style-name = if style == "dotted" { "Dotted" } else if style == "lined" { "Lined" } else { "Blank" }
+  notes-page(
+    prof,
+    cfg,
+    page-id: id,
+    kicker: "Custom Page · " + style-name,
+    title: cp.title,
+    style: style,
+    owner-label: lbl-year(year),
+    owner-title: str(year),
+    crumbs: (
+      (str(year), lbl-year(year)),
+      (cp.title, id),
+    ),
+    right-counter: "Custom",
+    active-nav: "notes",
+    available: available,
+  )
+}
+
+// Render a sequence of content pages separated cleanly by pagebreak() (never leading/trailing blanks)
+#let join-pages(pages) = {
+  for (i, pg) in pages.enumerate() {
+    if i > 0 { pagebreak() }
+    pg
+  }
+}
+
+#if build-mode == "page" {
+  // Single-page fast preview for Diary Studio web app
   let d-fri = datetime(year: year, month: 1, day: 15)
   let d-sat = datetime(year: year, month: 1, day: 16)
   let w02 = iso-week-info(d-fri)
-  let lined-pool = pool-list.at(20) // #21 = lined
+  let p1 = if proj-list.len() > 0 { proj-list.at(0) } else { (num: 1, slug: "01", title: "Project 01", area: none, is_spare: false) }
+  let a1 = if area-list.len() > 0 { area-list.at(0) } else { (num: 1, slug: "01", title: "Area 01", is_spare: false) }
+  let empty-avail = ()
 
-  let avail = (
-    lbl-year(year),
-    lbl-projects(),
-    lbl-project(p1.slug),
-    lbl-project-note(p1.slug, 1),
-    lbl-areas(),
-    lbl-area(a1.slug),
-    lbl-month(year, 1),
-    lbl-week(w02.iso_year, w02.iso_week),
-    lbl-day(d-fri),
-    lbl-day(d-sat),
-    lbl-notes-index(),
-    lbl-notes-pool(lined-pool.num),
-  )
+  if single-page-type == "year" {
+    year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: empty-avail)
+  } else if single-page-type == "month-jan" {
+    month-page(prof, cfg, 1, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "month-may" {
+    month-page(prof, cfg, 5, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "week" {
+    week-page(prof, cfg, w02, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "day-weekday" {
+    day-page(prof, cfg, d-fri, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "day-notes" {
+    day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "day-weekend" {
+    day-page(prof, cfg, d-sat, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "projects-index" {
+    projects-index-page(prof, cfg, available: empty-avail)
+  } else if single-page-type == "project" {
+    project-page(prof, cfg, p1, available: empty-avail)
+  } else if single-page-type == "project-note" {
+    emit-project-note(p1, 1, empty-avail)
+  } else if single-page-type == "areas-index" {
+    areas-index-page(prof, cfg, available: empty-avail)
+  } else if single-page-type == "area" {
+    area-page(prof, cfg, a1, available: empty-avail)
+  } else if single-page-type == "area-note" {
+    emit-area-note(a1, 1, empty-avail)
+  } else if single-page-type == "notes-index" {
+    notes-index-page(prof, cfg, available: empty-avail)
+  } else if single-page-type == "notes-dotted" {
+    emit-pool-note((num: 1, style: "dotted", tag: "DOT"), empty-avail)
+  } else if single-page-type == "notes-lined" {
+    emit-pool-note((num: 21, style: "lined", tag: "LIN"), empty-avail)
+  } else if single-page-type == "notes-blank" {
+    emit-pool-note((num: 26, style: "blank", tag: "BLK"), empty-avail)
+  } else if single-page-type.starts-with("custom:") {
+    let slug = single-page-type.slice(7)
+    let matched = custom-pages.filter(c => c.slug == slug)
+    if matched.len() > 0 {
+      emit-custom-page(matched.at(0), empty-avail)
+    } else {
+      panic("Unknown custom page slug: " + slug)
+    }
+  } else {
+    panic("Unknown page_type: " + single-page-type)
+  }
+} else if build-mode == "sampler" {
+  // Sampler: one of every active page type with working cross-links
+  let p1 = if proj-list.len() > 0 { proj-list.at(0) } else { none }
+  let a1 = if area-list.len() > 0 { area-list.at(0) } else { none }
+  let d-fri = datetime(year: year, month: 1, day: 15)
+  let d-sat = datetime(year: year, month: 1, day: 16)
+  let w02 = iso-week-info(d-fri)
+  let lined-pool = if pool-list.len() > 20 { pool-list.at(20) } else if pool-list.len() > 0 { pool-list.at(0) } else { none }
 
-  year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: avail)
-  pagebreak()
-  projects-index-page(prof, cfg, available: avail)
-  pagebreak()
-  project-page(prof, cfg, p1, available: avail)
-  pagebreak()
-  emit-project-note(p1, 1, avail)
-  pagebreak()
-  areas-index-page(prof, cfg, available: avail)
-  pagebreak()
-  area-page(prof, cfg, a1, available: avail)
-  pagebreak()
-  month-page(prof, cfg, 1, holidays-by-date: hols, available: avail)
-  pagebreak()
-  week-page(prof, cfg, w02, holidays-by-date: hols, available: avail)
-  pagebreak()
-  day-page(prof, cfg, d-fri, holidays-by-date: hols, available: avail)
-  pagebreak()
-  day-page(prof, cfg, d-sat, holidays-by-date: hols, available: avail)
-  pagebreak()
-  notes-index-page(prof, cfg, available: avail)
-  pagebreak()
-  emit-pool-note(lined-pool, avail)
+  let avail = ()
+  if inc-year { avail.push(lbl-year(year)) }
+  if inc-projects and p1 != none {
+    avail.push(lbl-projects())
+    avail.push(lbl-project(p1.slug))
+    if cfg.projects.notes_per_item > 0 { avail.push(lbl-project-note(p1.slug, 1)) }
+  }
+  if inc-areas and a1 != none {
+    avail.push(lbl-areas())
+    avail.push(lbl-area(a1.slug))
+  }
+  if inc-months { avail.push(lbl-month(year, 1)) }
+  if inc-weeks { avail.push(lbl-week(w02.iso_year, w02.iso_week)) }
+  if inc-days {
+    avail.push(lbl-day(d-fri))
+    if weekday-notes-on { avail.push(lbl-day-notes(d-fri)) }
+    avail.push(lbl-day(d-sat))
+  }
+  if inc-notes-pool and lined-pool != none {
+    if cfg.notes_pool.at("index", default: true) { avail.push(lbl-notes-index()) }
+    avail.push(lbl-notes-pool(lined-pool.num))
+  }
+  for cp in custom-pages { avail.push(lbl-custom(cp.slug)) }
+
+  let pages = ()
+  if inc-year { pages.push(year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: avail)) }
+  if inc-projects and p1 != none {
+    pages.push(projects-index-page(prof, cfg, available: avail))
+    pages.push(project-page(prof, cfg, p1, available: avail))
+    if cfg.projects.notes_per_item > 0 { pages.push(emit-project-note(p1, 1, avail)) }
+  }
+  if inc-areas and a1 != none {
+    pages.push(areas-index-page(prof, cfg, available: avail))
+    pages.push(area-page(prof, cfg, a1, available: avail))
+  }
+  if inc-months { pages.push(month-page(prof, cfg, 1, holidays-by-date: hols, available: avail)) }
+  if inc-weeks { pages.push(week-page(prof, cfg, w02, holidays-by-date: hols, available: avail)) }
+  if inc-days {
+    pages.push(day-page(prof, cfg, d-fri, holidays-by-date: hols, available: avail))
+    if weekday-notes-on {
+      pages.push(day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, available: avail))
+    }
+    pages.push(day-page(prof, cfg, d-sat, holidays-by-date: hols, available: avail))
+  }
+  if inc-notes-pool and lined-pool != none {
+    if cfg.notes_pool.at("index", default: true) { pages.push(notes-index-page(prof, cfg, available: avail)) }
+    pages.push(emit-pool-note(lined-pool, avail))
+  }
+  for cp in custom-pages {
+    pages.push(emit-custom-page(cp, avail))
+  }
+  join-pages(pages)
 } else if build-mode == "full" {
-  // Complete 524-page 2027 planner — strict compile-time link verification (available: none)
-  year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: none)
+  // Full individual diary build.
+  // When all standard sections are enabled, use strict available: none so Typst rejects any broken link at compile time.
+  let all-sections-on = inc-year and inc-projects and inc-areas and inc-months and inc-weeks and inc-days and inc-notes-pool and proj-list.len() > 0 and area-list.len() > 0 and pool-list.len() > 0 and cfg.notes_pool.at("index", default: true)
+  let link-avail = if all-sections-on { none } else { full-labels }
 
-  // Projects index + 12 projects * (1 overview + 2 notes)
-  pagebreak()
-  projects-index-page(prof, cfg, available: none)
-  for sl in proj-list {
-    pagebreak()
-    project-page(prof, cfg, sl, available: none)
-    for n in range(1, cfg.projects.notes_per_item + 1) {
-      pagebreak()
-      emit-project-note(sl, n, none)
+  let pages = ()
+  if inc-year {
+    pages.push(year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: link-avail))
+  }
+  if inc-projects and proj-list.len() > 0 {
+    pages.push(projects-index-page(prof, cfg, available: link-avail))
+    for sl in proj-list {
+      pages.push(project-page(prof, cfg, sl, available: link-avail))
+      for n in range(1, cfg.projects.notes_per_item + 1) {
+        pages.push(emit-project-note(sl, n, link-avail))
+      }
     }
   }
-
-  // Areas index + 8 areas * (1 overview + 2 notes)
-  pagebreak()
-  areas-index-page(prof, cfg, available: none)
-  for sl in area-list {
-    pagebreak()
-    area-page(prof, cfg, sl, available: none)
-    for n in range(1, cfg.areas.notes_per_item + 1) {
-      pagebreak()
-      emit-area-note(sl, n, none)
+  if inc-areas and area-list.len() > 0 {
+    pages.push(areas-index-page(prof, cfg, available: link-avail))
+    for sl in area-list {
+      pages.push(area-page(prof, cfg, sl, available: link-avail))
+      for n in range(1, cfg.areas.notes_per_item + 1) {
+        pages.push(emit-area-note(sl, n, link-avail))
+      }
     }
   }
-
-  // Months -> Weeks (by Monday, with 2026-W53 in Jan) -> In-year Days
   for m in range(1, 13) {
-    pagebreak()
-    month-page(prof, cfg, m, holidays-by-date: hols, available: none)
+    if inc-months {
+      pages.push(month-page(prof, cfg, m, holidays-by-date: hols, available: link-avail))
+    }
     for (wi, wk) in all-weeks.enumerate() {
       if wk.owner_month == m {
-        let prev-w = if wi > 0 {
-          let pw = all-weeks.at(wi - 1)
-          lbl-week(pw.iso_year, pw.iso_week)
-        } else { none }
-        let next-w = if wi + 1 < all-weeks.len() {
-          let nw = all-weeks.at(wi + 1)
-          lbl-week(nw.iso_year, nw.iso_week)
-        } else { none }
-        pagebreak()
-        week-page(prof, cfg, wk, prev-week-lbl: prev-w, next-week-lbl: next-w, holidays-by-date: hols, available: none)
-        for d in wk.in_year_days {
-          pagebreak()
-          day-page(prof, cfg, d, holidays-by-date: hols, available: none)
+        if inc-weeks {
+          let prev-w = if wi > 0 {
+            let pw = all-weeks.at(wi - 1)
+            lbl-week(pw.iso_year, pw.iso_week)
+          } else { none }
+          let next-w = if wi + 1 < all-weeks.len() {
+            let nw = all-weeks.at(wi + 1)
+            lbl-week(nw.iso_year, nw.iso_week)
+          } else { none }
+          pages.push(week-page(prof, cfg, wk, prev-week-lbl: prev-w, next-week-lbl: next-w, holidays-by-date: hols, available: link-avail))
+        }
+        if inc-days {
+          for d in wk.in_year_days {
+            pages.push(day-page(prof, cfg, d, holidays-by-date: hols, available: link-avail))
+            if weekday-notes-on and d.weekday() <= 5 {
+              pages.push(day-notes-page(prof, cfg, d, holidays-by-date: hols, available: link-avail))
+            }
+          }
         }
       }
     }
   }
-
-  // Notes index + 30 back-of-book pool pages
-  pagebreak()
-  notes-index-page(prof, cfg, available: none)
-  for item in pool-list {
-    pagebreak()
-    emit-pool-note(item, none)
+  if inc-notes-pool and pool-list.len() > 0 {
+    if cfg.notes_pool.at("index", default: true) {
+      pages.push(notes-index-page(prof, cfg, available: link-avail))
+    }
+    for item in pool-list {
+      pages.push(emit-pool-note(item, link-avail))
+    }
   }
+  for cp in custom-pages {
+    pages.push(emit-custom-page(cp, link-avail))
+  }
+  join-pages(pages)
 } else {
-  panic("Unknown build mode: " + build-mode + " (expected 'sampler' or 'full')")
+  panic("Unknown build mode: " + build-mode + " (expected 'sampler', 'full', or 'page')")
 }

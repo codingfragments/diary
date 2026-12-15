@@ -1,58 +1,39 @@
-// Day page template (handles both weekday and lighter weekend layouts from config/2027.yaml).
+// Day page templates:
+// - day-page: weekday (schedule + Top 3 + tasks + notes) and lighter weekend layouts
+// - day-notes-page: optional paired weekday notes page with identical weekday header + full dotted notes area
 
 #import "../lib/calendar.typ": (
   MONTH_NAMES, WEEKDAY_NAMES, WEEKDAY_SHORT, pad2, pad3,
   days-in-year, iso-date, iso-week-info,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, page-anchor, safe-link,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, top-nav, page-footer, week-strip,
   schedule-block, priorities-block, task-list-block, lined-block, dot-notes-block,
 )
 
-// Render one Day page for datetime `d`.
-#let day-page(prof, cfg, d, holidays-by-date: (:), available: none) = {
+// Shared weekday/day header used identically on day-page and day-notes-page.
+#let day-header(
+  prof,
+  cfg,
+  d,
+  winfo,
+  wlbl,
+  doy,
+  diy,
+  prev-lbl,
+  next-lbl,
+  day-events,
+  action-pill: none, // optional (label-text, dest-label) rendered bottom-right of header
+  available: none,
+) = {
   let pw = p-pt(prof.page.width_pt)
   let ml = p-pt(prof.margins_pt.left)
   let mr = p-pt(prof.margins_pt.right)
-  let body-w = pw - ml - mr
-  let body-top = p-pt(prof.zones_pt.body_top)
-  let body-bot = p-pt(prof.zones_pt.body_bottom)
-  let body-h = body-bot - body-top
-
   let year = cfg.year
-  let winfo = iso-week-info(d)
-  let wlbl = lbl-week(winfo.iso_year, winfo.iso_week)
-  let dlbl = lbl-day(d)
-  let doy = d.ordinal()
-  let diy = days-in-year(year)
-  let is-weekend = d.weekday() >= 6
 
-  // Prev / next day labels (within same year)
-  let prev-d = d - duration(days: 1)
-  let next-d = d + duration(days: 1)
-  let prev-lbl = if prev-d.year() == year { lbl-day(prev-d) } else { none }
-  let next-lbl = if next-d.year() == year { lbl-day(next-d) } else { none }
-
-  // Holiday / fixed date tags for this date
-  let date-key = iso-date(d)
-  let day-events = holidays-by-date.at(date-key, default: ())
-
-  // Anchor + top nav bar
-  page-anchor(dlbl)
-  top-nav(
-    prof,
-    year: year,
-    active: "day",
-    active-month: d.month(),
-    active-week-lbl: wlbl,
-    active-week-num: winfo.iso_week,
-    available: available,
-  )
-
-  // ---------- HEADER (y = 50 .. 130 pt) ----------
   // Big light date numeral
   place(top + left, dx: ml - 3pt, dy: 52pt,
     sans(prof, size: 60pt, weight: "light", color: "ink")[#pad2(d.day())]
@@ -86,19 +67,87 @@
   // Week strip (header right)
   week-strip(prof, winfo.days, d, winfo.iso_week, wlbl, year: year, available: available)
 
+  // Optional right-aligned 20 pt (7 mm) action pill below week strip ("Notes >" or "< Day")
+  if action-pill != none {
+    let (pill-text, pill-dest) = action-pill
+    place(top + right, dx: -mr, dy: 106pt,
+      safe-link(pill-dest, available,
+        box(
+          height: 20pt,
+          inset: (x: 8pt),
+          radius: 4.5pt,
+          stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
+          align(center + horizon, mono(prof, size: 6.4pt, weight: "bold", color: "ink")[#pill-text])
+        )
+      )
+    )
+  }
+
   // Heavy header divider
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
+}
+
+// Render one Day page for datetime `d`.
+#let day-page(prof, cfg, d, holidays-by-date: (:), available: none) = {
+  let pw = p-pt(prof.page.width_pt)
+  let ml = p-pt(prof.margins_pt.left)
+  let mr = p-pt(prof.margins_pt.right)
+  let body-w = pw - ml - mr
+  let body-top = p-pt(prof.zones_pt.body_top)
+  let body-bot = p-pt(prof.zones_pt.body_bottom)
+  let body-h = body-bot - body-top
+
+  let year = cfg.year
+  let opts = cfg.at("options", default: (:))
+  let has-weekday-notes = opts.at("weekday_notes_page", default: false)
+  let weekend-lighter = opts.at("weekend_lighter", default: true)
+
+  let winfo = iso-week-info(d)
+  let wlbl = lbl-week(winfo.iso_year, winfo.iso_week)
+  let dlbl = lbl-day(d)
+  let doy = d.ordinal()
+  let diy = days-in-year(year)
+  let is-weekend = d.weekday() >= 6
+
+  let prev-d = d - duration(days: 1)
+  let next-d = d + duration(days: 1)
+  let prev-lbl = if prev-d.year() == year { lbl-day(prev-d) } else { none }
+  let next-lbl = if next-d.year() == year { lbl-day(next-d) } else { none }
+
+  let date-key = iso-date(d)
+  let day-events = holidays-by-date.at(date-key, default: ())
+
+  let pill = if (not is-weekend) and has-weekday-notes {
+    ("Notes ›", lbl-day-notes(d))
+  } else {
+    none
+  }
+
+  page-anchor(dlbl)
+  top-nav(
+    prof,
+    year: year,
+    active: "day",
+    active-month: d.month(),
+    active-week-lbl: wlbl,
+    active-week-num: winfo.iso_week,
+    available: available,
+  )
+
+  day-header(
+    prof, cfg, d, winfo, wlbl, doy, diy, prev-lbl, next-lbl, day-events,
+    action-pill: pill,
+    available: available,
+  )
 
   // ---------- BODY (y = 140 .. 564 pt) ----------
-  if not is-weekend {
-    // Weekday template driven by config/2027.yaml -> templates.day_weekday
+  if not (is-weekend and weekend-lighter) {
     let tmpl = cfg.templates.day_weekday
     let gap = 16pt
     let left-w = 172pt
     let right-x = ml + left-w + gap
     let right-w = body-w - left-w - gap
 
-    // Left column blocks
     for blk in tmpl.left {
       if blk.type == "schedule" {
         schedule-block(
@@ -114,7 +163,6 @@
       }
     }
 
-    // Right column blocks stacked cleanly inside [body-top .. body-bot]
     let cy = body-top
     for blk in tmpl.right {
       if blk.type == "top_priorities" {
@@ -132,13 +180,11 @@
       }
     }
   } else {
-    // Lighter Weekend template driven by config/2027.yaml -> templates.day_weekend
     let tmpl = cfg.templates.day_weekend
     let gap = 16pt
     let col-w = (body-w - gap) / 2
     let top-h = 114pt
 
-    // Top row: Plans (left) + 5 Tasks (right)
     for (idx, blk) in tmpl.top.enumerate() {
       let bx = if idx == 0 { ml } else { ml + col-w + gap }
       if blk.type == "lined_block" {
@@ -164,7 +210,6 @@
       }
     }
 
-    // Bottom ~72%: Large open 5 mm dotted diary & notes
     let notes-y = body-top + top-h + 8pt
     let notes-h = body-bot - notes-y
     for blk in tmpl.bottom {
@@ -181,7 +226,6 @@
     }
   }
 
-  // ---------- FOOTER (y = 570 .. 584 pt) ----------
   let day-crumb = WEEKDAY_SHORT.at(d.weekday() - 1) + " " + pad2(d.day())
   page-footer(
     prof,
@@ -192,6 +236,67 @@
       (day-crumb, dlbl),
     ),
     pad3(doy) + " / " + str(diy),
+    available: available,
+  )
+}
+
+// Optional paired notes page emitted right after each weekday (Mon to Fri).
+// Shares the exact weekday header and fills the entire body with a 5 mm dotted notes grid.
+#let day-notes-page(prof, cfg, d, holidays-by-date: (:), available: none) = {
+  let pw = p-pt(prof.page.width_pt)
+  let ml = p-pt(prof.margins_pt.left)
+  let mr = p-pt(prof.margins_pt.right)
+  let body-w = pw - ml - mr
+  let body-top = p-pt(prof.zones_pt.body_top)
+  let body-bot = p-pt(prof.zones_pt.body_bottom)
+  let body-h = body-bot - body-top
+
+  let year = cfg.year
+  let winfo = iso-week-info(d)
+  let wlbl = lbl-week(winfo.iso_year, winfo.iso_week)
+  let dlbl = lbl-day(d)
+  let dnlbl = lbl-day-notes(d)
+  let doy = d.ordinal()
+  let diy = days-in-year(year)
+
+  let prev-d = d - duration(days: 1)
+  let next-d = d + duration(days: 1)
+  let prev-lbl = if prev-d.year() == year { lbl-day(prev-d) } else { none }
+  let next-lbl = if next-d.year() == year { lbl-day(next-d) } else { none }
+
+  let date-key = iso-date(d)
+  let day-events = holidays-by-date.at(date-key, default: ())
+
+  page-anchor(dnlbl)
+  top-nav(
+    prof,
+    year: year,
+    active: "day",
+    active-month: d.month(),
+    active-week-lbl: wlbl,
+    active-week-num: winfo.iso_week,
+    available: available,
+  )
+
+  day-header(
+    prof, cfg, d, winfo, wlbl, doy, diy, prev-lbl, next-lbl, day-events,
+    action-pill: ("‹ Day", dlbl),
+    available: available,
+  )
+
+  dot-notes-block(prof, ml, body-top, body-w, body-h, label-text: "Daily Notes")
+
+  let day-crumb = WEEKDAY_SHORT.at(d.weekday() - 1) + " " + pad2(d.day())
+  page-footer(
+    prof,
+    (
+      (str(year), lbl-year(year)),
+      (MONTH_NAMES.at(d.month() - 1), lbl-month(year, d.month())),
+      ("Week " + pad2(winfo.iso_week), wlbl),
+      (day-crumb, dlbl),
+      ("Notes", dnlbl),
+    ),
+    pad3(doy) + " / " + str(diy) + " · Notes",
     available: available,
   )
 }

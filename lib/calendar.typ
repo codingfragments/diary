@@ -110,16 +110,36 @@
   weeks
 }
 
+// Filter holidays from cfg respecting options.holiday_regions (e.g. ["DE-NRW", "US"]).
+#let enabled-holidays(cfg) = {
+  let opts = cfg.at("options", default: (:))
+  let regions = opts.at("holiday_regions", default: ("DE-NRW", "US"))
+  let out = ()
+  for h in cfg.at("holidays", default: ()) {
+    let parts = h.region.split("/")
+    let matched = parts.filter(p => p in regions)
+    if matched.len() > 0 {
+      out.push((
+        date: h.date,
+        name: h.name,
+        short: h.at("short", default: h.name),
+        region: matched.join("/"),
+      ))
+    }
+  }
+  out
+}
+
 // Build a dictionary mapping "YYYY-MM-DD" -> array of holiday/fixed-date items.
 #let holidays-map(cfg) = {
   let m = (:)
-  for h in cfg.holidays {
+  for h in enabled-holidays(cfg) {
     let k = h.date
     let prev = m.at(k, default: ())
     prev.push(h)
     m.insert(k, prev)
   }
-  for f in cfg.fixed_dates {
+  for f in cfg.at("fixed_dates", default: ()) {
     let k = f.date
     let prev = m.at(k, default: ())
     prev.push((date: k, name: f.name, short: f.at("short", default: f.name), region: "FIXED"))

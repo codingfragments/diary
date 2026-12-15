@@ -6,6 +6,21 @@ year: 2027
 week_start: monday
 include_2026_w53: true
 
+# Optional features & section toggles (configurable via Diary Studio web app or YAML)
+options:
+  weekday_notes_page: false
+  weekend_lighter: true
+  holiday_regions: ["DE-NRW", "US"]
+  include:
+    year: true
+    projects: true
+    areas: true
+    months: true
+    weeks: true
+    days: true
+    notes_pool: true
+  custom_pages: []
+
 # Public holidays: Germany (NRW) + US Federal (including observed dates).
 # Regions: "DE-NRW", "US", "DE-NRW/US"
 holidays:

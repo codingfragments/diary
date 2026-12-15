@@ -110,6 +110,7 @@ All link targets use stable, date- or slug-based labels. Never page numbers.
 | Month | `month-2027-01` |
 | Week | `week-2027-W02`, `week-2026-W53` |
 | Day | `day-2027-01-15` |
+| Day notes (optional, Mon to Fri) | `notes-day-2027-01-15` |
 | Projects index | `projects` |
 | Project | `project-<slug>`, spares `project-spare-01` |
 | Project notes | `notes-project-<slug>-01`, `notes-project-<slug>-02` |
@@ -118,6 +119,7 @@ All link targets use stable, date- or slug-based labels. Never page numbers.
 | Area notes | `notes-area-<slug>-01`, `notes-area-<slug>-02` |
 | Notes index | `notes-index` |
 | Notes pool | `notes-pool-01` to `notes-pool-30` |
+| Custom optional page | `custom-<slug>` |
 
 The build writes `manifest.json` mapping label to page number. The freeze check compares manifests (PLAN.md, phase 6).
 
