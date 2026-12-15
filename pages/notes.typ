@@ -9,19 +9,20 @@
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer, dot-grid-box,
 )
 
-// Ordered list of all 30 notes pool pages from config/2027.yaml.
+// Ordered list of all notes pool pages from config/2027.yaml.
 #let notes-pool-slots(cfg) = {
+  let np = cfg.at("notes_pool", default: (:))
   let out = ()
   let idx = 1
-  for _ in range(cfg.notes_pool.dotted) {
+  for _ in range(np.at("dotted", default: 0)) {
     out.push((num: idx, style: "dotted", tag: "DOT"))
     idx += 1
   }
-  for _ in range(cfg.notes_pool.lined) {
+  for _ in range(np.at("lined", default: 0)) {
     out.push((num: idx, style: "lined", tag: "LIN"))
     idx += 1
   }
-  for _ in range(cfg.notes_pool.blank) {
+  for _ in range(np.at("blank", default: 0)) {
     out.push((num: idx, style: "blank", tag: "BLK"))
     idx += 1
   }
@@ -39,6 +40,7 @@
 
   let year = cfg.year
   let pool = notes-pool-slots(cfg)
+  let np = cfg.at("notes_pool", default: (:))
 
   page-anchor(lbl-notes-index())
   top-nav(
@@ -56,19 +58,22 @@
     sans(prof, size: 32pt, weight: "light", color: "ink")[Notes]
   )
   place(top + left, dx: ml, dy: 105pt,
-    mono(prof, size: 6.8pt, color: "mid")[#pool.len() POOL PAGES · #cfg.notes_pool.dotted DOTTED · #cfg.notes_pool.lined LINED · #cfg.notes_pool.blank BLANK]
+    mono(prof, size: 6.8pt, color: "mid")[#pool.len() POOL PAGES · #np.at("dotted", default: 0) DOTTED · #np.at("lined", default: 0) LINED · #np.at("blank", default: 0) BLANK]
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
-  // 2-column tappable index
-  let gap = 16pt
-  let col-w = (body-w - gap) / 2
-  let half = calc.max(1, calc.ceil(pool.len() / 2))
-  let row-h = calc.min(28pt, (body-bot - body-top) / half)
+  // Multi-column tappable index (2 cols up to 34 items, 3 cols up to 54 items; keeps >= 20 pt tap height)
+  let ncols = if pool.len() > 34 { 3 } else { 2 }
+  let gap = if ncols == 3 { 10pt } else { 16pt }
+  let col-w = (body-w - (ncols - 1) * gap) / ncols
+  let per-col = calc.max(1, calc.ceil(pool.len() / ncols))
+  let row-h = calc.max(20pt, calc.min(28pt, (body-bot - body-top) / per-col))
+  let box-h = calc.max(20pt, row-h - 4pt)
 
   for (idx, item) in pool.enumerate() {
-    let col = if idx < half { 0 } else { 1 }
-    let r = if idx < half { idx } else { idx - half }
+    let col = calc.quo(idx, per-col)
+    let r = calc.rem(idx, per-col)
+    if col >= ncols { continue }
     let cx = ml + col * (col-w + gap)
     let ry = body-top + r * row-h
     let dest = lbl-notes-pool(item.num)
@@ -78,18 +83,18 @@
         safe-link(dest, available,
           box(
             width: 24pt,
-            height: row-h - 4pt,
+            height: box-h,
             radius: 4pt,
             stroke: p-pt(prof.strokes_pt.hairline) + p-col(prof, "line"),
             align(center + horizon, mono(prof, size: 6.8pt, weight: "bold", color: "ink")[#pad2(item.num)])
           )
         ),
-        box(width: 22pt, height: row-h - 4pt, align(left + horizon,
+        box(width: 20pt, height: box-h, align(left + horizon,
           mono(prof, size: 5.5pt, color: "line")[#item.tag]
         )),
       )
     )
-    hrule(prof, cx + 52pt, cx + col-w, ry + row-h - 6pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    hrule(prof, cx + 50pt, cx + col-w, ry + box-h - 2pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
   }
 
   page-footer(

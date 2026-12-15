@@ -44,16 +44,16 @@ watch-sampler profile="rmpro":
     @mkdir -p {{out_dir}}
     typst watch --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
 
-# Build full 524-page 2027 planner for both profiles with strict link checks and manifest parity
-build:
+# Build full 2027 planner for both profiles with strict link checks and manifest parity
+build config="config/2027.yaml":
     @mkdir -p {{out_dir}}
-    typst compile --input profile=manta --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
-    typst compile --input profile=rmpro --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=full > {{out_dir}}/manifest-manta.json
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=full > {{out_dir}}/manifest-rmpro.json
+    typst compile --input profile=manta --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
+    typst compile --input profile=rmpro --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full > {{out_dir}}/manifest-manta.json
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input config={{config}} --input mode=full > {{out_dir}}/manifest-rmpro.json
     @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
     @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
-    @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); assert len(m) == 524, f"Expected 524 pages, got {len(m)}"; assert [x["page"] for x in m] == list(range(1, 525)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == 524, "Duplicate page label detected!"; print("Full manifest OK: 524 unique labels, exact 1..524 page sequence, manta == rmpro")'
+    @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro")'
     @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json
 
 # Render PNG previews for any PDF (usage: just preview out/calibration.pdf out/cal)

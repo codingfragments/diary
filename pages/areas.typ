@@ -12,8 +12,11 @@
 
 // Ordered list of all area slots (active + reserved spares) from config/2027.yaml.
 #let area-slots(cfg) = {
+  let a = cfg.at("areas", default: (:))
+  let items = a.at("items", default: ())
+  let spares = a.at("spares", default: 0)
   let out = ()
-  for (i, item) in cfg.areas.items.enumerate() {
+  for (i, item) in items.enumerate() {
     out.push((
       num: i + 1,
       slug: item.slug,
@@ -22,7 +25,7 @@
     ))
   }
   let base = out.len()
-  for s in range(1, cfg.areas.spares + 1) {
+  for s in range(1, spares + 1) {
     out.push((
       num: base + s,
       slug: "spare-" + pad2(s),
@@ -44,7 +47,8 @@
 
   let year = cfg.year
   let slots = area-slots(cfg)
-  let notes-n = cfg.areas.notes_per_item
+  let acfg = cfg.at("areas", default: (:))
+  let notes-n = acfg.at("notes_per_item", default: 0)
 
   page-anchor(lbl-areas())
   top-nav(
@@ -62,7 +66,7 @@
     sans(prof, size: 32pt, weight: "light", color: "ink")[Areas]
   )
   place(top + left, dx: ml, dy: 105pt,
-    mono(prof, size: 6.8pt, color: "mid")[#cfg.areas.items.len() ACTIVE · #cfg.areas.spares SPARES · #notes-n NOTES PAGES EACH]
+    mono(prof, size: 6.8pt, color: "mid")[#acfg.at("items", default: ()).len() ACTIVE · #acfg.at("spares", default: 0) SPARES · #notes-n NOTES PAGES EACH]
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
@@ -148,8 +152,8 @@
 
   let year = cfg.year
   let albl = lbl-area(slot.slug)
-  let notes-n = cfg.areas.notes_per_item
-  let linked-projs = cfg.projects.items.filter(p => p.at("area", default: none) == slot.slug)
+  let notes-n = cfg.at("areas", default: (:)).at("notes_per_item", default: 0)
+  let linked-projs = cfg.at("projects", default: (:)).at("items", default: ()).filter(p => p.at("area", default: none) == slot.slug)
 
   page-anchor(albl)
   top-nav(

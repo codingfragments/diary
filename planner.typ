@@ -46,6 +46,15 @@
 #let area-list = area-slots(cfg)
 #let pool-list = notes-pool-slots(cfg)
 #let all-weeks = year-weeks(year)
+#let proj-notes-n = cfg.at("projects", default: (:)).at("notes_per_item", default: 0)
+#let area-notes-n = cfg.at("areas", default: (:)).at("notes_per_item", default: 0)
+#let notes-has-index = cfg.at("notes_pool", default: (:)).at("index", default: true)
+
+// Validate custom page styles eagerly (never silently fall back on typos)
+#for cp in custom-pages {
+  let st = cp.at("style", default: "dotted")
+  assert(st in ("dotted", "lined", "blank"), message: "Invalid custom page style '" + str(st) + "' for slug '" + str(cp.slug) + "' (expected dotted, lined, or blank)")
+}
 
 // Exact dynamically computed full-build label list (preserves page order invariants)
 #let full-labels = {
@@ -55,7 +64,7 @@
     out.push(lbl-projects())
     for sl in proj-list {
       out.push(lbl-project(sl.slug))
-      for n in range(1, cfg.projects.notes_per_item + 1) {
+      for n in range(1, proj-notes-n + 1) {
         out.push(lbl-project-note(sl.slug, n))
       }
     }
@@ -64,7 +73,7 @@
     out.push(lbl-areas())
     for sl in area-list {
       out.push(lbl-area(sl.slug))
-      for n in range(1, cfg.areas.notes_per_item + 1) {
+      for n in range(1, area-notes-n + 1) {
         out.push(lbl-area-note(sl.slug, n))
       }
     }
@@ -86,13 +95,22 @@
     }
   }
   if inc-notes-pool and pool-list.len() > 0 {
-    if cfg.notes_pool.at("index", default: true) { out.push(lbl-notes-index()) }
+    if notes-has-index { out.push(lbl-notes-index()) }
     for item in pool-list { out.push(lbl-notes-pool(item.num)) }
   }
   for cp in custom-pages {
     out.push(lbl-custom(cp.slug))
   }
   out
+}
+
+// Assert label uniqueness across all generated pages (catches duplicate project/area/custom slugs)
+#let _check-unique = {
+  let seen = (:)
+  for lbl in full-labels {
+    assert(not (lbl in seen), message: "Duplicate page label detected in config: '" + lbl + "'")
+    seen.insert(lbl, true)
+  }
 }
 
 #let total-pages = full-labels.len()
@@ -110,11 +128,11 @@
 
 // Helper: emit project notes page
 #let emit-project-note(slot, n, available) = {
-  let n-max = cfg.projects.notes_per_item
+  let n-max = calc.max(n, proj-notes-n)
   let plbl = lbl-project(slot.slug)
   let id = lbl-project-note(slot.slug, n)
   let prev = if n > 1 { lbl-project-note(slot.slug, n - 1) } else { plbl }
-  let next = if n < n-max { lbl-project-note(slot.slug, n + 1) } else { none }
+  let next = if n < proj-notes-n { lbl-project-note(slot.slug, n + 1) } else { none }
   notes-page(
     prof,
     cfg,
@@ -140,11 +158,11 @@
 
 // Helper: emit area notes page
 #let emit-area-note(slot, n, available) = {
-  let n-max = cfg.areas.notes_per_item
+  let n-max = calc.max(n, area-notes-n)
   let albl = lbl-area(slot.slug)
   let id = lbl-area-note(slot.slug, n)
   let prev = if n > 1 { lbl-area-note(slot.slug, n - 1) } else { albl }
-  let next = if n < n-max { lbl-area-note(slot.slug, n + 1) } else { none }
+  let next = if n < area-notes-n { lbl-area-note(slot.slug, n + 1) } else { none }
   notes-page(
     prof,
     cfg,
@@ -169,7 +187,8 @@
 }
 
 // Helper: emit pool notes page
-#let emit-pool-note(item, available) = {
+#let emit-pool-note(item, available, total-override: none) = {
+  let total-n = if total-override != none { total-override } else { calc.max(item.num, pool-list.len()) }
   let id = lbl-notes-pool(item.num)
   let prev = if item.num > 1 { lbl-notes-pool(item.num - 1) } else { none }
   let next = if item.num < pool-list.len() { lbl-notes-pool(item.num + 1) } else { none }
@@ -190,7 +209,7 @@
       ("Notes", lbl-notes-index()),
       ("#" + pad2(item.num), id),
     ),
-    right-counter: pad2(item.num) + " / " + str(pool-list.len()),
+    right-counter: pad2(item.num) + " / " + str(total-n),
     active-nav: "notes",
     available: available,
   )
@@ -266,11 +285,17 @@
   } else if single-page-type == "notes-index" {
     notes-index-page(prof, cfg, available: empty-avail)
   } else if single-page-type == "notes-dotted" {
-    emit-pool-note((num: 1, style: "dotted", tag: "DOT"), empty-avail)
+    let hit = pool-list.filter(x => x.style == "dotted")
+    let item = if hit.len() > 0 { hit.at(0) } else { (num: 1, style: "dotted", tag: "DOT") }
+    emit-pool-note(item, empty-avail, total-override: if pool-list.len() > 0 { pool-list.len() } else { 1 })
   } else if single-page-type == "notes-lined" {
-    emit-pool-note((num: 21, style: "lined", tag: "LIN"), empty-avail)
+    let hit = pool-list.filter(x => x.style == "lined")
+    let item = if hit.len() > 0 { hit.at(0) } else { (num: 1, style: "lined", tag: "LIN") }
+    emit-pool-note(item, empty-avail, total-override: if pool-list.len() > 0 { pool-list.len() } else { 1 })
   } else if single-page-type == "notes-blank" {
-    emit-pool-note((num: 26, style: "blank", tag: "BLK"), empty-avail)
+    let hit = pool-list.filter(x => x.style == "blank")
+    let item = if hit.len() > 0 { hit.at(0) } else { (num: 1, style: "blank", tag: "BLK") }
+    emit-pool-note(item, empty-avail, total-override: if pool-list.len() > 0 { pool-list.len() } else { 1 })
   } else if single-page-type.starts-with("custom:") {
     let slug = single-page-type.slice(7)
     let matched = custom-pages.filter(c => c.slug == slug)
@@ -296,7 +321,7 @@
   if inc-projects and p1 != none {
     avail.push(lbl-projects())
     avail.push(lbl-project(p1.slug))
-    if cfg.projects.notes_per_item > 0 { avail.push(lbl-project-note(p1.slug, 1)) }
+    if proj-notes-n > 0 { avail.push(lbl-project-note(p1.slug, 1)) }
   }
   if inc-areas and a1 != none {
     avail.push(lbl-areas())
@@ -310,7 +335,7 @@
     avail.push(lbl-day(d-sat))
   }
   if inc-notes-pool and lined-pool != none {
-    if cfg.notes_pool.at("index", default: true) { avail.push(lbl-notes-index()) }
+    if notes-has-index { avail.push(lbl-notes-index()) }
     avail.push(lbl-notes-pool(lined-pool.num))
   }
   for cp in custom-pages { avail.push(lbl-custom(cp.slug)) }
@@ -320,7 +345,7 @@
   if inc-projects and p1 != none {
     pages.push(projects-index-page(prof, cfg, available: avail))
     pages.push(project-page(prof, cfg, p1, available: avail))
-    if cfg.projects.notes_per_item > 0 { pages.push(emit-project-note(p1, 1, avail)) }
+    if proj-notes-n > 0 { pages.push(emit-project-note(p1, 1, avail)) }
   }
   if inc-areas and a1 != none {
     pages.push(areas-index-page(prof, cfg, available: avail))
@@ -336,7 +361,7 @@
     pages.push(day-page(prof, cfg, d-sat, holidays-by-date: hols, available: avail))
   }
   if inc-notes-pool and lined-pool != none {
-    if cfg.notes_pool.at("index", default: true) { pages.push(notes-index-page(prof, cfg, available: avail)) }
+    if notes-has-index { pages.push(notes-index-page(prof, cfg, available: avail)) }
     pages.push(emit-pool-note(lined-pool, avail))
   }
   for cp in custom-pages {
@@ -346,7 +371,7 @@
 } else if build-mode == "full" {
   // Full individual diary build.
   // When all standard sections are enabled, use strict available: none so Typst rejects any broken link at compile time.
-  let all-sections-on = inc-year and inc-projects and inc-areas and inc-months and inc-weeks and inc-days and inc-notes-pool and proj-list.len() > 0 and area-list.len() > 0 and pool-list.len() > 0 and cfg.notes_pool.at("index", default: true)
+  let all-sections-on = inc-year and inc-projects and inc-areas and inc-months and inc-weeks and inc-days and inc-notes-pool and proj-list.len() > 0 and area-list.len() > 0 and pool-list.len() > 0 and notes-has-index
   let link-avail = if all-sections-on { none } else { full-labels }
 
   let pages = ()
@@ -357,7 +382,7 @@
     pages.push(projects-index-page(prof, cfg, available: link-avail))
     for sl in proj-list {
       pages.push(project-page(prof, cfg, sl, available: link-avail))
-      for n in range(1, cfg.projects.notes_per_item + 1) {
+      for n in range(1, proj-notes-n + 1) {
         pages.push(emit-project-note(sl, n, link-avail))
       }
     }
@@ -366,7 +391,7 @@
     pages.push(areas-index-page(prof, cfg, available: link-avail))
     for sl in area-list {
       pages.push(area-page(prof, cfg, sl, available: link-avail))
-      for n in range(1, cfg.areas.notes_per_item + 1) {
+      for n in range(1, area-notes-n + 1) {
         pages.push(emit-area-note(sl, n, link-avail))
       }
     }
@@ -400,7 +425,7 @@
     }
   }
   if inc-notes-pool and pool-list.len() > 0 {
-    if cfg.notes_pool.at("index", default: true) {
+    if notes-has-index {
       pages.push(notes-index-page(prof, cfg, available: link-avail))
     }
     for item in pool-list {

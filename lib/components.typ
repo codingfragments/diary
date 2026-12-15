@@ -125,28 +125,30 @@
   // Subtle top rule above footer
   hrule(prof, ml, pw - mr, ft - 4pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
 
-  // Breadcrumbs left
+  // Breadcrumbs left (20 pt tall = 7 mm tap height, ending at footer_bottom = 584 pt)
+  let tap-h = 20pt
+  let tap-top = p-pt(prof.zones_pt.footer_bottom) - tap-h
   let crumb-nodes = ()
   for (idx, item) in crumbs.enumerate() {
     let (label-text, dest) = item
     let is-last = idx == crumbs.len() - 1
     let piece = box(
-      height: fh,
-      inset: (x: 1.5pt),
+      height: tap-h,
+      inset: (x: 3pt),
       align(left + horizon,
         mono(prof, size: 7pt, weight: if is-last { "bold" } else { "regular" }, color: if is-last { "ink" } else { "mid" })[#label-text]
       )
     )
     crumb-nodes.push(safe-link(dest, available, piece))
     if not is-last {
-      crumb-nodes.push(box(height: fh, align(center + horizon, mono(prof, size: 7pt, color: "faint", " / "))))
+      crumb-nodes.push(box(height: tap-h, align(center + horizon, mono(prof, size: 7pt, color: "faint", " / "))))
     }
   }
-  place(top + left, dx: ml, dy: ft, stack(dir: ltr, ..crumb-nodes))
+  place(top + left, dx: ml - 3pt, dy: tap-top, stack(dir: ltr, ..crumb-nodes))
 
   // Position counter right
-  place(top + right, dx: -mr, dy: ft,
-    box(height: fh, align(right + horizon, mono(prof, size: 7pt, color: "mid")[#right-text]))
+  place(top + right, dx: -mr, dy: tap-top,
+    box(height: tap-h, align(right + horizon, mono(prof, size: 7pt, color: "mid")[#right-text]))
   )
 }
 
@@ -160,10 +162,10 @@
   let sx = pw - mr - total-w
   let stop = 68pt
 
-  // "WEEK NN >" link above the strip
-  place(top + left, dx: sx + total-w - 64pt, dy: stop - 16pt,
+  // "WEEK NN >" link above the strip (20 pt = 7 mm tap height)
+  place(top + left, dx: sx + total-w - 64pt, dy: stop - 21pt,
     safe-link(week-lbl, available,
-      box(width: 64pt, height: 14pt, align(right + horizon,
+      box(width: 64pt, height: 20pt, align(right + horizon,
         mono(prof, size: 6.5pt, color: "mid", tracking: 0.4pt)[WEEK #pad2(iso-week) ›]
       ))
     )

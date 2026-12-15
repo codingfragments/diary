@@ -47,12 +47,22 @@
     sans(prof, size: 11.5pt, weight: "light", color: "mid")[#MONTH_NAMES.at(d.month() - 1) #d.year()]
   )
 
-  // Meta line: W02 · DAY 015 · 350 TO GO + prev/next day arrows
-  place(top + left, dx: hx, dy: 100pt,
-    stack(dir: ltr, spacing: 6pt,
-      safe-link(prev-lbl, available, mono(prof, size: 7pt, color: if prev-lbl != none { "mid" } else { "faint" })[‹]),
-      mono(prof, size: 6.8pt, color: "mid", tracking: 0.3pt)[W#pad2(winfo.iso_week) · DAY #pad3(doy) · #(diy - doy) TO GO],
-      safe-link(next-lbl, available, mono(prof, size: 7pt, color: if next-lbl != none { "mid" } else { "faint" })[›]),
+  // Meta line: W02 · DAY 015 · 350 TO GO + 20x20 pt (7 mm) prev/next day tap targets
+  place(top + left, dx: hx - 6pt, dy: 93pt,
+    stack(dir: ltr, spacing: 2pt,
+      safe-link(prev-lbl, available,
+        box(width: 20pt, height: 20pt, align(center + horizon,
+          mono(prof, size: 7.5pt, color: if prev-lbl != none { "mid" } else { "faint" })[‹]
+        ))
+      ),
+      box(height: 20pt, align(left + horizon,
+        mono(prof, size: 6.8pt, color: "mid", tracking: 0.3pt)[W#pad2(winfo.iso_week) · DAY #pad3(doy) · #(diy - doy) TO GO]
+      )),
+      safe-link(next-lbl, available,
+        box(width: 20pt, height: 20pt, align(center + horizon,
+          mono(prof, size: 7.5pt, color: if next-lbl != none { "mid" } else { "faint" })[›]
+        ))
+      ),
     )
   )
 

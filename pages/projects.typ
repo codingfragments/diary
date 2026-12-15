@@ -12,8 +12,11 @@
 
 // Ordered list of all project slots (active + reserved spares) from config/2027.yaml.
 #let project-slots(cfg) = {
+  let p = cfg.at("projects", default: (:))
+  let items = p.at("items", default: ())
+  let spares = p.at("spares", default: 0)
   let out = ()
-  for (i, item) in cfg.projects.items.enumerate() {
+  for (i, item) in items.enumerate() {
     out.push((
       num: i + 1,
       slug: item.slug,
@@ -23,7 +26,7 @@
     ))
   }
   let base = out.len()
-  for s in range(1, cfg.projects.spares + 1) {
+  for s in range(1, spares + 1) {
     out.push((
       num: base + s,
       slug: "spare-" + pad2(s),
@@ -37,10 +40,11 @@
 
 #let area-title-by-slug(cfg, slug) = {
   if slug == none { return none }
-  for a in cfg.areas.items {
-    if a.slug == slug { return a.title }
+  let a = cfg.at("areas", default: (:))
+  for item in a.at("items", default: ()) {
+    if item.slug == slug { return item.title }
   }
-  slug
+  none
 }
 
 // ---------- PROJECTS INDEX PAGE ----------
@@ -54,7 +58,8 @@
 
   let year = cfg.year
   let slots = project-slots(cfg)
-  let notes-n = cfg.projects.notes_per_item
+  let pcfg = cfg.at("projects", default: (:))
+  let notes-n = pcfg.at("notes_per_item", default: 0)
 
   page-anchor(lbl-projects())
   top-nav(
@@ -72,7 +77,7 @@
     sans(prof, size: 32pt, weight: "light", color: "ink")[Projects]
   )
   place(top + left, dx: ml, dy: 105pt,
-    mono(prof, size: 6.8pt, color: "mid")[#cfg.projects.items.len() ACTIVE · #cfg.projects.spares SPARES · #notes-n NOTES PAGES EACH]
+    mono(prof, size: 6.8pt, color: "mid")[#pcfg.at("items", default: ()).len() ACTIVE · #pcfg.at("spares", default: 0) SPARES · #notes-n NOTES PAGES EACH]
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
@@ -101,8 +106,8 @@
   for (idx, sl) in slots.enumerate() {
     let ry = list-top + idx * row-h
     let plbl = lbl-project(sl.slug)
-    let albl = if sl.area != none { lbl-area(sl.area) } else { none }
     let atitle = area-title-by-slug(cfg, sl.area)
+    let albl = if atitle != none { lbl-area(sl.area) } else { none }
 
     place(top + left, dx: ml, dy: ry,
       stack(dir: ltr,
@@ -178,9 +183,9 @@
 
   let year = cfg.year
   let plbl = lbl-project(slot.slug)
-  let albl = if slot.area != none { lbl-area(slot.area) } else { none }
   let atitle = area-title-by-slug(cfg, slot.area)
-  let notes-n = cfg.projects.notes_per_item
+  let albl = if atitle != none { lbl-area(slot.area) } else { none }
+  let notes-n = cfg.at("projects", default: (:)).at("notes_per_item", default: 0)
 
   page-anchor(plbl)
   top-nav(
