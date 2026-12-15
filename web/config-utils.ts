@@ -311,9 +311,37 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
     }
     if (!tmpl.project || !Array.isArray(tmpl.project.blocks)) {
       errors.push("templates.project.blocks must be an array");
+    } else {
+      for (const [i, blk] of tmpl.project.blocks.entries()) {
+        if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim() || typeof blk.label !== "string" || !blk.label.trim()) {
+          errors.push(`templates.project.blocks[${i}] must define non-empty string type and label`);
+        }
+      }
     }
     if (!tmpl.area || !Array.isArray(tmpl.area.blocks)) {
       errors.push("templates.area.blocks must be an array");
+    } else {
+      for (const [i, blk] of tmpl.area.blocks.entries()) {
+        if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim() || typeof blk.label !== "string" || !blk.label.trim()) {
+          errors.push(`templates.area.blocks[${i}] must define non-empty string type and label`);
+        }
+      }
+    }
+    for (const [name, arr] of [
+      ["day_weekday.left", tmpl.day_weekday?.left],
+      ["day_weekday.right", tmpl.day_weekday?.right],
+      ["day_weekend.top", tmpl.day_weekend?.top],
+      ["day_weekend.bottom", tmpl.day_weekend?.bottom],
+      ["week.blocks", tmpl.week?.blocks],
+      ["month.blocks", tmpl.month?.blocks],
+    ] as const) {
+      if (Array.isArray(arr)) {
+        for (const [i, blk] of arr.entries()) {
+          if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim()) {
+            errors.push(`templates.${name}[${i}] must be an object with non-empty string type`);
+          }
+        }
+      }
     }
   }
 
@@ -405,6 +433,10 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
   return { ok: true, config: c };
 }
 
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
 export function validateProfile(prof: unknown): { ok: true; profile: Record<string, unknown> } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (!prof || typeof prof !== "object" || Array.isArray(prof)) {
@@ -417,24 +449,24 @@ export function validateProfile(prof: unknown): { ok: true; profile: Record<stri
   if (!p.device || typeof p.device !== "string") {
     errors.push("profile.device must be a non-empty string");
   }
-  if (!p.page || !Number.isFinite(Number(p.page.width_pt)) || !Number.isFinite(Number(p.page.height_pt)) || Number(p.page.width_pt) <= 0 || Number(p.page.height_pt) <= 0) {
+  if (!p.page || !isFiniteNum(p.page.width_pt) || !isFiniteNum(p.page.height_pt) || p.page.width_pt <= 0 || p.page.height_pt <= 0) {
     errors.push("profile.page.width_pt and height_pt must be positive numbers");
   }
-  if (!p.nav_inset_pt || !Number.isFinite(Number(p.nav_inset_pt.left)) || !Number.isFinite(Number(p.nav_inset_pt.right))) {
+  if (!p.nav_inset_pt || !isFiniteNum(p.nav_inset_pt.left) || !isFiniteNum(p.nav_inset_pt.right)) {
     errors.push("profile.nav_inset_pt.left and right are required numbers");
   }
   if (!p.zones_pt || typeof p.zones_pt !== "object") {
     errors.push("profile.zones_pt is required");
   } else {
     for (const k of ["nav_top", "nav_bottom", "header_top", "header_bottom", "body_top", "body_bottom", "footer_top", "footer_bottom"]) {
-      if (!Number.isFinite(Number(p.zones_pt[k]))) errors.push(`profile.zones_pt.${k} must be a number`);
+      if (!isFiniteNum(p.zones_pt[k])) errors.push(`profile.zones_pt.${k} must be a finite number`);
     }
   }
   if (!p.grid || typeof p.grid !== "object") {
     errors.push("profile.grid is required");
   } else {
     for (const k of ["dot_spacing_mm", "min_tap_mm", "tap_gap_mm", "hour_height_mm"]) {
-      if (!Number.isFinite(Number(p.grid[k])) || Number(p.grid[k]) <= 0) errors.push(`profile.grid.${k} must be a positive number`);
+      if (!isFiniteNum(p.grid[k]) || p.grid[k] <= 0) errors.push(`profile.grid.${k} must be a positive number`);
     }
   }
   if (!p.fonts || typeof p.fonts.sans !== "string" || typeof p.fonts.mono !== "string" || !p.fonts.sans.trim() || !p.fonts.mono.trim()) {
@@ -457,8 +489,8 @@ export function validateProfile(prof: unknown): { ok: true; profile: Record<stri
     errors.push("profile.strokes_pt is required");
   } else {
     for (const key of ["hairline", "rule", "heavy", "dot_radius"]) {
-      const v = Number(p.strokes_pt[key]);
-      if (!Number.isFinite(v) || v <= 0 || v > 5) {
+      const v = p.strokes_pt[key];
+      if (!isFiniteNum(v) || v <= 0 || v > 5) {
         errors.push(`profile.strokes_pt.${key} must be a number in (0, 5]`);
       }
     }
@@ -467,9 +499,9 @@ export function validateProfile(prof: unknown): { ok: true; profile: Record<stri
     errors.push("profile.margins_pt is required");
   } else {
     for (const key of ["top", "bottom", "left", "right"]) {
-      const v = Number(p.margins_pt[key]);
-      if (!Number.isFinite(v) || v < 0 || v > 100) {
-        errors.push(`profile.margins_pt.${key} must be in [0, 100]`);
+      const v = p.margins_pt[key];
+      if (!isFiniteNum(v) || v < 0 || v > 100) {
+        errors.push(`profile.margins_pt.${key} must be a number in [0, 100]`);
       }
     }
   }

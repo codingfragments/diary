@@ -354,49 +354,66 @@ export function createApp(repoRoot: string) {
     return hashes;
   }
 
-  // Capture per-request baseline hashes + file backups (only once before iteration 1).
-  async function ensureRequestSnapshot(reqId: string): Promise<RequestSnapshot> {
+  // Capture per-iteration pre-run workspace hashes and back up any newly-seen pre-iteration files
+  // so only files actually changed DURING this iteration are attributed to this request.
+  async function capturePreIterationState(reqId: string): Promise<{ snap: RequestSnapshot; iterPreHashes: Record<string, string> }> {
     const dest = path.join(backupsDir, reqId);
     const snapPath = path.join(dest, "snapshot.json");
-    const existing = await readJsonStore<RequestSnapshot | null>(snapPath, null);
-    if (existing) return existing;
-
     const trackedRoots = ["pages", "lib", "profiles"];
     const singleFiles = ["config/2027.yaml", "planner.typ"];
-    const beforeHashes = await scanWorkspaceHashes(trackedRoots, singleFiles);
+    const iterPreHashes = await scanWorkspaceHashes(trackedRoots, singleFiles);
 
-    await mkdir(dest, { recursive: true });
-    for (const rel of Object.keys(beforeHashes)) {
-      const src = path.join(repoRoot, rel);
-      const out = path.join(dest, "files", rel);
-      await mkdir(path.dirname(out), { recursive: true });
-      await copyFile(src, out);
+    const existing = await readJsonStore<RequestSnapshot | null>(snapPath, null);
+    if (!existing) {
+      await mkdir(dest, { recursive: true });
+      const snap: RequestSnapshot = {
+        trackedRoots,
+        beforeHashes: {},
+        touchedFiles: [],
+        afterHashes: {},
+      };
+      await atomicWrite(snapPath, JSON.stringify(snap, null, 2));
+      return { snap, iterPreHashes };
     }
-
-    const snap: RequestSnapshot = {
-      trackedRoots,
-      beforeHashes,
-      touchedFiles: [],
-      afterHashes: { ...beforeHashes },
-    };
-    await atomicWrite(snapPath, JSON.stringify(snap, null, 2));
-    return snap;
+    return { snap: existing, iterPreHashes };
   }
 
-  // Record exactly which files changed during an iteration and their post-iteration hashes.
-  async function recordPostIterationHashes(reqId: string, snap: RequestSnapshot): Promise<RequestSnapshot> {
+  // Record ONLY files that changed between iterPreHashes and post-run hashes.
+  // For each newly-touched file, back up its pre-iteration content (from iterPreCopies) so revert restores it cleanly
+  // without ever absorbing unrelated user edits made between iterations.
+  async function recordPostIterationChanges(
+    reqId: string,
+    snap: RequestSnapshot,
+    iterPreHashes: Record<string, string>,
+    iterPreBackupDir: string,
+  ): Promise<RequestSnapshot> {
+    const dest = path.join(backupsDir, reqId);
     const singleFiles = ["config/2027.yaml", "planner.typ"];
-    const current = await scanWorkspaceHashes(snap.trackedRoots, singleFiles);
+    const postHashes = await scanWorkspaceHashes(snap.trackedRoots, singleFiles);
     const touched = new Set<string>(snap.touchedFiles);
-    const allKeys = new Set([...Object.keys(snap.beforeHashes), ...Object.keys(current)]);
+    const allKeys = new Set([...Object.keys(iterPreHashes), ...Object.keys(postHashes)]);
+
     for (const rel of allKeys) {
-      if (snap.beforeHashes[rel] !== current[rel]) {
-        touched.add(rel);
+      if (iterPreHashes[rel] !== postHashes[rel]) {
+        if (!touched.has(rel)) {
+          touched.add(rel);
+          if (rel in iterPreHashes) {
+            snap.beforeHashes[rel] = iterPreHashes[rel]!;
+            const srcBak = path.join(iterPreBackupDir, rel);
+            const dstBak = path.join(dest, "files", rel);
+            await mkdir(path.dirname(dstBak), { recursive: true });
+            await copyFile(srcBak, dstBak);
+          }
+        }
+        if (rel in postHashes) {
+          snap.afterHashes[rel] = postHashes[rel]!;
+        } else {
+          delete snap.afterHashes[rel];
+        }
       }
     }
     snap.touchedFiles = [...touched].sort();
-    snap.afterHashes = current;
-    await atomicWrite(path.join(backupsDir, reqId, "snapshot.json"), JSON.stringify(snap, null, 2));
+    await atomicWrite(path.join(dest, "snapshot.json"), JSON.stringify(snap, null, 2));
     return snap;
   }
 
@@ -474,7 +491,7 @@ export function createApp(repoRoot: string) {
 
       // ---------- API: SAVE CONFIG ----------
       if (req.method === "PUT" && pathname === "/api/config") {
-        if (workspaceBusy) return jsonRes({ error: "Workspace is busy (LLM run or revert in progress)" }, 409);
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
         workspaceBusy = true;
         try {
           const body = await req.json();
@@ -497,7 +514,7 @@ export function createApp(repoRoot: string) {
       if (req.method === "PUT" && profMatch) {
         const name = profMatch[1]!;
         if (!VALID_PROFILES.has(name)) return jsonRes({ error: "Unknown profile" }, 404);
-        if (workspaceBusy) return jsonRes({ error: "Workspace is busy" }, 409);
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
         workspaceBusy = true;
         try {
           const body = await req.json();
@@ -845,66 +862,77 @@ export function createApp(repoRoot: string) {
 
           const iterPrompt = (body.followupPrompt ?? "").trim() || currentReq.prompt;
           await ensureStudioDirs();
-          const snap = await ensureRequestSnapshot(currentReq.id);
-
-          let beforePreviewUrl = currentReq.beforePreviewUrl;
-          const cfgBefore = await loadConfig();
-          if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore)) {
-            const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
-            if (beforePng.ok) {
-              const beforeName = `${currentReq.id}-before.png`;
-              await writeFile(path.join(previewsDir, beforeName), beforePng.pngBytes);
-              beforePreviewUrl = `/api/previews/${beforeName}`;
+          const { snap, iterPreHashes } = await capturePreIterationState(currentReq.id);
+          const iterPreBackupDir = path.join(tmpDir, `pre-${currentReq.id}-${Date.now()}`);
+          try {
+            await mkdir(iterPreBackupDir, { recursive: true });
+            for (const rel of Object.keys(iterPreHashes)) {
+              const dst = path.join(iterPreBackupDir, rel);
+              await mkdir(path.dirname(dst), { recursive: true });
+              await copyFile(path.join(repoRoot, rel), dst);
             }
-          }
 
-          const pageMeta = PAGE_CATALOG.find((p) => p.id === currentReq.targetPage);
-          const scopedPrompt = [
-            "You are editing the Diary 2027 Typst planner inside this repository.",
-            "Strict invariants from AGENTS.md and docs/SETUP.md:",
-            "- Page size is 460.8 x 614.4 pt (portrait 3:4). Identical page order across manta and rmpro profiles.",
-            "- Fonts: Poppins and Noto Sans Mono only. Never Inter, Roboto, or Arial.",
-            "- Tap targets >= 20 pt (7 mm); keep left 40-42.5 pt, top-right 15x15 mm, and bottom 30 pt clear of tap targets.",
-            "- Links must always use semantic Typst labels from lib/nav.typ, never page numbers.",
-            "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, planner.typ) or config/2027.yaml.",
-            "",
-            `Request kind: ${currentReq.kind}`,
-            `Target page: ${currentReq.targetPage}${pageMeta ? ` (${pageMeta.file})` : ""}`,
-            `Title: ${currentReq.title}`,
-            `User instruction (iteration ${currentReq.iterations.length + 1}):`,
-            iterPrompt,
-            "",
-            "After making the edit, compile `typst compile --input profile=rmpro --input mode=sampler planner.typ out/studio-check.pdf` to verify zero errors and summarize what you changed concisely.",
-          ].join("\n");
+            let beforePreviewUrl = currentReq.beforePreviewUrl;
+            const cfgBefore = await loadConfig();
+            if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore)) {
+              const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
+              if (beforePng.ok) {
+                const beforeName = `${currentReq.id}-before.png`;
+                await writeFile(path.join(previewsDir, beforeName), beforePng.pngBytes);
+                beforePreviewUrl = `/api/previews/${beforeName}`;
+              }
+            }
 
-          const llmRes = await runCmd(["pi", "-p", scopedPrompt], repoRoot, 180_000);
-          await recordPostIterationHashes(currentReq.id, snap);
+            const pageMeta = PAGE_CATALOG.find((p) => p.id === currentReq.targetPage);
+            const scopedPrompt = [
+              "You are editing the Diary 2027 Typst planner inside this repository.",
+              "Strict invariants from AGENTS.md and docs/SETUP.md:",
+              "- Page size is 460.8 x 614.4 pt (portrait 3:4). Identical page order across manta and rmpro profiles.",
+              "- Fonts: Poppins and Noto Sans Mono only. Never Inter, Roboto, or Arial.",
+              "- Tap targets >= 20 pt (7 mm); keep left 40-42.5 pt, top-right 15x15 mm, and bottom 30 pt clear of tap targets.",
+              "- Links must always use semantic Typst labels from lib/nav.typ, never page numbers.",
+              "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, planner.typ) or config/2027.yaml.",
+              "",
+              `Request kind: ${currentReq.kind}`,
+              `Target page: ${currentReq.targetPage}${pageMeta ? ` (${pageMeta.file})` : ""}`,
+              `Title: ${currentReq.title}`,
+              `User instruction (iteration ${currentReq.iterations.length + 1}):`,
+              iterPrompt,
+              "",
+              "After making the edit, compile `typst compile --input profile=rmpro --input mode=sampler planner.typ out/studio-check.pdf` to verify zero errors and summarize what you changed concisely.",
+            ].join("\n");
 
-          const compCheck = await runCmd(
-            ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
-            repoRoot,
-            60_000,
-          );
-          await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
+            const llmRes = await runCmd(["pi", "-p", scopedPrompt], repoRoot, 180_000);
+            await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir);
 
-          const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
+            const compCheck = await runCmd(
+              ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
+              repoRoot,
+              60_000,
+            );
+            await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
 
-          const iterNum = currentReq.iterations.length + 1;
-          let afterPreviewUrl: string | null = null;
-          let previewRendered = false;
-          const cfgAfter = await loadConfig().catch(() => cfgBefore);
-          const candidateTarget =
-            currentReq.kind === "new_page" && !currentReq.targetPage.startsWith("custom:")
-              ? `custom:${currentReq.targetPage}`
-              : currentReq.targetPage;
+            const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
 
-          if (compCheck.exitCode === 0) {
-            const targetToRender = isValidPageType(candidateTarget, cfgAfter)
-              ? candidateTarget
-              : isValidPageType(currentReq.targetPage, cfgAfter)
-                ? currentReq.targetPage
-                : null;
-            if (targetToRender) {
+            const iterNum = currentReq.iterations.length + 1;
+            let afterPreviewUrl: string | null = null;
+            let previewRendered = false;
+            const cfgAfter = await loadConfig().catch(() => cfgBefore);
+
+            // For new_page requests, require the exact custom:<slug> target (never silently fall back to an existing catalog page)
+            const targetToRender =
+              currentReq.kind === "new_page"
+                ? (() => {
+                    const exact = currentReq.targetPage.startsWith("custom:")
+                      ? currentReq.targetPage
+                      : `custom:${currentReq.targetPage}`;
+                    return isValidPageType(exact, cfgAfter) ? exact : null;
+                  })()
+                : isValidPageType(currentReq.targetPage, cfgAfter)
+                  ? currentReq.targetPage
+                  : null;
+
+            if (compCheck.exitCode === 0 && targetToRender) {
               const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender);
               if (afterPng.ok) {
                 const afterName = `${currentReq.id}-iter${iterNum}.png`;
@@ -913,31 +941,33 @@ export function createApp(repoRoot: string) {
                 previewRendered = true;
               }
             }
+
+            const iteration: LlmIteration = {
+              iter: iterNum,
+              timestamp: new Date().toISOString(),
+              prompt: iterPrompt,
+              exitCode: llmRes.exitCode,
+              compileOk: compCheck.exitCode === 0,
+              output: (llmRes.stdout || llmRes.stderr || "(no output)").slice(0, 6000),
+              diffStat: diffStatRes.stdout.trim() || "(no tracked file changes)",
+              afterPreviewUrl,
+            };
+
+            const updated = await withStoreLock(requestsPath, async () => {
+              const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+              const target = list.find((r) => r.id === reqId);
+              if (!target) return null;
+              target.beforePreviewUrl = beforePreviewUrl;
+              target.iterations.push(iteration);
+              target.status = llmRes.exitCode === 0 && compCheck.exitCode === 0 && previewRendered ? "preview_ready" : "failed";
+              target.updatedAt = new Date().toISOString();
+              await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+              return target;
+            });
+            return jsonRes({ ok: true, request: updated });
+          } finally {
+            await rm(iterPreBackupDir, { recursive: true, force: true });
           }
-
-          const iteration: LlmIteration = {
-            iter: iterNum,
-            timestamp: new Date().toISOString(),
-            prompt: iterPrompt,
-            exitCode: llmRes.exitCode,
-            compileOk: compCheck.exitCode === 0,
-            output: (llmRes.stdout || llmRes.stderr || "(no output)").slice(0, 6000),
-            diffStat: diffStatRes.stdout.trim() || "(no tracked file changes)",
-            afterPreviewUrl,
-          };
-
-          const updated = await withStoreLock(requestsPath, async () => {
-            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-            const target = list.find((r) => r.id === reqId);
-            if (!target) return null;
-            target.beforePreviewUrl = beforePreviewUrl;
-            target.iterations.push(iteration);
-            target.status = llmRes.exitCode === 0 && compCheck.exitCode === 0 && previewRendered ? "preview_ready" : "failed";
-            target.updatedAt = new Date().toISOString();
-            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-            return target;
-          });
-          return jsonRes({ ok: true, request: updated });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           await withStoreLock(requestsPath, async () => {

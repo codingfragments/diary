@@ -10,6 +10,7 @@ const state = {
   selectedPage: "day-weekday",
   previewProfile: "rmpro",
   dirty: false,
+  editRev: 0,
   previewObjectUrl: null,
   previewTimer: null,
   previewSeq: 0,
@@ -125,6 +126,7 @@ function resetPreviewSelectionFallback() {
 
 function markDirty() {
   state.dirty = true;
+  state.editRev += 1;
   $("#dirty-badge").classList.remove("hidden");
   updatePageCountBadges();
   schedulePreview();
@@ -367,6 +369,16 @@ function renderAreasEditor() {
         if (!cur) return;
         const oldSlug = cur.slug;
         const nextSlug = slugify(e.target.value);
+        if (nextSlug.startsWith("spare-")) {
+          showToast("Area slug cannot start with reserved prefix 'spare-'", true);
+          e.target.value = oldSlug;
+          return;
+        }
+        if (state.config.areas.items.some((other, j) => j !== idx && other.slug === nextSlug)) {
+          showToast(`Duplicate area slug '${nextSlug}'`, true);
+          e.target.value = oldSlug;
+          return;
+        }
         cur.slug = nextSlug;
         e.target.value = nextSlug;
         for (const p of state.config.projects.items) {
@@ -800,6 +812,7 @@ function renderBuildsHistory() {
 }
 
 async function saveConfig() {
+  const revAtSend = state.editRev;
   const res = await fetch("/api/config", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -810,28 +823,32 @@ async function saveConfig() {
     showToast((data.errors && data.errors.join("; ")) || data.error || "Save failed", true);
     return false;
   }
-  state.config = data.config;
-  state.dirty = false;
-  $("#dirty-badge").classList.add("hidden");
-  // Re-render ALL config-bound editors so handlers bind cleanly to the saved config object
-  renderAllConfigEditors();
+  // Only replace state & clear dirty if no newer edits occurred while PUT was in flight
+  if (state.editRev === revAtSend) {
+    state.config = data.config;
+    state.dirty = false;
+    $("#dirty-badge").classList.add("hidden");
+    renderAllConfigEditors();
+  }
   showToast(`Saved config/2027.yaml (${data.breakdown.total} pages)`);
   return true;
 }
 
 async function loadInitialState() {
+  const revAtFetch = state.editRev;
   const res = await fetch("/api/state");
   const data = await res.json();
-  state.config = data.config;
   state.profiles = data.profiles;
   state.pageCatalog = data.pageCatalog;
   state.builds = data.builds;
   state.requests = data.requests;
   state.feedback = data.feedback;
-  state.dirty = false;
-  $("#dirty-badge").classList.add("hidden");
-
-  renderAllConfigEditors();
+  if (!state.config || (!state.dirty && state.editRev === revAtFetch)) {
+    state.config = data.config;
+    state.dirty = false;
+    $("#dirty-badge").classList.add("hidden");
+    renderAllConfigEditors();
+  }
   renderProfileEditor("manta");
   renderProfileEditor("rmpro");
   renderRequests();

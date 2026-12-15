@@ -104,6 +104,20 @@ describe("config-utils & normalization", () => {
     const badFont = structuredClone(prof);
     badFont.fonts.sans = "Inter";
     expect(validateProfile(badFont).ok).toBe(false);
+
+    // Reject numeric strings and null zone values (must be finite numbers)
+    const strStroke = structuredClone(prof);
+    strStroke.strokes_pt.hairline = "0.5";
+    expect(validateProfile(strStroke).ok).toBe(false);
+
+    const nullZone = structuredClone(prof);
+    nullZone.zones_pt.body_top = null;
+    expect(validateProfile(nullZone).ok).toBe(false);
+
+    // Reject malformed empty template block object {}
+    const badBlock = structuredClone(cfg);
+    badBlock.templates.project.blocks = [{}];
+    expect(validateConfig(badBlock).ok).toBe(false);
   });
 });
 
@@ -155,8 +169,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     cfg.areas.notes_per_item = 4;
     cfg.templates.week.blocks.find((b: any) => b.type === "habit_tracker").rows = 6;
     cfg.templates.day_weekend.top.find((b: any) => b.type === "task_list").count = 8;
+    cfg.templates.month.blocks.find((b: any) => b.type === "month_goals").lines = 6;
 
-    for (const pt of ["day-notes", "projects-index", "week", "day-weekend"]) {
+    for (const pt of ["day-notes", "projects-index", "project", "month-may", "week", "day-weekend"]) {
       const res = await fetch(`${baseUrl}/api/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -169,25 +184,26 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     }
   }, 40_000);
 
-  test("POST /api/build verifies sampler (13p) and full-build parity + PDF streaming", async () => {
-    const cfg = await loadFixtureConfig();
-    cfg.options.weekday_notes_page = true;
-    cfg.options.include.days = false; // fast full build: 159 pages!
+  test("POST /api/build verifies 13-page weekday-notes sampler and full-build parity + PDF streaming", async () => {
+    const samplerCfg = await loadFixtureConfig();
+    samplerCfg.options.weekday_notes_page = true;
 
     const samplerRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "sampler", profiles: ["manta", "rmpro"], config: await loadFixtureConfig() }),
+      body: JSON.stringify({ mode: "sampler", profiles: ["manta", "rmpro"], config: samplerCfg }),
     });
     expect(samplerRes.status).toBe(200);
     const sData = (await samplerRes.json()) as any;
     expect(sData.build.parityOk).toBe(true);
-    expect(sData.build.pageCount).toBe(12);
+    expect(sData.build.pageCount).toBe(13);
 
+    const fullCfg = await loadFixtureConfig();
+    fullCfg.options.include.days = false; // fast full build: 159 pages
     const fullRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: "full", profiles: ["manta", "rmpro"], config: cfg }),
+      body: JSON.stringify({ mode: "full", profiles: ["manta", "rmpro"], config: fullCfg }),
     });
     expect(fullRes.status).toBe(200);
     const fData = (await fullRes.json()) as any;
@@ -201,6 +217,35 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(dl.headers.get("content-disposition")).toContain("attachment;");
     expect(new TextDecoder("latin1").decode((await dl.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
   }, 90_000);
+
+  test("malformed feedback JSON store returns 500 rather than silently wiping", async () => {
+    const fbPath = path.join(fixtureRoot, "studio", "feedback.json");
+    const backup = await readFile(fbPath, "utf8").catch(() => null);
+    await writeFile(fbPath, "{corrupt json", "utf8");
+    const res = await fetch(`${baseUrl}/api/feedback`);
+    expect(res.status).toBe(500);
+    if (backup !== null) await writeFile(fbPath, backup, "utf8");
+    else await rm(fbPath, { force: true });
+  });
+
+  test("symmetric lock rejects PUT /api/config while a build is in flight", async () => {
+    const cfg = await loadFixtureConfig();
+    const buildPromise = fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "sampler", profiles: ["manta", "rmpro"], config: cfg }),
+    });
+    // Slight yield so build handler acquires buildBusy synchronously
+    await Bun.sleep(15);
+    const putRes = await fetch(`${baseUrl}/api/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cfg),
+    });
+    const buildRes = await buildPromise;
+    expect(buildRes.status).toBe(200);
+    expect(putRes.status).toBe(409);
+  }, 60_000);
 
   test("concurrent feedback writes lose zero records", async () => {
     const posts = Array.from({ length: 10 }, (_, i) =>
