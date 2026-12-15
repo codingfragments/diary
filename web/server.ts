@@ -849,10 +849,12 @@ export function createApp(repoRoot: string) {
         workspaceBusy = true;
         try {
           const body = (await req.json().catch(() => ({}))) as { followupPrompt?: string };
+          let prevStatus: PageRequest["status"] = "draft";
           const currentReq = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
             const found = list.find((r) => r.id === reqId);
             if (!found) return null;
+            prevStatus = found.status;
             found.status = "running";
             found.updatedAt = new Date().toISOString();
             await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
@@ -876,7 +878,7 @@ export function createApp(repoRoot: string) {
               const list = await readJsonStore<PageRequest[]>(requestsPath, []);
               const target = list.find((r) => r.id === reqId);
               if (target) {
-                target.status = currentReq.status === "running" ? "preview_ready" : currentReq.status;
+                target.status = prevStatus;
                 target.updatedAt = new Date().toISOString();
                 await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
               }
