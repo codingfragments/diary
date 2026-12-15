@@ -113,39 +113,39 @@ projects:
   notes_per_item: 2
   spares: 6
   items:
-    - slug: "project-01"
+    - slug: "01"
       title: "Project 01"
-      area: "area-01"
-    - slug: "project-02"
+      area: "01"
+    - slug: "02"
       title: "Project 02"
-      area: "area-01"
-    - slug: "project-03"
+      area: "01"
+    - slug: "03"
       title: "Project 03"
-      area: "area-02"
-    - slug: "project-04"
+      area: "02"
+    - slug: "04"
       title: "Project 04"
-      area: "area-02"
-    - slug: "project-05"
+      area: "02"
+    - slug: "05"
       title: "Project 05"
-      area: "area-03"
-    - slug: "project-06"
+      area: "03"
+    - slug: "06"
       title: "Project 06"
-      area: "area-04"
+      area: "04"
 
 # Areas: 5 editable starter slots + 3 reserved spares (1 overview + 2 linked dotted notes each)
 areas:
   notes_per_item: 2
   spares: 3
   items:
-    - slug: "area-01"
+    - slug: "01"
       title: "Area 01"
-    - slug: "area-02"
+    - slug: "02"
       title: "Area 02"
-    - slug: "area-03"
+    - slug: "03"
       title: "Area 03"
-    - slug: "area-04"
+    - slug: "04"
       title: "Area 04"
-    - slug: "area-05"
+    - slug: "05"
       title: "Area 05"
 
 # Back-of-book Notes pool (30 pages + 1 tappable Notes index = 31 pages)

@@ -23,31 +23,45 @@ watch-calibration:
     @mkdir -p {{out_dir}}
     typst watch calibration.typ {{out_dir}}/calibration.pdf
 
-# Build Phase 3/4 sampler PDFs for both profiles, check manifest parity, and render PNG previews
-sample:
+# Build 12-page sampler PDFs (all page types) for both profiles + manifest parity + contact sheets
+sampler:
     @mkdir -p {{out_dir}}
-    rm -f {{out_dir}}/prev-sample-*.png
-    typst compile --input profile=manta --input mode=sample planner.typ {{out_dir}}/planner-2027-sample-manta.pdf
-    typst compile --input profile=rmpro --input mode=sample planner.typ {{out_dir}}/planner-2027-sample-rmpro.pdf
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=sample > {{out_dir}}/manifest-sample-manta.json
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=sample > {{out_dir}}/manifest-sample-rmpro.json
-    @diff -u {{out_dir}}/manifest-sample-manta.json {{out_dir}}/manifest-sample-rmpro.json || { echo "ERROR: Manta and Paper Pro sample manifests differ!"; exit 1; }
-    @echo "Manifest parity OK (manta == rmpro)"
-    pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sample-manta.pdf {{out_dir}}/prev-sample-manta
-    pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sample-rmpro.pdf {{out_dir}}/prev-sample-rmpro
-    @ls -lh {{out_dir}}/planner-2027-sample-*.pdf
+    rm -f {{out_dir}}/prev-sampler-*.png {{out_dir}}/contact-sheet-*.png
+    typst compile --input profile=manta --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-manta.pdf
+    typst compile --input profile=rmpro --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-rmpro.pdf
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=sampler > {{out_dir}}/manifest-sampler-manta.json
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=sampler > {{out_dir}}/manifest-sampler-rmpro.json
+    @diff -u {{out_dir}}/manifest-sampler-manta.json {{out_dir}}/manifest-sampler-rmpro.json || { echo "ERROR: Manta and Paper Pro sampler manifests differ!"; exit 1; }
+    @echo "Sampler manifest parity OK (manta == rmpro)"
+    pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-manta.pdf {{out_dir}}/prev-sampler-manta
+    pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-rmpro.pdf {{out_dir}}/prev-sampler-rmpro
+    montage {{out_dir}}/prev-sampler-manta-*.png -tile 4x3 -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-manta.png
+    montage {{out_dir}}/prev-sampler-rmpro-*.png -tile 4x3 -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-rmpro.png
+    @ls -lh {{out_dir}}/planner-2027-sampler-*.pdf {{out_dir}}/contact-sheet-*.png
 
-# Watch planner.typ sample mode for a profile (default: rmpro)
-watch-sample profile="rmpro":
+# Watch planner.typ sampler mode for a profile (default: rmpro)
+watch-sampler profile="rmpro":
     @mkdir -p {{out_dir}}
-    typst watch --input profile={{profile}} --input mode=sample planner.typ {{out_dir}}/planner-2027-sample-{{profile}}.pdf
+    typst watch --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
+
+# Build full 524-page 2027 planner for both profiles with strict link checks and manifest parity
+build:
+    @mkdir -p {{out_dir}}
+    typst compile --input profile=manta --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
+    typst compile --input profile=rmpro --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=full > {{out_dir}}/manifest-manta.json
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=full > {{out_dir}}/manifest-rmpro.json
+    @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
+    @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
+    @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); assert len(m) == 524, f"Expected 524 pages, got {len(m)}"; assert [x["page"] for x in m] == list(range(1, 525)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == 524, "Duplicate page label detected!"; print("Full manifest OK: 524 unique labels, exact 1..524 page sequence, manta == rmpro")'
+    @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json
 
 # Render PNG previews for any PDF (usage: just preview out/calibration.pdf out/cal)
 preview pdf prefix dpi=preview_dpi:
     pdftoppm -r {{dpi}} -png "{{pdf}}" "{{prefix}}"
 
 # Open a PDF in Skim (auto-reloads on recompile), falling back to macOS open
-skim file=(out_dir + "/planner-2027-sample-rmpro.pdf"):
+skim file=(out_dir + "/planner-2027-sampler-rmpro.pdf"):
     @if [ -d "$HOME/Applications/Skim.app" ]; then \
         open -a "$HOME/Applications/Skim.app" "{{file}}"; \
     elif [ -d "/Applications/Skim.app" ]; then \
@@ -68,25 +82,14 @@ check-docs:
     @python3 -c 'import glob, sys; bad = ["\u2014", "\u2013", "\u2018", "\u2019", "\u201c", "\u201d"]; errs = [(p, [c for c in bad if c in open(p).read()]) for p in sorted(glob.glob("docs/*.md"))]; errs = [e for e in errs if e[1]]; print("Docs punctuation OK") if not errs else (print("Forbidden punctuation:", errs), sys.exit(1))'
 
 # Verify internal PDF links in a compiled PDF
-check-links file=(out_dir + "/planner-2027-sample-rmpro.pdf"):
+check-links file=(out_dir + "/planner-2027-sampler-rmpro.pdf"):
     @python3 -c 'import re, sys; data = open(sys.argv[1], "rb").read(); n = len(re.findall(rb"/Subtype\s*/Link", data)); print(f"Links OK ({n} annotations) in {sys.argv[1]}") if n > 0 else (print(f"No links found in {sys.argv[1]}"), sys.exit(1))' "{{file}}"
 
-# Run all current checks, calibration build, and dual-profile sample build
-check: check-fonts check-docs calibration sample
+# Run all checks, calibration build, and dual-profile sampler + contact sheets
+check: check-fonts check-docs calibration sampler
     @just check-links {{out_dir}}/calibration.pdf
-    @just check-links {{out_dir}}/planner-2027-sample-manta.pdf
-    @just check-links {{out_dir}}/planner-2027-sample-rmpro.pdf
-
-# Build full planner for all profiles (available once Phase 4 lands)
-build:
-    @mkdir -p {{out_dir}}
-    typst compile --input profile=manta --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
-    typst compile --input profile=rmpro --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=full > {{out_dir}}/manifest-manta.json
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=full > {{out_dir}}/manifest-rmpro.json
-    @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
-    @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
-    @echo "Full build + manifest parity OK"
+    @just check-links {{out_dir}}/planner-2027-sampler-manta.pdf
+    @just check-links {{out_dir}}/planner-2027-sampler-rmpro.pdf
 
 # Remove generated build artifacts in out/
 clean:

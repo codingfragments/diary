@@ -38,10 +38,12 @@ Commands (via `justfile`):
 
 ```
 just                  # list all recipes
+just sampler          # build 12-page sampler PDFs (both profiles) + PNG contact sheets
+just build            # build full 524-page PDFs (both profiles) + manifest parity check
 just calibration      # build out/calibration.pdf and PNG previews
-just watch-calibration
-just skim             # open out/calibration.pdf in Skim
-just check            # verify fonts, docs punctuation, calibration build, and PDF links
+just watch-sampler    # live-watch sampler PDF (default profile: rmpro)
+just skim             # open latest sampler PDF in Skim
+just check            # verify fonts, docs punctuation, calibration, sampler, parity, and links
 ```
 
 ## Keep the docs current

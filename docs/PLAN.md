@@ -44,9 +44,9 @@ justfile               renders all profiles, sampler, manifest parity, PNG previ
 
 ## Phase 4: Page types (by 22 Dec)
 
-- [ ] Year index, month, week, day, projects index, project, areas index, area, notes, calibration
-- [ ] Sampler build: one page per type with working links
-- [ ] Contact sheet PNG for both profiles
+- [x] Year index, month, week, day (weekday + weekend), projects index, project, areas index, area, notes index, notes (dotted/lined/blank), calibration
+- [x] Sampler build: 12-page sampler PDF (one page per type) with working links (`just sampler`) plus full 524-page dual-profile build (`just build`, 16,136 links, 1:1 manifest parity)
+- [x] Contact sheet PNG for both profiles (`out/contact-sheet-manta.png`, `out/contact-sheet-rmpro.png`)
 
 ## Phase 5: Device iteration (by 28 Dec, 3 to 5 rounds)
 

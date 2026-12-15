@@ -64,8 +64,13 @@
   place(top + left, dx: hx, dy: 64pt,
     sans(prof, size: 17pt, weight: "medium", color: "ink")[#range-title]
   )
+  let sub-meta = if week.iso_year != year {
+    str(year) + " · ISO " + str(week.iso_year) + "-W" + pad2(week.iso_week)
+  } else {
+    str(year) + " · Q" + str(quarter-of(owner-month))
+  }
   place(top + left, dx: hx, dy: 88pt,
-    sans(prof, size: 11.5pt, weight: "light", color: "mid")[#week.iso_year · Q#quarter-of(owner-month)]
+    sans(prof, size: 11.5pt, weight: "light", color: "mid")[#sub-meta]
   )
   // Prev / next week navigation
   place(top + left, dx: hx, dy: 106pt,
