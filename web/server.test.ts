@@ -1035,4 +1035,36 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       failGw.stop(true);
     }
   }, 30_000);
+
+  test("Phase 6 freeze_check.py passes on identical/appended manifests and fails on removed, inserted, or reordered pages", async () => {
+    const fDir = path.join(fixtureRoot, "freeze-test");
+    await mkdir(fDir, { recursive: true });
+    const base = [
+      { id: "year-2027", page: 1 },
+      { id: "projects", page: 2 },
+      { id: "month-2027-01", page: 3 },
+    ];
+    const frozenPath = path.join(fDir, "frozen.json");
+    await writeFile(frozenPath, JSON.stringify(base), "utf8");
+
+    const runCheck = async (name: string, cur: Array<{ id: string; page: number }>) => {
+      const p = path.join(fDir, name);
+      await writeFile(p, JSON.stringify(cur), "utf8");
+      const r = Bun.spawnSync(["python3", path.join(SRC_REPO, "scripts", "freeze_check.py"), frozenPath, p]);
+      return r.exitCode;
+    };
+
+    expect(await runCheck("same.json", base)).toBe(0);
+    expect(await runCheck("appended.json", [...base, { id: "extra-end", page: 4 }])).toBe(0);
+    expect(await runCheck("removed.json", base.slice(0, 2))).toBe(1);
+    expect(await runCheck("reordered.json", [base[0]!, { id: "month-2027-01", page: 2 }, { id: "projects", page: 3 }])).toBe(1);
+    expect(
+      await runCheck("inserted.json", [
+        { id: "year-2027", page: 1 },
+        { id: "inserted", page: 2 },
+        { id: "projects", page: 3 },
+        { id: "month-2027-01", page: 4 },
+      ]),
+    ).toBe(1);
+  });
 });
