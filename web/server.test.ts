@@ -175,6 +175,15 @@ describe("config-utils & normalization", () => {
     badWe.options.weekend_variant = "unknown";
     expect(validateConfig(badWe).ok).toBe(false);
 
+    const badNotesStyle = structuredClone(cfg) as any;
+    badNotesStyle.options.weekday_notes_style = "hex";
+    expect(validateConfig(badNotesStyle).ok).toBe(false);
+    for (const st of ["dotted", "lined", "blank"] as const) {
+      const okStyle = structuredClone(cfg);
+      okStyle.options.weekday_notes_style = st;
+      expect(validateConfig(okStyle).ok).toBe(true);
+    }
+
     // Sunday start computes exact 524 pages matching planner.typ
     const sunCfg = structuredClone(cfg);
     sunCfg.week_start = "sunday";
@@ -247,6 +256,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
 
     for (const pt of [
       "day-notes",
+      "day-notes-dotted",
+      "day-notes-lined",
+      "day-notes-blank",
       "day-workday-classic",
       "day-workday-deep-work",
       "day-workday-cornell",

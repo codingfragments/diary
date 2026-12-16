@@ -4,6 +4,7 @@ week_start: monday
 include_2026_w53: true
 options:
   weekday_notes_page: false
+  weekday_notes_style: dotted
   weekend_lighter: true
   workday_variant: classic
   weekend_variant: plans-diary

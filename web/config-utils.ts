@@ -33,6 +33,7 @@ export interface FixedDateItem {
 
 export type WorkdayVariant = "classic" | "deep-work" | "cornell" | "reflection";
 export type WeekendVariant = "plans-diary" | "open-journal" | "same-as-workday";
+export type DailyNotesStyle = "dotted" | "lined" | "blank";
 
 export interface PlannerConfig {
   year: number;
@@ -40,6 +41,7 @@ export interface PlannerConfig {
   include_2026_w53: boolean;
   options: {
     weekday_notes_page: boolean;
+    weekday_notes_style: DailyNotesStyle;
     weekend_lighter: boolean;
     workday_variant: WorkdayVariant;
     weekend_variant: WeekendVariant;
@@ -132,6 +134,7 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
     include_2026_w53: src.include_2026_w53 ?? true,
     options: {
       weekday_notes_page: opts.weekday_notes_page ?? false,
+      weekday_notes_style: opts.weekday_notes_style ?? "dotted",
       weekend_lighter: weekendVariant !== "same-as-workday",
       workday_variant: opts.workday_variant ?? "classic",
       weekend_variant: weekendVariant,
@@ -286,6 +289,9 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
   }
   if (!VALID_WEEKEND_VARIANTS.has(c.options.weekend_variant)) {
     errors.push("options.weekend_variant must be plans-diary, open-journal, or same-as-workday");
+  }
+  if (!VALID_STYLES.has(c.options.weekday_notes_style)) {
+    errors.push("options.weekday_notes_style must be dotted, lined, or blank");
   }
 
   // Validate required templates structure so saved configs always render cleanly in Typst
@@ -551,7 +557,10 @@ export const PAGE_CATALOG = [
   { id: "day-workday-deep-work", label: "Workday · Deep Work", group: "Daily Workday", file: "pages/day.typ" },
   { id: "day-workday-cornell", label: "Workday · Cornell", group: "Daily Workday", file: "pages/day.typ" },
   { id: "day-workday-reflection", label: "Workday · Reflection", group: "Daily Workday", file: "pages/day.typ" },
-  { id: "day-notes", label: "Weekday Notes (Paired)", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-notes", label: "Weekday Notes (Active Style)", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-notes-dotted", label: "Weekday Notes · Dotted", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-notes-lined", label: "Weekday Notes · Lined", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-notes-blank", label: "Weekday Notes · Nude (Blank)", group: "Daily Workday", file: "pages/day.typ" },
   { id: "day-weekend", label: "Weekend (Active Variant)", group: "Daily Weekend", file: "pages/day.typ" },
   { id: "day-weekend-plans-diary", label: "Weekend · Plans & Diary", group: "Daily Weekend", file: "pages/day.typ" },
   { id: "day-weekend-open-journal", label: "Weekend · Open Journal", group: "Daily Weekend", file: "pages/day.typ" },
