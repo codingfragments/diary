@@ -13,6 +13,12 @@ const WEEKEND_VARIANTS = [
   { id: "same-as-workday", title: "Same as Workday", desc: "Matches active workday layout" },
 ];
 
+const DAILY_NOTES_STYLES = [
+  { id: "dotted", title: "Dotted (5 mm)", desc: "5 mm calibrated dot grid" },
+  { id: "lined", title: "Lined", desc: "Clean horizontal ruled lines" },
+  { id: "blank", title: "Nude (Blank)", desc: "Open blank canvas, header only" },
+];
+
 const state = {
   config: null,
   profiles: { manta: null, rmpro: null },
@@ -335,6 +341,30 @@ function renderGroupedSections() {
         [el("strong", { text: v.title }), el("span", { text: v.desc })],
       ),
     );
+  }
+  // Group 2b: Daily Notes 3-option style switcher (Dotted | Lined | Nude Blank)
+  const dnPicker = $("#weekday-notes-style-picker");
+  if (dnPicker) {
+    dnPicker.innerHTML = "";
+    const curStyle = cfg.options.weekday_notes_style || "dotted";
+    for (const s of DAILY_NOTES_STYLES) {
+      dnPicker.appendChild(
+        el(
+          "button",
+          {
+            class: `variant-card${curStyle === s.id ? " active" : ""}`,
+            onclick: () => {
+              state.config.options.weekday_notes_style = s.id;
+              state.selectedPage = "day-notes";
+              $("#preview-title").textContent = `Weekday Notes · ${s.title}`;
+              renderGroupedSections();
+              markDirty();
+            },
+          },
+          [el("strong", { text: s.title }), el("span", { text: s.desc })],
+        ),
+      );
+    }
   }
   const wdPrev = $("#group-workday-previews");
   wdPrev.innerHTML = "";

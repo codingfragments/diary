@@ -415,8 +415,8 @@
 }
 
 // Optional paired notes page emitted right after each weekday (Mon to Fri).
-// Shares the exact weekday header and fills the entire body with a 5 mm dotted notes grid.
-#let day-notes-page(prof, cfg, d, holidays-by-date: (:), available: none) = {
+// Shares the exact weekday header and supports 3 body styles: "dotted", "lined", or "blank" (nude).
+#let day-notes-page(prof, cfg, d, holidays-by-date: (:), style-override: none, available: none) = {
   let pw = p-pt(prof.page.width_pt)
   let ml = p-pt(prof.margins_pt.left)
   let mr = p-pt(prof.margins_pt.right)
@@ -427,6 +427,8 @@
 
   let year = cfg.year
   let ws = cfg.at("week_start", default: "monday")
+  let opts = cfg.at("options", default: (:))
+  let notes-style = if style-override != none { style-override } else { opts.at("weekday_notes_style", default: "dotted") }
   let winfo = week-info(d, year: year, week-start: ws)
   let wlbl = lbl-week(winfo.iso_year, winfo.iso_week)
   let dlbl = lbl-day(d)
@@ -464,7 +466,19 @@
     available: available,
   )
 
-  dot-notes-block(prof, ml, body-top, body-w, body-h, label-text: "Daily Notes")
+  if notes-style == "lined" {
+    place(top + left, dx: ml, dy: body-top, section-label(prof, "Daily Notes"))
+    let step = 21pt
+    let y = body-top + 26pt
+    while y <= body-bot - 4pt {
+      hrule(prof, ml, pw - mr, y, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      y += step
+    }
+  } else if notes-style == "blank" {
+    // Nude / completely blank open canvas below the weekday header
+  } else {
+    dot-notes-block(prof, ml, body-top, body-w, body-h, label-text: "Daily Notes")
+  }
 
   let day-crumb = WEEKDAY_SHORT.at(d.weekday() - 1) + " " + pad2(d.day())
   page-footer(

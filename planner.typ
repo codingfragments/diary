@@ -35,8 +35,10 @@
 #let opts = cfg.at("options", default: (:))
 #let workday-variant = opts.at("workday_variant", default: "classic")
 #let weekend-variant = opts.at("weekend_variant", default: if opts.at("weekend_lighter", default: true) { "plans-diary" } else { "same-as-workday" })
+#let weekday-notes-style = opts.at("weekday_notes_style", default: "dotted")
 #assert(workday-variant in ("classic", "deep-work", "cornell", "reflection"), message: "Invalid workday_variant: " + str(workday-variant))
 #assert(weekend-variant in ("plans-diary", "open-journal", "same-as-workday"), message: "Invalid weekend_variant: " + str(weekend-variant))
+#assert(weekday-notes-style in ("dotted", "lined", "blank"), message: "Invalid weekday_notes_style: " + str(weekday-notes-style))
 
 #let inc = opts.at("include", default: (:))
 #let inc-year = inc.at("year", default: true)
@@ -300,6 +302,12 @@
     day-page(prof, cfg, d-fri, holidays-by-date: hols, variant-override: "reflection", available: empty-avail)
   } else if single-page-type == "day-notes" {
     day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "day-notes-dotted" {
+    day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, style-override: "dotted", available: empty-avail)
+  } else if single-page-type == "day-notes-lined" {
+    day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, style-override: "lined", available: empty-avail)
+  } else if single-page-type == "day-notes-blank" {
+    day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, style-override: "blank", available: empty-avail)
   } else if single-page-type == "day-weekend" {
     day-page(prof, cfg, d-sat, holidays-by-date: hols, available: empty-avail)
   } else if single-page-type == "day-weekend-plans-diary" {
