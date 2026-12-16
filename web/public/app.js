@@ -86,6 +86,60 @@ function showToast(msg, isError = false) {
   showToast._timer = setTimeout(() => t.classList.add("hidden"), 3200);
 }
 
+function hideActionToast() {
+  const t = $("#action-toast");
+  if (!t) return;
+  clearTimeout(showActionToast._timer);
+  t.classList.add("hidden");
+  t.innerHTML = "";
+}
+
+function showActionToast(title, detail, actions = [], timeoutMs = 15000) {
+  const t = $("#action-toast");
+  if (!t) {
+    showToast(`${title}: ${detail}`);
+    return;
+  }
+  clearTimeout(showActionToast._timer);
+  t.innerHTML = "";
+  const dismissBtn = el("button", {
+    class: "btn ghost small",
+    style: "padding:0 6px;line-height:1.4",
+    title: "Dismiss",
+    text: "×",
+    onclick: hideActionToast,
+  });
+  t.appendChild(
+    el("div", { class: "action-toast-head" }, [
+      el("div", {}, [
+        el("strong", { text: title }),
+        el("div", { class: "muted small", style: "margin-top:2px", text: detail }),
+      ]),
+      dismissBtn,
+    ]),
+  );
+  if (actions.length > 0) {
+    const row = el("div", { class: "action-toast-actions" });
+    for (const act of actions) {
+      row.appendChild(
+        el("button", {
+          class: act.className || "btn secondary small",
+          text: act.label,
+          onclick: async () => {
+            hideActionToast();
+            await act.onClick();
+          },
+        }),
+      );
+    }
+    t.appendChild(row);
+  }
+  t.classList.remove("hidden");
+  if (timeoutMs > 0) {
+    showActionToast._timer = setTimeout(hideActionToast, timeoutMs);
+  }
+}
+
 function slugify(s) {
   return (
     s
@@ -1437,8 +1491,10 @@ function renderAllProfilesTab() {
 // ---------- GRAPHICAL ANNOTATOR (M3) ----------
 const ANN = {
   open: false,
+  saving: false,
   tool: "box",
   color: "#d0021b",
+  zoom: 1,
   marks: [],      // committed annotation objects in pt space (final shape: rect_pt/from_pt/to_pt/points_pt)
   history: [],    // stack of marks snapshots for undo
   redoStack: [],   // stack of marks snapshots for redo
@@ -1455,6 +1511,9 @@ const ANN = {
 const ANN_NS = "http://www.w3.org/2000/svg";
 const PT_W = 460.8;
 const PT_H = 614.4;
+const ANN_ZOOM_MIN = 0.5;
+const ANN_ZOOM_MAX = 4.0;
+const ANN_ZOOM_STEP = 0.25;
 
 function annSvgEl(tag, attrs) {
   const node = document.createElementNS(ANN_NS, tag);
@@ -1464,19 +1523,50 @@ function annSvgEl(tag, attrs) {
   return node;
 }
 
-// Overlay must be sized exactly to the base image, not the stage. Call after image load + resize.
+function annComputeBaseFitWidth() {
+  const stage = $("#annotator-stage");
+  if (!stage) return 420;
+  const availW = Math.max(200, stage.clientWidth - 28);
+  const availH = Math.max(240, stage.clientHeight - 28);
+  return Math.max(180, Math.min(availW, availH * (PT_W / PT_H)));
+}
+
+function annApplyZoom(nextZoom, keepScrollCenter = true) {
+  const stage = $("#annotator-stage");
+  const clamped = Math.min(ANN_ZOOM_MAX, Math.max(ANN_ZOOM_MIN, Math.round(nextZoom * 100) / 100));
+  let ratioX = 0.5;
+  let ratioY = 0.5;
+  if (keepScrollCenter && stage && stage.scrollWidth > 0 && stage.scrollHeight > 0) {
+    ratioX = (stage.scrollLeft + stage.clientWidth / 2) / stage.scrollWidth;
+    ratioY = (stage.scrollTop + stage.clientHeight / 2) / stage.scrollHeight;
+  }
+  ANN.zoom = clamped;
+  if (ANN.baseImgEl) {
+    const baseW = annComputeBaseFitWidth();
+    ANN.baseImgEl.style.width = `${Math.round(baseW * ANN.zoom)}px`;
+    ANN.baseImgEl.style.height = "auto";
+  }
+  const resetBtn = $("#btn-ann-zoom-reset");
+  if (resetBtn) resetBtn.textContent = `${Math.round(ANN.zoom * 100)}%`;
+  annSizeOverlayToImage();
+  renderAnnAll();
+  updateAnnGridOverlay();
+  if (keepScrollCenter && stage) {
+    stage.scrollLeft = Math.max(0, ratioX * stage.scrollWidth - stage.clientWidth / 2);
+    stage.scrollTop = Math.max(0, ratioY * stage.scrollHeight - stage.clientHeight / 2);
+  }
+}
+
+// Overlay sits inside .annotator-zoom-inner directly over #ann-base-img at 0,0.
 function annSizeOverlayToImage() {
   if (!ANN.baseImgEl || !ANN.svgEl) return;
   const ir = ANN.baseImgEl.getBoundingClientRect();
-  const stage = ANN.baseImgEl.parentElement;
-  const sr = stage.getBoundingClientRect();
-  const left = ir.left - sr.left;
-  const top = ir.top - sr.top;
+  if (ir.width < 1 || ir.height < 1) return;
   for (const ov of [ANN.svgEl, $("#ann-grid-overlay"), $("#ann-freehand-canvas")]) {
     if (!ov) continue;
     ov.style.position = "absolute";
-    ov.style.left = `${left}px`;
-    ov.style.top = `${top}px`;
+    ov.style.left = "0px";
+    ov.style.top = "0px";
     ov.style.width = `${ir.width}px`;
     ov.style.height = `${ir.height}px`;
     ov.style.inset = "auto";
@@ -1537,16 +1627,29 @@ function openAnnotator() {
   ANN.pinCounter = 0;
   ANN.draft = null;
   ANN.drawing = false;
+  ANN.saving = false;
+  ANN.zoom = 1;
   $("#annotator-modal").classList.remove("hidden");
   ANN.open = true;
+
+  // Update sidebar buttons & hint based on whether live LLM execution is enabled
+  const saveRunBtn = $("#btn-ann-save-run");
+  const hintEl = $("#ann-save-hint");
+  if (saveRunBtn) {
+    saveRunBtn.classList.toggle("hidden", !state.studio.llmEnabled);
+    saveRunBtn.disabled = !!state.llmRunActive;
+  }
+  if (hintEl) {
+    hintEl.textContent = state.studio.llmEnabled
+      ? "Saves only when clicked, then closes. Track runs & Before/After screenshots in LLM Page Studio, and versions under Device Profiles."
+      : "Saves only when clicked, then closes. View or copy the prompt later in the LLM Page Studio tab.";
+  }
 
   ANN.baseImgEl = $("#ann-base-img");
   ANN.svgEl = $("#ann-svg");
   const onImgLoad = () => {
-    annSizeOverlayToImage();
-    renderAnnAll();
+    annApplyZoom(1, false);
     renderAnnComments();
-    updateAnnGridOverlay();
   };
   if (ANN.baseImgEl.complete && ANN.baseImgEl.src === ANN.previewUrl) {
     onImgLoad();
@@ -1557,12 +1660,22 @@ function openAnnotator() {
   $("#btn-close-annotator").focus();
 }
 
-function closeAnnotator() {
-  if (ANN.marks.length > 0 && !window.confirm("Discard all annotations?")) return;
+function forceCloseAnnotator() {
   ANN.open = false;
+  ANN.saving = false;
   ANN.draft = null;
   ANN.drawing = false;
+  ANN.marks = [];
+  ANN.history = [];
+  ANN.redoStack = [];
+  ANN.pinCounter = 0;
   $("#annotator-modal").classList.add("hidden");
+}
+
+function closeAnnotator() {
+  if (ANN.saving) return;
+  if (ANN.marks.length > 0 && !window.confirm("Discard unsaved annotations?")) return;
+  forceCloseAnnotator();
 }
 
 function updateAnnGridOverlay() {
@@ -1772,7 +1885,38 @@ function renderAnnComments() {
   }
 }
 
-async function saveAnnotations() {
+function openStudioTabAndFocusRequests() {
+  $$(".tab").find((b) => b.dataset.tab === "studio")?.click();
+  $("#requests-list")?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function startLlmForRequest(reqId, title) {
+  openStudioTabAndFocusRequests();
+  if (!state.studio.llmEnabled) {
+    showToast("LLM runner is disabled (start cf-diary studio --enable-llm to run automatically)", true);
+    return;
+  }
+  if (state.llmRunActive) {
+    showToast("Another LLM run is already in progress — start this request from LLM Page Studio when ready", true);
+    return;
+  }
+  state.llmRunActive = true;
+  renderRequests();
+  try {
+    const res = await runSingleRequestAndAwait(reqId, "", { prefixLabel: title });
+    if (res.error) showToast(res.error, true);
+    else showToast(`LLM run complete (${res.status}) — inspect Before/After in LLM Page Studio`);
+  } finally {
+    state.llmRunActive = false;
+    await refreshRequests();
+    if (!state.dirty) await loadInitialState();
+    else renderPreview();
+  }
+}
+
+async function saveAnnotations(opts = {}) {
+  const { runLlmNow = false } = opts;
+  if (ANN.saving) return;
   if (ANN.marks.length === 0) {
     showToast("Draw at least one annotation first", true);
     return;
@@ -1786,108 +1930,163 @@ async function saveAnnotations() {
     return;
   }
 
-  // Composite annotated.png = base preview + marks rendered onto canvas
-  let annotatedBase64 = null;
-  let compositeFailed = false;
+  ANN.saving = true;
+  const saveBtn = $("#btn-ann-save");
+  const saveRunBtn = $("#btn-ann-save-run");
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+  }
+  if (saveRunBtn) saveRunBtn.disabled = true;
+
   try {
-    const img = ANN.baseImgEl;
-    const c = document.createElement("canvas");
-    c.width = img.naturalWidth || Math.round(img.getBoundingClientRect().width);
-    c.height = img.naturalHeight || Math.round(img.getBoundingClientRect().height);
-    const ctx = c.getContext("2d");
-    ctx.drawImage(img, 0, 0, c.width, c.height);
-    const scaleX = c.width / img.getBoundingClientRect().width;
-    const scaleY = c.height / img.getBoundingClientRect().height;
-    const hlCss = 9; // head length in CSS px (applied before canvas scaling)
-    for (const mark of ANN.marks) {
-      ctx.save();
-      ctx.strokeStyle = mark.color;
-      ctx.fillStyle = mark.color;
-      ctx.lineWidth = 2 * scaleX;
-      if (mark.tool === "box") {
-        const p1 = annPtToCss({ x: mark.rect_pt.x, y: mark.rect_pt.y });
-        const p2 = annPtToCss({ x: mark.rect_pt.x + mark.rect_pt.w, y: mark.rect_pt.y + mark.rect_pt.h });
-        ctx.globalAlpha = 0.12;
-        ctx.fillRect(p1.x * scaleX, p1.y * scaleY, (p2.x - p1.x) * scaleX, (p2.y - p1.y) * scaleY);
-        ctx.globalAlpha = 1;
-        ctx.strokeRect(p1.x * scaleX, p1.y * scaleY, (p2.x - p1.x) * scaleX, (p2.y - p1.y) * scaleY);
-      } else if (mark.tool === "arrow") {
-        const p1 = annPtToCss(mark.from_pt);
-        const p2 = annPtToCss(mark.to_pt);
-        ctx.beginPath();
-        ctx.moveTo(p1.x * scaleX, p1.y * scaleY);
-        ctx.lineTo(p2.x * scaleX, p2.y * scaleY);
-        ctx.stroke();
-        const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-        ctx.beginPath();
-        ctx.moveTo(p2.x * scaleX, p2.y * scaleY);
-        ctx.lineTo((p2.x - hlCss * Math.cos(ang - 0.45)) * scaleX, (p2.y - hlCss * Math.sin(ang - 0.45)) * scaleY);
-        ctx.lineTo((p2.x - hlCss * Math.cos(ang + 0.45)) * scaleX, (p2.y - hlCss * Math.sin(ang + 0.45)) * scaleY);
-        ctx.closePath();
-        ctx.fill();
-      } else if (mark.tool === "freehand") {
-        ctx.beginPath();
-        mark.points_pt.forEach((p, i) => {
-          const q = annPtToCss(p);
-          if (i === 0) ctx.moveTo(q.x * scaleX, q.y * scaleY);
-          else ctx.lineTo(q.x * scaleX, q.y * scaleY);
-        });
-        ctx.stroke();
-      } else if (mark.tool === "pin") {
-        const p = annPtToCss(mark.at_pt);
-        ctx.beginPath();
-        ctx.arc(p.x * scaleX, p.y * scaleY, 11 * scaleX, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#fff";
-        ctx.font = `bold ${10 * scaleX}px monospace`;
-        ctx.textAlign = "center";
-        ctx.fillText(String(mark.pinNum), p.x * scaleX, (p.y + 3.5) * scaleY);
+    // Composite annotated.png = base preview + marks rendered onto full-res natural canvas
+    // Use Typst pt -> canvas px scaling directly so zoom level never alters exported line weights
+    let annotatedBase64 = null;
+    let compositeFailed = false;
+    try {
+      const img = ANN.baseImgEl;
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth || Math.round(img.getBoundingClientRect().width);
+      c.height = img.naturalHeight || Math.round(img.getBoundingClientRect().height);
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      const pxPerPtX = c.width / PT_W;
+      const pxPerPtY = c.height / PT_H;
+      const pxPerPt = pxPerPtX;
+      const ptX = (x) => x * pxPerPtX;
+      const ptY = (y) => y * pxPerPtY;
+      const hlPx = 9 * pxPerPt;
+      for (const mark of ANN.marks) {
+        ctx.save();
+        ctx.strokeStyle = mark.color;
+        ctx.fillStyle = mark.color;
+        ctx.lineWidth = Math.max(1.5, 1.8 * pxPerPt);
+        if (mark.tool === "box") {
+          const x = ptX(mark.rect_pt.x);
+          const y = ptY(mark.rect_pt.y);
+          const w = ptX(mark.rect_pt.w);
+          const h = ptY(mark.rect_pt.h);
+          ctx.globalAlpha = 0.12;
+          ctx.fillRect(x, y, w, h);
+          ctx.globalAlpha = 1;
+          ctx.strokeRect(x, y, w, h);
+        } else if (mark.tool === "arrow") {
+          const x1 = ptX(mark.from_pt.x);
+          const y1 = ptY(mark.from_pt.y);
+          const x2 = ptX(mark.to_pt.x);
+          const y2 = ptY(mark.to_pt.y);
+          ctx.beginPath();
+          ctx.moveTo(x1, y1);
+          ctx.lineTo(x2, y2);
+          ctx.stroke();
+          const ang = Math.atan2(y2 - y1, x2 - x1);
+          ctx.beginPath();
+          ctx.moveTo(x2, y2);
+          ctx.lineTo(x2 - hlPx * Math.cos(ang - 0.45), y2 - hlPx * Math.sin(ang - 0.45));
+          ctx.lineTo(x2 - hlPx * Math.cos(ang + 0.45), y2 - hlPx * Math.sin(ang + 0.45));
+          ctx.closePath();
+          ctx.fill();
+        } else if (mark.tool === "freehand") {
+          ctx.beginPath();
+          mark.points_pt.forEach((p, i) => {
+            if (i === 0) ctx.moveTo(ptX(p.x), ptY(p.y));
+            else ctx.lineTo(ptX(p.x), ptY(p.y));
+          });
+          ctx.stroke();
+        } else if (mark.tool === "pin") {
+          const cx = ptX(mark.at_pt.x);
+          const cy = ptY(mark.at_pt.y);
+          const rad = 10 * pxPerPt;
+          ctx.beginPath();
+          ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#fff";
+          ctx.font = `bold ${Math.round(9.5 * pxPerPt)}px monospace`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(mark.pinNum), cx, cy);
+        }
+        ctx.restore();
       }
-      ctx.restore();
+      annotatedBase64 = c.toDataURL("image/png");
+    } catch {
+      compositeFailed = true;
+      annotatedBase64 = null;
     }
-    annotatedBase64 = c.toDataURL("image/png");
-  } catch {
-    compositeFailed = true;
-    annotatedBase64 = null;
-  }
 
-  const session = {
-    version: 1,
-    pageType: ANN.annPageType,
-    profile: ANN.annProfile,
-    pageW_pt: PT_W,
-    pageH_pt: PT_H,
-    annotations: ANN.marks.map((m, i) => ({
-      id: m.tool === "pin" ? `pin-${m.pinNum}` : `${m.tool}-${i + 1}`,
-      tool: m.tool,
-      ...(m.tool === "box"
-        ? { rect_pt: m.rect_pt }
-        : m.tool === "arrow"
-          ? { from_pt: m.from_pt, to_pt: m.to_pt }
-          : m.tool === "freehand"
-            ? { points_pt: m.points_pt }
-            : { at_pt: m.at_pt }),
-      color: m.color,
-      comment: (m.comment || "").trim().slice(0, 300),
-    })),
-  };
+    const session = {
+      version: 1,
+      pageType: ANN.annPageType,
+      profile: ANN.annProfile,
+      pageW_pt: PT_W,
+      pageH_pt: PT_H,
+      annotations: ANN.marks.map((m, i) => ({
+        id: m.tool === "pin" ? `pin-${m.pinNum}` : `${m.tool}-${i + 1}`,
+        tool: m.tool,
+        ...(m.tool === "box"
+          ? { rect_pt: m.rect_pt }
+          : m.tool === "arrow"
+            ? { from_pt: m.from_pt, to_pt: m.to_pt }
+            : m.tool === "freehand"
+              ? { points_pt: m.points_pt }
+              : { at_pt: m.at_pt }),
+        color: m.color,
+        comment: (m.comment || "").trim().slice(0, 300),
+      })),
+    };
 
-  const res = await fetch("/api/annotations", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session, annotatedPngBase64: annotatedBase64 }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    showToast((data.errors && data.errors.join("\n")) || data.error || "Could not save annotations", true);
-    return;
+    const res = await fetch("/api/annotations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, annotatedPngBase64: annotatedBase64 }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast((data.errors && data.errors.join("\n")) || data.error || "Could not save annotations", true);
+      return;
+    }
+
+    // Close the annotator popup cleanly right after saving
+    forceCloseAnnotator();
+    await refreshRequests();
+
+    const savedReq = data.request;
+    if (runLlmNow && savedReq?.id && state.studio.llmEnabled) {
+      showToast("Markup saved — starting LLM in LLM Page Studio...");
+      startLlmForRequest(savedReq.id, savedReq.title);
+      return;
+    }
+
+    // Show non-blocking hint with optional "Start LLM Now" + link to LLM Page Studio
+    const title = compositeFailed
+      ? "Saved coordinates (PNG composite failed)"
+      : "Markup saved";
+    const detail = state.studio.llmEnabled
+      ? "Find this request and its Before/After previews in the LLM Page Studio tab (saved versions appear under Device Profiles)."
+      : "Saved to the offline inbox. Open the LLM Page Studio tab to review or copy the exact pt-coordinate prompt.";
+    const actions = [];
+    if (state.studio.llmEnabled && savedReq?.id && !state.llmRunActive) {
+      actions.push({
+        label: "Start LLM Now",
+        className: "btn primary small",
+        onClick: () => startLlmForRequest(savedReq.id, savedReq.title),
+      });
+    }
+    actions.push({
+      label: "Open LLM Page Studio",
+      className: "btn secondary small",
+      onClick: () => openStudioTabAndFocusRequests(),
+    });
+    showActionToast(title, detail, actions);
+  } finally {
+    ANN.saving = false;
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save Markup";
+    }
+    if (saveRunBtn) saveRunBtn.disabled = !!state.llmRunActive;
   }
-  if (compositeFailed) {
-    showToast("Saved coordinates (composite PNG failed; annotations.json saved without image)", true);
-  } else {
-    showToast(`Saved markup to ${data.annotationsDir}`);
-  }
-  await refreshRequests();
 }
 
 function wireAnnotator() {
@@ -1909,6 +2108,21 @@ function wireAnnotator() {
 
   $("#ann-grid").addEventListener("change", updateAnnGridOverlay);
 
+  $("#btn-ann-zoom-in").addEventListener("click", () => annApplyZoom(ANN.zoom + ANN_ZOOM_STEP));
+  $("#btn-ann-zoom-out").addEventListener("click", () => annApplyZoom(ANN.zoom - ANN_ZOOM_STEP));
+  $("#btn-ann-zoom-reset").addEventListener("click", () => annApplyZoom(1, false));
+
+  $("#annotator-stage").addEventListener(
+    "wheel",
+    (e) => {
+      if (!ANN.open || (!e.ctrlKey && !e.metaKey)) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? ANN_ZOOM_STEP : -ANN_ZOOM_STEP;
+      annApplyZoom(ANN.zoom + delta);
+    },
+    { passive: false },
+  );
+
   $("#btn-ann-undo").addEventListener("click", annUndo);
   $("#btn-ann-redo").addEventListener("click", annRedo);
   $("#btn-ann-clear").addEventListener("click", () => {
@@ -1919,24 +2133,21 @@ function wireAnnotator() {
     renderAnnAll();
     renderAnnComments();
   });
-  $("#btn-ann-save").addEventListener("click", saveAnnotations);
+  $("#btn-ann-save").addEventListener("click", () => saveAnnotations({ runLlmNow: false }));
+  $("#btn-ann-save-run").addEventListener("click", () => saveAnnotations({ runLlmNow: true }));
 
-  // Resize observer keeps overlay exactly on the image
+  // Resize observer keeps overlay aligned with the zoomed image
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => {
       if (ANN.open) {
-        annSizeOverlayToImage();
-        updateAnnGridOverlay();
-        renderAnnAll();
+        annApplyZoom(ANN.zoom, false);
       }
     });
-    ro.observe(document.querySelector(".annotator-stage"));
+    ro.observe($("#annotator-stage"));
   }
   window.addEventListener("resize", () => {
     if (ANN.open) {
-      annSizeOverlayToImage();
-      updateAnnGridOverlay();
-      renderAnnAll();
+      annApplyZoom(ANN.zoom, false);
     }
   });
 
@@ -2008,7 +2219,7 @@ function wireAnnotator() {
     renderAnnAll();
   });
 
-  // Keyboard shortcuts: R/A/P for tools, # for pin, ⌘Z undo, ⇧⌘Z redo, Esc close
+  // Keyboard shortcuts: R/A/P for tools, # for pin, +/-/0 for zoom, ⌘Z undo, ⇧⌘Z redo, Esc close
   document.addEventListener("keydown", (e) => {
     if (!ANN.open) return;
     if (e.key === "Escape") {
@@ -2024,11 +2235,231 @@ function wireAnnotator() {
     } else if (k === "#") {
       ANN.tool = "pin";
       $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === "pin"));
+    } else if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      annApplyZoom(ANN.zoom + ANN_ZOOM_STEP);
+    } else if (e.key === "-") {
+      e.preventDefault();
+      annApplyZoom(ANN.zoom - ANN_ZOOM_STEP);
+    } else if (e.key === "0") {
+      e.preventDefault();
+      annApplyZoom(1, false);
     } else if ((e.metaKey || e.ctrlKey) && k === "z") {
       e.preventDefault();
       if (e.shiftKey) annRedo();
       else annUndo();
     }
+  });
+}
+
+// ---------- ZOOMABLE SCREENSHOT LIGHTBOX POPUP ----------
+const LIGHTBOX = {
+  open: false,
+  zoom: 1,
+  mode: "fit", // "fit" | "custom" | "native"
+  items: [],   // [{ label, src }]
+  activeIndex: 0,
+  title: "",
+  panning: false,
+  panStartX: 0,
+  panStartY: 0,
+  scrollStartX: 0,
+  scrollStartY: 0,
+};
+
+function lightboxFitWidth() {
+  const stage = $("#lightbox-stage");
+  const img = $("#lightbox-img");
+  if (!stage) return 520;
+  const availW = Math.max(220, stage.clientWidth - 32);
+  const availH = Math.max(240, stage.clientHeight - 32);
+  const aspect = img && img.naturalWidth && img.naturalHeight
+    ? img.naturalWidth / img.naturalHeight
+    : PT_W / PT_H;
+  return Math.max(180, Math.min(availW, availH * aspect));
+}
+
+function lightboxApplyZoom(nextZoom, mode = "custom", keepScrollCenter = true) {
+  const stage = $("#lightbox-stage");
+  const img = $("#lightbox-img");
+  if (!stage || !img) return;
+  let ratioX = 0.5;
+  let ratioY = 0.5;
+  if (keepScrollCenter && stage.scrollWidth > 0 && stage.scrollHeight > 0) {
+    ratioX = (stage.scrollLeft + stage.clientWidth / 2) / stage.scrollWidth;
+    ratioY = (stage.scrollTop + stage.clientHeight / 2) / stage.scrollHeight;
+  }
+
+  const fitW = lightboxFitWidth();
+  let targetW;
+  if (mode === "native" && img.naturalWidth > 0) {
+    LIGHTBOX.mode = "native";
+    targetW = img.naturalWidth;
+    LIGHTBOX.zoom = Math.round((targetW / fitW) * 100) / 100;
+  } else if (mode === "fit") {
+    LIGHTBOX.mode = "fit";
+    LIGHTBOX.zoom = 1;
+    targetW = fitW;
+  } else {
+    LIGHTBOX.mode = "custom";
+    LIGHTBOX.zoom = Math.min(5, Math.max(0.5, Math.round(nextZoom * 100) / 100));
+    targetW = fitW * LIGHTBOX.zoom;
+  }
+
+  img.style.width = `${Math.round(targetW)}px`;
+  img.style.height = "auto";
+
+  const resetBtn = $("#btn-lightbox-zoom-reset");
+  if (resetBtn) {
+    resetBtn.textContent = LIGHTBOX.mode === "fit" ? "Fit" : `${Math.round(LIGHTBOX.zoom * 100)}%`;
+  }
+
+  const canPan = stage.scrollWidth > stage.clientWidth + 2 || stage.scrollHeight > stage.clientHeight + 2;
+  stage.classList.toggle("can-pan", canPan);
+
+  if (keepScrollCenter) {
+    stage.scrollLeft = Math.max(0, ratioX * stage.scrollWidth - stage.clientWidth / 2);
+    stage.scrollTop = Math.max(0, ratioY * stage.scrollHeight - stage.clientHeight / 2);
+  }
+}
+
+function lightboxShowItem(index, preserveZoom = false) {
+  const item = LIGHTBOX.items[index];
+  if (!item) return;
+  LIGHTBOX.activeIndex = index;
+  const img = $("#lightbox-img");
+  const titleEl = $("#lightbox-title");
+  if (titleEl) {
+    titleEl.textContent = LIGHTBOX.title ? `${item.label} — ${LIGHTBOX.title}` : item.label;
+  }
+  const cmp = $("#lightbox-compare-toggle");
+  const btnBefore = $("#btn-lightbox-before");
+  const btnAfter = $("#btn-lightbox-after");
+  if (cmp && btnBefore && btnAfter) {
+    const hasPair = LIGHTBOX.items.length > 1;
+    cmp.classList.toggle("hidden", !hasPair);
+    if (hasPair) {
+      btnBefore.textContent = LIGHTBOX.items[0].label;
+      btnAfter.textContent = LIGHTBOX.items[1].label;
+      btnBefore.classList.toggle("active", index === 0);
+      btnAfter.classList.toggle("active", index === 1);
+    }
+  }
+  const onLoad = () => {
+    if (preserveZoom) lightboxApplyZoom(LIGHTBOX.zoom, LIGHTBOX.mode, false);
+    else lightboxApplyZoom(1, "fit", false);
+  };
+  if (img.complete && img.src === item.src) {
+    onLoad();
+  } else {
+    img.addEventListener("load", onLoad, { once: true });
+    img.src = item.src;
+  }
+}
+
+function openLightbox({ title = "", items = [], activeIndex = 0 }) {
+  if (!items || items.length === 0) return;
+  LIGHTBOX.title = title;
+  LIGHTBOX.items = items;
+  LIGHTBOX.activeIndex = Math.min(Math.max(activeIndex, 0), items.length - 1);
+  LIGHTBOX.open = true;
+  LIGHTBOX.zoom = 1;
+  LIGHTBOX.mode = "fit";
+  $("#img-lightbox-modal").classList.remove("hidden");
+  lightboxShowItem(LIGHTBOX.activeIndex, false);
+  $("#btn-close-lightbox").focus();
+}
+
+function closeLightbox() {
+  LIGHTBOX.open = false;
+  LIGHTBOX.panning = false;
+  $("#lightbox-stage")?.classList.remove("panning");
+  $("#img-lightbox-modal").classList.add("hidden");
+}
+
+function wireLightbox() {
+  $("#btn-close-lightbox").addEventListener("click", closeLightbox);
+  $("#lightbox-backdrop").addEventListener("click", closeLightbox);
+  $("#btn-lightbox-before").addEventListener("click", () => lightboxShowItem(0, true));
+  $("#btn-lightbox-after").addEventListener("click", () => lightboxShowItem(1, true));
+  $("#btn-lightbox-zoom-in").addEventListener("click", () => lightboxApplyZoom(LIGHTBOX.zoom + 0.35, "custom"));
+  $("#btn-lightbox-zoom-out").addEventListener("click", () => lightboxApplyZoom(LIGHTBOX.zoom - 0.35, "custom"));
+  $("#btn-lightbox-zoom-reset").addEventListener("click", () => lightboxApplyZoom(1, "fit", false));
+  $("#btn-lightbox-zoom-100").addEventListener("click", () => lightboxApplyZoom(1, "native"));
+
+  const stage = $("#lightbox-stage");
+  stage.addEventListener(
+    "wheel",
+    (e) => {
+      if (!LIGHTBOX.open) return;
+      // Zoom directly on Ctrl/Cmd+wheel, or plain wheel when zoomed at/below fit
+      if (e.ctrlKey || e.metaKey || LIGHTBOX.mode === "fit") {
+        e.preventDefault();
+        const step = e.deltaY < 0 ? 0.25 : -0.25;
+        lightboxApplyZoom(LIGHTBOX.zoom + step, "custom");
+      }
+    },
+    { passive: false },
+  );
+
+  // Drag-to-pan when zoomed in
+  stage.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || !stage.classList.contains("can-pan")) return;
+    LIGHTBOX.panning = true;
+    LIGHTBOX.panStartX = e.clientX;
+    LIGHTBOX.panStartY = e.clientY;
+    LIGHTBOX.scrollStartX = stage.scrollLeft;
+    LIGHTBOX.scrollStartY = stage.scrollTop;
+    stage.classList.add("panning");
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener("pointermove", (e) => {
+    if (!LIGHTBOX.panning) return;
+    stage.scrollLeft = LIGHTBOX.scrollStartX - (e.clientX - LIGHTBOX.panStartX);
+    stage.scrollTop = LIGHTBOX.scrollStartY - (e.clientY - LIGHTBOX.panStartY);
+  });
+  const stopPan = () => {
+    if (!LIGHTBOX.panning) return;
+    LIGHTBOX.panning = false;
+    stage.classList.remove("panning");
+  };
+  stage.addEventListener("pointerup", stopPan);
+  stage.addEventListener("pointercancel", stopPan);
+
+  window.addEventListener("resize", () => {
+    if (LIGHTBOX.open) lightboxApplyZoom(LIGHTBOX.zoom, LIGHTBOX.mode, false);
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!LIGHTBOX.open) return;
+    if (e.key === "Escape") {
+      closeLightbox();
+    } else if (e.key === "+" || e.key === "=") {
+      e.preventDefault();
+      lightboxApplyZoom(LIGHTBOX.zoom + 0.35, "custom");
+    } else if (e.key === "-") {
+      e.preventDefault();
+      lightboxApplyZoom(LIGHTBOX.zoom - 0.35, "custom");
+    } else if (e.key === "0") {
+      e.preventDefault();
+      lightboxApplyZoom(1, "fit", false);
+    } else if (e.key === "ArrowLeft" && LIGHTBOX.items.length > 1) {
+      lightboxShowItem(0, true);
+    } else if (e.key === "ArrowRight" && LIGHTBOX.items.length > 1) {
+      lightboxShowItem(1, true);
+    }
+  });
+
+  // Live preview image also opens in the zoomable lightbox when clicked
+  $("#preview-img").addEventListener("click", () => {
+    if (!state.previewObjectUrl || !state.previewLoaded) return;
+    const pageLabel = state.previewPageType || state.selectedPage || "Page";
+    const profLabel = state.previewProfileUsed || state.previewProfile || "";
+    openLightbox({
+      title: `${pageLabel} (${profLabel})`,
+      items: [{ label: "Live Preview", src: state.previewObjectUrl }],
+      activeIndex: 0,
+    });
   });
 }
 
@@ -2291,14 +2722,41 @@ function renderRequests() {
     }
 
     if (r.beforePreviewUrl || lastIter?.afterPreviewUrl) {
+      const ts = Date.now();
+      const beforeSrc = r.beforePreviewUrl ? `${r.beforePreviewUrl}?t=${ts}` : null;
+      const afterSrc = lastIter?.afterPreviewUrl ? `${lastIter.afterPreviewUrl}?t=${ts}` : null;
+      const afterLabel = `After (iter ${lastIter?.iter ?? 0})`;
+      const lbItems = [];
+      if (beforeSrc) lbItems.push({ label: "Before", src: beforeSrc });
+      if (afterSrc) lbItems.push({ label: afterLabel, src: afterSrc });
+
+      const openReqLightbox = (label) => {
+        const idx = lbItems.findIndex((it) => it.label === label);
+        openLightbox({ title: r.title, items: lbItems, activeIndex: idx >= 0 ? idx : 0 });
+      };
+
       const ba = el("div", { class: "before-after" }, [
         el("div", {}, [
-          el("div", { class: "mono muted small", text: "Before" }),
-          r.beforePreviewUrl ? el("img", { src: `${r.beforePreviewUrl}?t=${Date.now()}`, alt: "Before preview" }) : el("div", { class: "muted small", text: "N/A (new page)" }),
+          el("div", { class: "mono muted small", text: "Before (click to zoom)" }),
+          beforeSrc
+            ? el("img", {
+                src: beforeSrc,
+                alt: "Before preview",
+                title: "Click to open zoomable popup",
+                onclick: () => openReqLightbox("Before"),
+              })
+            : el("div", { class: "muted small", text: "N/A (new page)" }),
         ]),
         el("div", {}, [
-          el("div", { class: "mono muted small", text: `After (iter ${lastIter?.iter ?? 0})` }),
-          lastIter?.afterPreviewUrl ? el("img", { src: `${lastIter.afterPreviewUrl}?t=${Date.now()}`, alt: "After preview" }) : el("div", { class: "muted small", text: "Not rendered yet" }),
+          el("div", { class: "mono muted small", text: `${afterLabel} (click to zoom)` }),
+          afterSrc
+            ? el("img", {
+                src: afterSrc,
+                alt: "After preview",
+                title: "Click to open zoomable popup",
+                onclick: () => openReqLightbox(afterLabel),
+              })
+            : el("div", { class: "muted small", text: "Not rendered yet" }),
         ]),
       ]);
       cardChildren.push(ba);
@@ -3236,6 +3694,7 @@ function wireEvents() {
 }
 
 wireAnnotator();
+wireLightbox();
 wireEvents();
 loadInitialState()
   .then(() => fetchLlmModelsIfEnabled())
