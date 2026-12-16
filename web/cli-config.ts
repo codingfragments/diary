@@ -18,6 +18,7 @@ export interface LlmRunnerConfig {
 
 export interface StudioCliConfig {
   port: number;
+  dataDir: string;
   inboxDir: string;
   llmEnabled: boolean;
   llm: LlmRunnerConfig;
@@ -26,7 +27,8 @@ export interface StudioCliConfig {
 }
 
 export const DEFAULT_GATEWAY_URL = "https://ai-gateway.us1.ddbuild.io/v1";
-export const DEFAULT_INBOX_DIR = path.join(os.homedir(), ".local", "cf-diary");
+export const DEFAULT_DATA_DIR = path.join(os.homedir(), ".local", "cf-diary");
+export const DEFAULT_INBOX_DIR = DEFAULT_DATA_DIR;
 export const VALID_LLM_MODES = new Set<LlmMode>(["pi", "gateway"]);
 export const VALID_THINKING = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high"]);
 const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]{0,63}$/;
@@ -40,9 +42,12 @@ export function expandHome(p: string): string {
 export function defaultStudioCliConfig(env: Record<string, string | undefined> = process.env): StudioCliConfig {
   const envPort = env.PORT ? Number(env.PORT) : 4270;
   const port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 4270;
-  const inboxRaw = env.CF_DIARY_DIR?.trim() || DEFAULT_INBOX_DIR;
+  const dataRaw = env.CF_DIARY_HOME?.trim() || env.CF_DIARY_DIR?.trim() || DEFAULT_DATA_DIR;
+  const dataDir = path.resolve(expandHome(dataRaw));
+  const inboxRaw = env.CF_DIARY_DIR?.trim() || dataDir;
   return {
     port,
+    dataDir,
     inboxDir: path.resolve(expandHome(inboxRaw)),
     llmEnabled: false,
     llm: {
@@ -124,6 +129,7 @@ export function parseStudioCliArgs(
     return argv[i + 1]!;
   };
 
+  let inboxExplicit = false;
   try {
     for (let i = 0; i < argv.length; i++) {
       const arg = argv[i]!;
@@ -137,8 +143,12 @@ export function parseStudioCliArgs(
         const p = Number(nextVal(i++, arg));
         if (!Number.isInteger(p) || p < 0 || p > 65535) throw new Error(`Invalid --port: ${p}`);
         cfg.port = p;
+      } else if (arg === "--data-dir") {
+        cfg.dataDir = path.resolve(expandHome(nextVal(i++, arg)));
+        if (!inboxExplicit) cfg.inboxDir = cfg.dataDir;
       } else if (arg === "--inbox-dir") {
         cfg.inboxDir = path.resolve(expandHome(nextVal(i++, arg)));
+        inboxExplicit = true;
       } else if (arg === "--llm-mode") {
         const m = nextVal(i++, arg) as LlmMode;
         if (!VALID_LLM_MODES.has(m)) throw new Error(`Invalid --llm-mode '${m}' (expected 'pi' or 'gateway')`);
@@ -192,7 +202,8 @@ Usage:
 
 Options:
   --port <port>              HTTP port on 127.0.0.1 (default: 4270 or PORT env)
-  --inbox-dir <dir>          Offline request inbox dir (default: ~/.local/cf-diary)
+  --data-dir <dir>           User data home (default: ~/.local/cf-diary or CF_DIARY_HOME; pass '.' for repo dev)
+  --inbox-dir <dir>          Offline request inbox dir (default: <data-dir>)
   --enable-llm               Enable LLM Page Studio execution (OFF by default)
   --disable-llm              Explicitly disable LLM execution (save requests to inbox only)
   --llm-mode <pi|gateway>    Runner backend (default: pi; requires --enable-llm to run)

@@ -86,8 +86,8 @@ beforeAll(async () => {
   baseFixture.notes_pool = { index: true, dotted: 20, lined: 5, blank: 5 };
   await writeFile(path.join(fixtureRoot, "config", "2027.yaml"), Bun.YAML.stringify(baseFixture, null, 2), "utf8");
 
-  // Main test server has llmEnabled: true so conflict/run tests work cleanly; offline mode tested separately below
-  const app = createApp(fixtureRoot, { llmEnabled: true, inboxDir: fixtureInbox });
+  // Main test server uses dataDir: fixtureRoot (repo-local isolated fixture); separate user-home M1 tests below
+  const app = createApp(fixtureRoot, { llmEnabled: true, dataDir: fixtureRoot, inboxDir: fixtureInbox });
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.handleRequest });
   baseUrl = `http://127.0.0.1:${server.port}`;
 });
@@ -605,7 +605,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
 
   test("offline mode (default llmEnabled=false) saves requests to inbox dir and returns 403 on run/config", async () => {
     const offInbox = path.join(fixtureRoot, "offline-inbox");
-    const offApp = createApp(fixtureRoot, { llmEnabled: false, inboxDir: offInbox });
+    const offApp = createApp(fixtureRoot, { llmEnabled: false, dataDir: fixtureRoot, inboxDir: offInbox });
     const offSrv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: offApp.handleRequest });
     const offUrl = `http://127.0.0.1:${offSrv.port}`;
     try {
@@ -819,6 +819,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
 
     const gwApp = createApp(fixtureRoot, {
       llmEnabled: true,
+      dataDir: fixtureRoot,
       inboxDir: path.join(fixtureRoot, "gw-inbox"),
       llm: {
         mode: "gateway",
@@ -881,7 +882,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
         }),
       });
       expect(saveCfg.status).toBe(200);
-      const restartedApp = createApp(fixtureRoot, { llmEnabled: true, inboxDir: path.join(fixtureRoot, "gw-inbox"), cliLlmOverrides: {} });
+      const restartedApp = createApp(fixtureRoot, { llmEnabled: true, dataDir: fixtureRoot, inboxDir: path.join(fixtureRoot, "gw-inbox"), cliLlmOverrides: {} });
       const restartedSrv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: restartedApp.handleRequest });
       try {
         const cfgState = (await (await fetch(`http://127.0.0.1:${restartedSrv.port}/api/llm-config`)).json()) as any;
@@ -907,6 +908,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
     const app = createApp(fixtureRoot, {
       llmEnabled: true,
+      dataDir: fixtureRoot,
       inboxDir: path.join(fixtureRoot, "cancel-inbox"),
       llm: {
         mode: "gateway",
@@ -991,6 +993,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
     const app = createApp(fixtureRoot, {
       llmEnabled: true,
+      dataDir: fixtureRoot,
       inboxDir: path.join(fixtureRoot, "fail-inbox"),
       llm: {
         mode: "gateway",
@@ -1067,4 +1070,87 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       ]),
     ).toBe(1);
   });
+
+  test("M1 separated user data home: seeds configs, named config CRUD, Nomad + custom profiles, template shadowing & reset, and cf-diary doctor", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "cf-diary-home-"));
+    const m1App = createApp(fixtureRoot, { llmEnabled: false, dataDir: userHome, inboxDir: userHome });
+    const m1Srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: m1App.handleRequest });
+    const u = `http://127.0.0.1:${m1Srv.port}`;
+    try {
+      // Initial GET /api/state seeds configs/2027.yaml and lists manta, rmpro, nomad
+      const st = (await (await fetch(`${u}/api/state`)).json()) as any;
+      expect(st.studio.dataDir).toBe(userHome);
+      expect(st.studio.isRepoDataDir).toBe(false);
+      expect(st.configNames).toContain("2027");
+      const pNames = st.profileList.map((p: any) => p.name);
+      expect(pNames).toContain("manta");
+      expect(pNames).toContain("rmpro");
+      expect(pNames).toContain("nomad");
+
+      // Named config creation, switching, and deletion
+      const mkCfg = await fetch(`${u}/api/configs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "work-2027", fromConfig: "2027" }),
+      });
+      expect(mkCfg.status).toBe(201);
+      expect(((await mkCfg.json()) as any).activeConfig).toBe("work-2027");
+      expect(await Bun.file(path.join(userHome, "configs", "work-2027.yaml")).exists()).toBe(true);
+
+      const delCfg = await fetch(`${u}/api/configs/work-2027`, { method: "DELETE" });
+      expect(delCfg.status).toBe(200);
+
+      // Create custom device profile cloned from nomad, render preview with it, then delete it
+      const mkProf = await fetch(`${u}/api/profiles`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "kindle-scribe", device: "Kindle Scribe", fromProfile: "nomad" }),
+      });
+      expect(mkProf.status).toBe(201);
+      expect(await Bun.file(path.join(userHome, "profiles", "kindle-scribe.yaml")).exists()).toBe(true);
+
+      const prevCustom = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "kindle-scribe", pageType: "day-weekday" }),
+      });
+      expect(prevCustom.status).toBe(200);
+      expect(prevCustom.headers.get("content-type")).toBe("image/png");
+
+      const delProf = await fetch(`${u}/api/profiles/kindle-scribe`, { method: "DELETE" });
+      expect(delProf.status).toBe(200);
+
+      // Private template override shadows built-in during overlay render, then resets cleanly
+      const ovPath = path.join(userHome, "templates", "pages", "notes.typ");
+      await mkdir(path.dirname(ovPath), { recursive: true });
+      const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
+      await writeFile(ovPath, origNotes.replace('kicker: "Notes",', 'kicker: "Private Override",'), "utf8");
+
+      const ovList = (await (await fetch(`${u}/api/templates-overrides`)).json()) as any;
+      expect(ovList.overrides).toContain("pages/notes.typ");
+
+      const prevOv = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+      });
+      expect(prevOv.status).toBe(200);
+
+      const resetOv = await fetch(`${u}/api/templates-overrides?path=pages/notes.typ`, { method: "DELETE" });
+      expect(resetOv.status).toBe(200);
+      expect(((await resetOv.json()) as any).overrides).toEqual([]);
+
+      // cf-diary doctor CLI exits 0 against isolated userHome
+      const doc = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--data-dir", userHome], {
+        cwd: SRC_REPO,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(doc.exitCode).toBe(0);
+      expect(doc.stdout.toString()).toContain("nomad(builtin)");
+    } finally {
+      m1Srv.stop(true);
+      await rm(userHome, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
