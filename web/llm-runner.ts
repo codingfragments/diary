@@ -263,12 +263,12 @@ async function executeGatewayTool(
   name: string,
   args: Record<string, any>,
   cb: RunnerCallbacks,
-  remainingMs: number,
+  deadline: number,
   signal: AbortSignal,
 ): Promise<{ output: string; aborted?: boolean; timedOut?: boolean }> {
   try {
     if (signal.aborted) return { output: "Cancelled.", aborted: true };
-    if (remainingMs <= 0) return { output: "Timed out.", timedOut: true };
+    if (Date.now() >= deadline) return { output: "Timed out.", timedOut: true };
 
     if (name === "list_files") {
       const dir = String(args.dir ?? "").replace(/^\/+/, "").replace(/\/+$/, "");
@@ -294,6 +294,8 @@ async function executeGatewayTool(
       cb.onLog(`Tool edit_file: ${safe.rel}`);
       if (!oldText) return { output: "Error: old_text must be non-empty" };
       const src = await readFile(safe.full, "utf8");
+      if (signal.aborted) return { output: "Cancelled.", aborted: true };
+      if (Date.now() >= deadline) return { output: "Timed out.", timedOut: true };
       const first = src.indexOf(oldText);
       if (first === -1) return { output: `Error: old_text not found in ${safe.rel}` };
       if (src.indexOf(oldText, first + 1) !== -1) return { output: `Error: old_text appears multiple times in ${safe.rel}` };
@@ -305,10 +307,14 @@ async function executeGatewayTool(
       const safe = resolveSafeRepoFile(repoRoot, String(args.path ?? ""));
       if (!safe.ok) return { output: `Error: ${safe.error}` };
       cb.onLog(`Tool write_file: ${safe.rel}`);
+      if (signal.aborted) return { output: "Cancelled.", aborted: true };
+      if (Date.now() >= deadline) return { output: "Timed out.", timedOut: true };
       await writeFile(safe.full, String(args.content ?? ""), "utf8");
       return { output: `Wrote ${safe.rel} cleanly.` };
     }
     if (name === "compile_typst") {
+      const msLeft = deadline - Date.now();
+      if (msLeft <= 0) return { output: "Timed out.", timedOut: true };
       cb.onLog("Tool compile_typst: sampler check");
       const proc = Bun.spawn(
         ["typst", "compile", "--input", "profile=rmpro", "--input", "mode=sampler", "planner.typ", path.join(repoRoot, "studio", "tmp", "gw-check.pdf")],
@@ -331,7 +337,7 @@ async function executeGatewayTool(
       const timer = setTimeout(() => {
         timedOut = true;
         killProc();
-      }, Math.max(1000, remainingMs));
+      }, msLeft);
 
       const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
       clearTimeout(timer);
@@ -450,7 +456,7 @@ export async function runDirectGateway(
       } catch {
         parsedArgs = {};
       }
-      const toolRes = await executeGatewayTool(repoRoot, fnName, parsedArgs, cb, toolRem, signal);
+      const toolRes = await executeGatewayTool(repoRoot, fnName, parsedArgs, cb, deadline, signal);
       if (toolRes.aborted) return { exitCode: 130, output: "Run cancelled by user.", aborted: true };
       if (toolRes.timedOut) {
         return { exitCode: 124, output: `Timed out after ${Math.round(cfg.timeoutMs / 1000)}s.`, aborted: false };

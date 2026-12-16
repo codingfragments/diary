@@ -117,6 +117,7 @@ interface LiveRun {
   pct: number;
   stage: string;
   events: RunEvent[];
+  finalizing: boolean;
   done: boolean;
   abortController: AbortController;
   subscribers: Set<(ev: RunEvent) => void>;
@@ -321,6 +322,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       pct: 0,
       stage: "Starting...",
       events: [],
+      finalizing: false,
       done: false,
       abortController: new AbortController(),
       subscribers: new Set(),
@@ -610,6 +612,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     cfgToUse: PlannerConfig,
     onProgress?: (pct: number, stage: string, line?: string) => void,
     signal?: AbortSignal,
+    onBeginFinalize?: () => void,
   ): Promise<{ ok: true; build: BuildRecord } | { ok: false; status: number; error: string; log?: string }> {
     const started = Date.now();
     await ensureStudioDirs();
@@ -795,6 +798,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       return { ok: false, status: 500, error: "Profile manifest parity mismatch (Manta != Paper Pro)", log: logs.join("\n") };
     }
 
+    // Point of no return: check cancellation one final time before entering final persistence
+    if (signal?.aborted) {
+      return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+    }
+    onBeginFinalize?.();
+
     const manifestName = "manifest.json";
     const manifestPath = path.join(bdir, manifestName);
     await writeFile(manifestPath, JSON.stringify(firstManifest, null, 2), "utf8");
@@ -949,9 +958,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         if (!SAFE_ID_RE.test(runId)) return jsonRes({ error: "Invalid run id" }, 400);
         const run = runs.get(runId);
         if (!run) return jsonRes({ error: "Run not found" }, 404);
-        if (!run.done) {
-          run.abortController.abort();
+        if (run.done || run.finalizing) {
+          return jsonRes({ ok: false, cancelling: false, error: "Run is already finalizing or completed" }, 409);
         }
+        run.abortController.abort();
         return jsonRes({ ok: true, cancelling: true });
       }
 
@@ -1084,6 +1094,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   if (line) emitRunEvent(run, { type: "log", line });
                 },
                 run.abortController.signal,
+                () => {
+                  run.finalizing = true;
+                },
               );
               terminalEvent = !res.ok
                 ? { type: "error", error: res.error, line: res.log }
@@ -1351,6 +1364,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               }
 
               const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
+              // Point of no return: freeze cancellation before persisting final iteration & status
+              run.finalizing = true;
               const isCancelledFinal = cancelled || run.abortController.signal.aborted;
 
               const iteration: LlmIteration = {
