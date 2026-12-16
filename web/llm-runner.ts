@@ -52,7 +52,7 @@ export function parsePiJsonEvent(line: string): {
   }
   const t = ev?.type;
   if (t === "error") {
-    const errMsg = String(ev.errorMessage ?? ev.error ?? ev.message ?? "Unknown pi error");
+    const errMsg = String(ev.errorMessage || ev.error || ev.message || "Unknown pi error").trim() || "Unknown pi error";
     return { kind: "assistant_error", errorMessage: errMsg, logLine: `ERROR: ${errMsg}` };
   }
   if (t === "turn_start") {
