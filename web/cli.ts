@@ -5,6 +5,7 @@
 //   cf-diary init   [options]   Initialize ~/.local/cf-diary/ with starter config
 //   cf-diary doctor [options]   Verify typst, pdftoppm, fonts, pi, and data home health
 
+import { existsSync } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { CLI_USAGE, defaultStudioCliConfig, expandHome, parseStudioCliArgs } from "./cli-config.ts";
@@ -37,6 +38,14 @@ Run 'cf-diary studio --help' for all Studio & LLM runner switches.
 function resolveAppRoot(): string {
   if (process.env.CF_DIARY_APP_ROOT?.trim()) {
     return path.resolve(expandHome(process.env.CF_DIARY_APP_ROOT.trim()));
+  }
+  // When running as a compiled binary (<prefix>/bin/cf-diary), auto-detect <prefix>/share/cf-diary
+  if (process.execPath && !process.execPath.includes("bun")) {
+    const execDir = path.dirname(path.resolve(process.execPath));
+    const siblingShare = path.resolve(execDir, "..", "share", "cf-diary");
+    if (existsSync(path.join(siblingShare, "planner.typ"))) {
+      return siblingShare;
+    }
   }
   return path.resolve(import.meta.dir, "..");
 }

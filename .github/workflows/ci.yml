@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install poppler-utils and python3
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils python3
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Typst
+        uses: typst-community/setup-typst@v4
+        with:
+          typst-version: "0.15.1"
+
+      - name: Setup just
+        uses: extractions/setup-just@v2
+
+      - name: Run just check (bundled fonts, docs, calibration, sampler, native contact sheets, web tests, link checks)
+        run: just check
+
+      - name: Run full 2027 build & safe-zone PDF verification
+        run: just build

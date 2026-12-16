@@ -6,6 +6,28 @@
 import { mkdir, readdir, readFile, rename, rm, stat, copyFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { deflateRawSync } from "node:zlib";
+
+// Pure-Bun ZIP writer helpers (no python3 runtime dependency in template ZIP export)
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff]! ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+const zlibDeflateRaw = (data: Buffer): Buffer => deflateRawSync(data, { level: 6 });
 import {
   ALLOWED_PAGE_IDS,
   ALLOWED_TEMPLATE_SLUGS,
@@ -27,6 +49,7 @@ import {
   type StudioCliConfig,
 } from "./cli-config.ts";
 import { listAvailablePiModels, runLlmRequest } from "./llm-runner.ts";
+import { renderTypstContactSheet } from "./contact-sheet.ts";
 import {
   SAFE_NAME_RE,
   deleteNamedConfig,
@@ -854,23 +877,52 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               }
               const zipName = `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-individual.zip`;
               const zipPath = path.join(bdir, zipName);
-              const zipRes = await runCmd(
-                [
-                  "python3",
-                  "-c",
-                  "import os, sys, zipfile; src, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:\n  for fn in sorted(os.listdir(src)):\n    if fn.endswith('.pdf'): z.write(os.path.join(src, fn), arcname=fn)",
-                  indivDir,
-                  zipPath,
-                ],
-                workRoot,
-                30_000,
-                signal,
-              );
-              if (zipRes.aborted || signal?.aborted) {
-                return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-              }
-              if (zipRes.exitCode !== 0) {
-                return { ok: false as const, status: 500, error: `Failed creating template ZIP (${prof})`, log: zipRes.stderr };
+              // Bundle ZIP creation via pure-Bun ZIP writer (no python3 runtime dependency)
+              try {
+                const files = (await readdir(indivDir)).filter((f) => f.endsWith(".pdf")).sort();
+                const bufs: Buffer[] = [];
+                const central: Buffer[] = [];
+                let offset = 0;
+                for (const fn of files) {
+                  const data = await readFile(path.join(indivDir, fn));
+                  const nameBuf = Buffer.from(fn, "utf8");
+                  const crc = crc32(data);
+                  const compressed = zlibDeflateRaw(data);
+                  const lh = Buffer.alloc(30);
+                  lh.writeUInt32LE(0x04034b50, 0);
+                  lh.writeUInt16LE(20, 4); // version needed
+                  lh.writeUInt16LE(0x0800, 6); // UTF-8 flag
+                  lh.writeUInt16LE(8, 8); // deflate
+                  lh.writeUInt32LE(crc, 14);
+                  lh.writeUInt32LE(compressed.length, 18);
+                  lh.writeUInt32LE(data.length, 22);
+                  lh.writeUInt16LE(nameBuf.length, 26);
+                  bufs.push(lh, nameBuf, compressed);
+                  const ch = Buffer.alloc(46);
+                  ch.writeUInt32LE(0x02014b50, 0);
+                  ch.writeUInt16LE(20, 4);
+                  ch.writeUInt16LE(20, 6);
+                  ch.writeUInt16LE(0x0800, 8);
+                  ch.writeUInt16LE(8, 10);
+                  ch.writeUInt32LE(crc, 16);
+                  ch.writeUInt32LE(compressed.length, 20);
+                  ch.writeUInt32LE(data.length, 24);
+                  ch.writeUInt16LE(nameBuf.length, 28);
+                  ch.writeUInt32LE(offset, 42);
+                  central.push(ch, nameBuf);
+                  offset += 30 + nameBuf.length + compressed.length;
+                }
+                const cdStart = offset;
+                const eocd = Buffer.alloc(22);
+                eocd.writeUInt32LE(0x06054b50, 0);
+                eocd.writeUInt16LE(files.length, 8);
+                eocd.writeUInt16LE(files.length, 10);
+                eocd.writeUInt32LE(central.reduce((s, b) => s + b.length, 0), 12);
+                eocd.writeUInt32LE(cdStart, 16);
+                const out = Buffer.concat([...bufs, ...central, eocd]);
+                await writeFile(zipPath, out);
+              } catch (zipErr: any) {
+                return { ok: false as const, status: 500, error: `Failed creating template ZIP (${prof}): ${zipErr?.message ?? zipErr}`, log: logs.join("\n") };
               }
               const zStat = await stat(zipPath);
               artifacts.push({
@@ -900,17 +952,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               if (prevFiles.length > 0) {
                 const csName = `contact-sheet-${prof}.png`;
                 const csPath = path.join(bdir, csName);
-                const mont = await runCmd(
-                  ["montage", ...prevFiles, "-tile", "4x", "-geometry", "360x+10+10", "-border", "1", "-bordercolor", "#cccccc", "-background", "#f5f5f5", csPath],
-                  workRoot,
-                  60_000,
-                  signal,
-                );
+                const csRes = await renderTypstContactSheet(repoRoot, prevFiles, csPath, 4, signal);
                 await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
-                if (mont.aborted || signal?.aborted) {
+                if ((!csRes.ok && csRes.aborted) || signal?.aborted) {
                   return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
                 }
-                if (mont.exitCode === 0) {
+                if (!csRes.ok) {
+                  logs.push(`WARNING: native Typst contact sheet failed for ${prof}: ${csRes.error}`);
+                }
+                if (csRes.ok) {
                   const csStat = await stat(csPath);
                   artifacts.push({
                     filename: csName,
