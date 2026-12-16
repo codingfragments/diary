@@ -12,6 +12,7 @@ import {
 } from "./config-utils.ts";
 import { parseStudioCliArgs, validateLlmConfig } from "./cli-config.ts";
 import { annotationsToPromptText, cssToPt, validateAnnotationSession } from "./annotations.ts";
+import { resolveDataHomePaths } from "./data-home.ts";
 import { parsePiJsonEvent } from "./llm-runner.ts";
 import { renderTypstContactSheet } from "./contact-sheet.ts";
 import { renderHomebrewFormula } from "../scripts/build-release.ts";
@@ -1306,6 +1307,83 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       await rm(userHome, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("M4 template versioning: save, switch, compare, and rollback versioned private templates", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "m4-home-"));
+    const m4App = createApp(fixtureRoot, { llmEnabled: false, dataDir: userHome, inboxDir: userHome });
+    const m4Srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: m4App.handleRequest });
+    const u4 = `http://127.0.0.1:${m4Srv.port}`;
+    try {
+      // Initially no versioned templates
+      const emptyList = (await (await fetch(`${u4}/api/template-versions`)).json()) as any;
+      expect(emptyList.templates).toEqual([]);
+
+      // Create a mock LLM edit by using saveTemplateVersion directly (through the gateway flow)
+      // We'll test via the versioning API surface directly
+      const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
+      const modV1 = origNotes.replace('section-label(prof, "Index")', 'section-label(prof, "V1 INDEX")');
+      const modV2 = modV1.replace('section-label(prof, "V1 INDEX")', 'section-label(prof, "V2 CHANGED")');
+
+      // Save two versions via the LLM annotation flow (simulate by directly importing the module)
+      const { saveTemplateVersion, switchTemplateVersion, listVersionedTemplates, readTemplateVersionContent } = await import("../web/template-versions.ts");
+      const dataPaths = resolveDataHomePaths(fixtureRoot, userHome);
+
+      await saveTemplateVersion(dataPaths, "pages/notes.typ", modV1, "req-test-1", "ann-test-1", "First version edit");
+      await saveTemplateVersion(dataPaths, "pages/notes.typ", modV2, "req-test-2", "ann-test-2", "Second version edit");
+
+      // Switch to v2 and verify
+      const switchedMeta = await switchTemplateVersion(dataPaths, "pages/notes.typ", 2);
+      expect(switchedMeta.activeVersion).toBe(2);
+      expect(switchedMeta.versions).toHaveLength(2);
+      expect(switchedMeta.versions[0].summary).toBe("First version edit");
+      expect(switchedMeta.versions[1].summary).toBe("Second version edit");
+
+      // Verify content reading
+      const v2Content = await readTemplateVersionContent(dataPaths, "pages/notes.typ", 2);
+      expect(v2Content).toContain("V2 CHANGED");
+      const v0Content = await readTemplateVersionContent(dataPaths, "pages/notes.typ", 0);
+      expect(v0Content).toBe(origNotes);
+
+      // Roll back to default (0)
+      const rolledBack = await switchTemplateVersion(dataPaths, "pages/notes.typ", 0);
+      expect(rolledBack.activeVersion).toBe(0);
+
+      // List via API
+      const verList = (await (await fetch(`${u4}/api/template-versions`)).json()) as any;
+      expect(verList.templates).toHaveLength(1);
+      expect(verList.templates[0].templatePath).toBe("pages/notes.typ");
+      expect(verList.templates[0].activeVersion).toBe(0);
+
+      // Switch via API to v1
+      const apiSwitch = await fetch(`${u4}/api/template-versions/switch`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ templatePath: "pages/notes.typ", version: 1 }),
+      });
+      expect(apiSwitch.status).toBe(200);
+      expect(((await apiSwitch.json()) as any).meta.activeVersion).toBe(1);
+
+      // Read content via API
+      const apiRead = await fetch(`${u4}/api/template-versions/content`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ templatePath: "pages/notes.typ", version: 1 }),
+      });
+      expect(apiRead.status).toBe(200);
+      expect(((await apiRead.json()) as any).content).toContain("V1 INDEX");
+
+      // Invalid version switch rejected
+      const badSwitch = await fetch(`${u4}/api/template-versions/switch`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ templatePath: "pages/notes.typ", version: 99 }),
+      });
+      expect(badSwitch.status).toBe(400);
+    } finally {
+      m4Srv.stop(true);
+      await rm(userHome, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   test("M2 native Typst contact sheet (zero ImageMagick) and Homebrew formula renderer", async () => {
     // Render 2 real preview PNGs, then stitch with pure Typst contact sheet
