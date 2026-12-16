@@ -475,8 +475,18 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     // Track pre-existence so a re-save failure NEVER deletes a prior audit copy
     let mdExisted = false;
     let jsonExisted = false;
-    try { await stat(mdPath); mdExisted = true; } catch { /* not created yet */ }
-    try { await stat(jsonPath); jsonExisted = true; } catch { /* not created yet */ }
+    try {
+      await stat(mdPath);
+      mdExisted = true;
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err; // propagate permission/IO errors; only ENOENT means absent
+    }
+    try {
+      await stat(jsonPath);
+      jsonExisted = true;
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err;
+    }
     // Await both writes independently: if either fails, the caller can derive BOTH paths
     // for cleanup from item.id without relying on which write succeeded.
     const [mdRes, jsonRes] = await Promise.allSettled([
