@@ -1967,14 +1967,30 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   if (llmRes.exitCode === 0 && !llmRes.aborted) {
                     emitRunEvent(run, { type: "progress", pct: 78, stage: "Saving versioned private templates..." });
                     const savedTemplatePaths: string[] = [];
-                    for (const [rel, preContent] of preRunContent) {
+                    // Enumerate POST-run files (includes both pre-existing AND newly created .typ files)
+                    const postRunFiles = new Set<string>();
+                    for (const root of ["pages", "lib"]) {
+                      const wsDir = path.join(wsRoot, root);
+                      const entries = await listRelativeFiles(wsDir, root);
+                      for (const rel of entries) {
+                        if (rel.endsWith(".typ")) postRunFiles.add(rel);
+                      }
+                    }
+                    try {
+                      await stat(path.join(wsRoot, "planner.typ"));
+                      postRunFiles.add("planner.typ");
+                    } catch { /* optional */ }
+
+                    for (const rel of postRunFiles) {
+                      const preContent = preRunContent.get(rel); // undefined for newly created files
                       let postContent: string;
                       try {
                         postContent = await readFile(path.join(wsRoot, rel), "utf8");
                       } catch {
                         continue;
                       }
-                      if (postContent !== preContent) {
+                      // Version files that are new (no pre-content) OR changed (differs from pre-content)
+                      if (preContent === undefined || postContent !== preContent) {
                         await saveTemplateVersion(
                           dataPaths,
                           rel,
