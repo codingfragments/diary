@@ -140,6 +140,16 @@ const VALID_STYLES = new Set(["dotted", "lined", "blank"]);
 const VALID_WEEK_STARTS = new Set(["monday", "sunday"]);
 const VALID_WORKDAY_VARIANTS = new Set(["classic", "deep-work", "cornell", "reflection"]);
 const VALID_WEEKEND_VARIANTS = new Set(["plans-diary", "open-journal", "same-as-workday"]);
+const HHMM_RE = /^(?:([01]\d|2[0-3]):([0-5]\d)|24:00)$/;
+
+function parseHhmmMinutes(s: unknown): number | null {
+  if (typeof s !== "string") return null;
+  const m = HHMM_RE.exec(s.trim());
+  if (!m) return null;
+  if (s.trim() === "24:00") return 24 * 60;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
 const FORBIDDEN_FONTS = new Set(["inter", "roboto", "arial"]);
 
 export function isValidSlug(s: unknown): s is string {
@@ -388,10 +398,23 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
           !Number.isInteger(sched.start_hour) ||
           !Number.isInteger(sched.end_hour) ||
           sched.start_hour < 0 ||
-          sched.end_hour > 23 ||
+          sched.end_hour > 24 ||
           sched.start_hour >= sched.end_hour
         ) {
-          errors.push("templates.day_weekday schedule start_hour/end_hour must be integers satisfying 0 <= start_hour < end_hour <= 23");
+          errors.push("templates.day_weekday schedule start_hour/end_hour must be integers satisfying 0 <= start_hour < end_hour <= 24");
+        }
+        if (sched.working_hours !== undefined) {
+          if (!Array.isArray(sched.working_hours)) {
+            errors.push("templates.day_weekday schedule working_hours must be an array");
+          } else {
+            for (const [wi, wh] of sched.working_hours.entries()) {
+              const sm = parseHhmmMinutes(wh?.start);
+              const em = parseHhmmMinutes(wh?.end);
+              if (sm === null || em === null || sm >= em) {
+                errors.push(`templates.day_weekday working_hours[${wi}] must have valid HH:MM start < end (up to 24:00)`);
+              }
+            }
+          }
         }
       }
       const top = tmpl.day_weekday.right.find((b: any) => b?.type === "top_priorities");

@@ -79,7 +79,7 @@ export interface BuildArtifact {
   label: string;
   sizeBytes: number;
   url: string;
-  kind: "pdf" | "json" | "png";
+  kind: "pdf" | "json" | "png" | "zip";
 }
 
 export interface BuildRecord {
@@ -226,6 +226,7 @@ function mimeFor(filePath: string): string {
   if (ext === ".json") return "application/json; charset=utf-8";
   if (ext === ".png") return "image/png";
   if (ext === ".pdf") return "application/pdf";
+  if (ext === ".zip") return "application/zip";
   if (ext === ".svg") return "image/svg+xml";
   return "application/octet-stream";
 }
@@ -738,12 +739,86 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       artifacts.push({
         filename: pdfName,
         label: mode === "templates"
-          ? `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} Templates PDF (No Header)`
+          ? `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} Combined Templates PDF (No Header)`
           : `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} PDF (${mode})`,
         sizeBytes: st.size,
         url: `/api/builds/${buildId}/${pdfName}`,
         kind: "pdf",
       });
+
+      // For templates export, ALSO compile individual 1-page headerless PDFs and bundle into a ZIP archive!
+      if (mode === "templates") {
+        onProgress?.(
+          basePct + Math.round(perProfWeight * 0.85),
+          `Packaging individual ${prof} template PDFs into ZIP...`,
+          `Compiling ${cfgToUse.options.enabled_templates.length} individual headerless PDFs for ${prof}...`,
+        );
+        const indivDir = path.join(bdir, `indiv-${prof}`);
+        await mkdir(indivDir, { recursive: true });
+        try {
+          for (const slug of cfgToUse.options.enabled_templates) {
+            if (signal?.aborted) {
+              return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            }
+            const singlePdf = path.join(indivDir, `${slug}-${prof}.pdf`);
+            const sc = await runCmd(
+              [
+                "typst",
+                "compile",
+                "--input",
+                `profile=${prof}`,
+                "--input",
+                `config=${cfgRel}`,
+                "--input",
+                "mode=page",
+                "--input",
+                `page_type=tpl-bare:${slug}`,
+                "planner.typ",
+                singlePdf,
+              ],
+              repoRoot,
+              60_000,
+              signal,
+            );
+            if (sc.aborted || signal?.aborted) {
+              return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            }
+            if (sc.exitCode !== 0) {
+              return { ok: false, status: 500, error: `Failed compiling individual template ${slug} (${prof})`, log: sc.stderr };
+            }
+          }
+          const zipName = `templates-${cfgToUse.year}-${prof}-individual.zip`;
+          const zipPath = path.join(bdir, zipName);
+          const zipRes = await runCmd(
+            [
+              "python3",
+              "-c",
+              "import os, sys, zipfile; src, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:\n  for fn in sorted(os.listdir(src)):\n    if fn.endswith('.pdf'): z.write(os.path.join(src, fn), arcname=fn)",
+              indivDir,
+              zipPath,
+            ],
+            repoRoot,
+            30_000,
+            signal,
+          );
+          if (zipRes.aborted || signal?.aborted) {
+            return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+          }
+          if (zipRes.exitCode !== 0) {
+            return { ok: false, status: 500, error: `Failed creating template ZIP (${prof})`, log: zipRes.stderr };
+          }
+          const zStat = await stat(zipPath);
+          artifacts.push({
+            filename: zipName,
+            label: `${prof === "manta" ? "Manta" : "Paper Pro"} Individual PDFs (ZIP)`,
+            sizeBytes: zStat.size,
+            url: `/api/builds/${buildId}/${zipName}`,
+            kind: "zip",
+          });
+        } finally {
+          await rm(indivDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+      }
 
       if (mode === "sampler" || mode === "templates") {
         onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
@@ -1219,7 +1294,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           "Content-Type": mimeFor(target),
           "Cache-Control": "no-store",
         };
-        if (filename.endsWith(".pdf") || filename.endsWith(".json")) {
+        if (filename.endsWith(".pdf") || filename.endsWith(".json") || filename.endsWith(".zip")) {
           headers["Content-Disposition"] = `attachment; filename="${filename}"`;
         }
         return new Response(file, { status: 200, headers });

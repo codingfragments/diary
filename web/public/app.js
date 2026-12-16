@@ -922,7 +922,7 @@ function renderNotesAndTemplateFields() {
   const mGoals = (cfg.templates?.month?.blocks || []).find((b) => b.type === "month_goals") || {};
 
   $("#tmpl-sched-start").value = sched.start_hour ?? 7;
-  $("#tmpl-sched-end").value = sched.end_hour ?? 21;
+  $("#tmpl-sched-end").value = sched.end_hour ?? 24;
   $("#tmpl-half-hour").checked = sched.half_hour_ticks !== false;
   $("#tmpl-top-count").value = top3.count ?? 3;
   $("#tmpl-day-tasks").value = dayTasks.count ?? 7;
@@ -930,10 +930,76 @@ function renderNotesAndTemplateFields() {
   $("#tmpl-habit-rows").value = habits.rows ?? 4;
   $("#tmpl-month-goals").value = mGoals.lines ?? 4;
 
+  renderWorkingHoursEditor();
+
   const regions = cfg.options.holiday_regions || [];
   $("#hol-de-nrw").checked = regions.includes("DE-NRW");
   $("#hol-us").checked = regions.includes("US");
   renderFixedDates();
+}
+
+function renderWorkingHoursEditor() {
+  const container = $("#working-hours-list");
+  if (!container) return;
+  container.innerHTML = "";
+  const sched = (state.config?.templates?.day_weekday?.left || []).find((b) => b.type === "schedule");
+  if (!sched) return;
+  if (!Array.isArray(sched.working_hours)) sched.working_hours = [];
+  if (sched.working_hours.length === 0) {
+    container.appendChild(el("div", { class: "muted small", text: "No working-hour windows set (all daily hours unshaded)." }));
+    return;
+  }
+  const hhmmRe = /^(?:([01]\d|2[0-3]):([0-5]\d)|24:00)$/;
+  sched.working_hours.forEach((wh, idx) => {
+    const startIn = el("input", {
+      type: "text",
+      class: "slug-input",
+      value: wh.start,
+      onchange: (e) => {
+        const v = e.target.value.trim();
+        if (!hhmmRe.test(v)) {
+          showToast("Use HH:MM format (00:00 to 24:00)", true);
+          e.target.value = sched.working_hours[idx].start;
+          return;
+        }
+        sched.working_hours[idx].start = v;
+        markDirty();
+      },
+    });
+    const endIn = el("input", {
+      type: "text",
+      class: "slug-input",
+      value: wh.end,
+      onchange: (e) => {
+        const v = e.target.value.trim();
+        if (!hhmmRe.test(v)) {
+          showToast("Use HH:MM format (00:00 to 24:00)", true);
+          e.target.value = sched.working_hours[idx].end;
+          return;
+        }
+        sched.working_hours[idx].end = v;
+        markDirty();
+      },
+    });
+    const delBtn = el("button", {
+      class: "btn danger small",
+      text: "×",
+      onclick: () => {
+        sched.working_hours.splice(idx, 1);
+        renderWorkingHoursEditor();
+        markDirty();
+      },
+    });
+    container.appendChild(
+      el("div", { class: "item-row" }, [
+        el("span", { class: "mono small muted", text: `W${idx + 1}` }),
+        startIn,
+        el("span", { class: "mono small muted", text: "to" }),
+        endIn,
+        delBtn,
+      ]),
+    );
+  });
 }
 
 function renderFixedDates() {
@@ -1497,7 +1563,7 @@ function renderBuildsHistory() {
     const dlLinks = b.artifacts.map((a) =>
       el("a", {
         href: a.url,
-        class: a.kind === "pdf" ? "btn primary small" : "btn secondary small",
+        class: a.kind === "pdf" || a.kind === "zip" ? "btn primary small" : "btn secondary small",
         text: `${a.label} (${formatBytes(a.sizeBytes)})`,
       }),
     );
@@ -1799,7 +1865,7 @@ function wireEvents() {
     const mGoals = state.config.templates?.month?.blocks?.find((b) => b.type === "month_goals");
     if (sched) {
       sched.start_hour = parseInt($("#tmpl-sched-start").value || "7", 10);
-      sched.end_hour = parseInt($("#tmpl-sched-end").value || "21", 10);
+      sched.end_hour = parseInt($("#tmpl-sched-end").value || "24", 10);
       sched.half_hour_ticks = $("#tmpl-half-hour").checked;
     }
     if (top3) top3.count = parseInt($("#tmpl-top-count").value || "3", 10);
@@ -1812,6 +1878,24 @@ function wireEvents() {
   ["#tmpl-sched-start", "#tmpl-sched-end", "#tmpl-half-hour", "#tmpl-top-count", "#tmpl-day-tasks", "#tmpl-we-tasks", "#tmpl-habit-rows", "#tmpl-month-goals"].forEach(
     (s) => $(s).addEventListener("change", syncTemplates),
   );
+
+  $("#btn-add-wh").addEventListener("click", () => {
+    const start = $("#new-wh-start").value.trim();
+    const end = $("#new-wh-end").value.trim();
+    const hhmmRe = /^(?:([01]\d|2[0-3]):([0-5]\d)|24:00)$/;
+    if (!hhmmRe.test(start) || !hhmmRe.test(end)) {
+      showToast("Enter valid HH:MM times (e.g. 08:00 and 18:30 or 24:00)", true);
+      return;
+    }
+    const sched = state.config.templates?.day_weekday?.left?.find((b) => b.type === "schedule");
+    if (!sched) return;
+    if (!Array.isArray(sched.working_hours)) sched.working_hours = [];
+    sched.working_hours.push({ start, end });
+    $("#new-wh-start").value = "";
+    $("#new-wh-end").value = "";
+    renderWorkingHoursEditor();
+    markDirty();
+  });
 
   const syncHolidayRegions = () => {
     const out = [];

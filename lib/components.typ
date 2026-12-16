@@ -285,24 +285,99 @@
   })
 }
 
-// Schedule timeline (e.g., 07 to 21 at ~10 mm/hr + dotted half-hour ticks)
-#let schedule-block(prof, x, y, width, height, start-hour: 7, end-hour: 21, half-hour-ticks: true) = {
+// Parse "HH:MM" into minutes from 00:00 (supports up to "24:00" = 1440)
+#let parse-hhmm(s) = {
+  let parts = str(s).split(":")
+  int(parts.at(0)) * 60 + int(parts.at(1))
+}
+
+// Schedule timeline (e.g., 07 to 24 with optional working_hours windows and shaded exclusion zones)
+#let schedule-block(
+  prof,
+  x,
+  y,
+  width,
+  height,
+  start-hour: 7,
+  end-hour: 24,
+  half-hour-ticks: true,
+  working-hours: (),
+) = {
   let intervals = end-hour - start-hour
   let header-h = 14pt
   let usable-h = height - header-h - 6pt
   let slot = usable-h / intervals
   let t0 = y + header-h
+  let min-start = start-hour * 60
+  let min-end = end-hour * 60
+  let min-to-y(m) = t0 + ((m - min-start) / 60.0) * slot
 
   place(top + left, dx: x, dy: y, section-label(prof, "Schedule"))
 
-  // Vertical spine
+  // Compute exclusion bands (complement of working-hours inside [min-start, min-end])
+  if working-hours.len() > 0 {
+    let clamped = ()
+    for wh in working-hours {
+      let s = calc.max(min-start, calc.min(min-end, parse-hhmm(wh.start)))
+      let e = calc.max(min-start, calc.min(min-end, parse-hhmm(wh.end)))
+      if e > s { clamped.push((s: s, e: e)) }
+    }
+    let sorted = clamped.sorted(key: it => it.s)
+    // Merge overlapping windows
+    let merged = ()
+    for w in sorted {
+      if merged.len() == 0 or w.s > merged.last().e {
+        merged.push(w)
+      } else {
+        let prev = merged.pop()
+        merged.push((s: prev.s, e: calc.max(prev.e, w.e)))
+      }
+    }
+    // Shade non-working exclusion bands subtly (legible on e-paper, light enough to still write over)
+    let excl-fill = if prof.at("color", default: false) { rgb("#eef1f6") } else { rgb("#ededed") }
+    let cursor = min-start
+    for w in merged {
+      if w.s > cursor {
+        let y1 = min-to-y(cursor)
+        let y2 = min-to-y(w.s)
+        place(top + left, dx: x + 17pt, dy: y1,
+          rect(width: width - 17pt, height: y2 - y1, fill: excl-fill, stroke: none)
+        )
+      }
+      cursor = calc.max(cursor, w.e)
+    }
+    if cursor < min-end {
+      let y1 = min-to-y(cursor)
+      let y2 = min-to-y(min-end)
+      place(top + left, dx: x + 17pt, dy: y1,
+        rect(width: width - 17pt, height: y2 - y1, fill: excl-fill, stroke: none)
+      )
+    }
+
+    // Crisp vertical accent spine on active working-hour windows
+    for w in merged {
+      let y1 = min-to-y(w.s)
+      let y2 = min-to-y(w.e)
+      vrule(prof, x + 21.5pt, y1, y2, color: "accent", width: 1.5pt)
+      // Subtle tick mark at exact half-hour start/end boundaries
+      if calc.rem(w.s, 60) != 0 {
+        hrule(prof, x + 17pt, x + 26pt, y1, color: "accent", width: 0.9pt)
+      }
+      if calc.rem(w.e, 60) != 0 {
+        hrule(prof, x + 17pt, x + 26pt, y2, color: "accent", width: 0.9pt)
+      }
+    }
+  }
+
+  // Base vertical spine
   vrule(prof, x + 22pt, t0, t0 + intervals * slot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
 
   for i in range(intervals + 1) {
     let hr = start-hour + i
     let ty = t0 + i * slot
+    let hr-lbl = if hr == 24 { "24" } else { pad2(hr) }
     place(top + left, dx: x, dy: ty - 3.5pt,
-      mono(prof, size: 7.2pt, color: "mid")[#pad2(hr)]
+      mono(prof, size: if intervals > 15 { 6.6pt } else { 7.2pt }, color: "mid")[#hr-lbl]
     )
     hrule(prof, x + 17pt, x + width, ty, color: "line", width: p-pt(prof.strokes_pt.hairline))
     if half-hour-ticks and i < intervals {

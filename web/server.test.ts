@@ -219,6 +219,21 @@ describe("config-utils & normalization", () => {
     badTpl.options.enabled_templates = ["not-a-real-template"];
     expect(validateConfig(badTpl).ok).toBe(false);
 
+    // Daily schedule supports 07:00..24:00 (Midnight) + multiple working_hours windows
+    const okWh = structuredClone(cfg);
+    const schedOk = okWh.templates.day_weekday.left.find((b: any) => b.type === "schedule");
+    schedOk.start_hour = 7;
+    schedOk.end_hour = 24;
+    schedOk.working_hours = [
+      { start: "08:00", end: "18:30" },
+      { start: "22:30", end: "24:00" },
+    ];
+    expect(validateConfig(okWh).ok).toBe(true);
+
+    const badWh = structuredClone(okWh);
+    badWh.templates.day_weekday.left.find((b: any) => b.type === "schedule").working_hours = [{ start: "18:30", end: "08:00" }];
+    expect(validateConfig(badWh).ok).toBe(false);
+
     // Empty project titles are allowed (hand-writable on tablet)
     const blankProj = structuredClone(cfg);
     blankProj.projects.items[0]!.title = "";
@@ -702,6 +717,16 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(tplData.build.pageCount).toBe(4);
     expect(tplData.build.parityOk).toBe(true);
     expect(tplData.build.linkCounts.rmpro).toBe(0); // headerless export has zero nav links!
+
+    // Verify ZIP of individual headerless PDFs is produced and downloadable with valid PK ZIP header
+    const zipArt = tplData.build.artifacts.find((a: any) => a.filename.endsWith("-rmpro-individual.zip"));
+    expect(zipArt).toBeTruthy();
+    const zipDl = await fetch(`${baseUrl}${zipArt.url}`);
+    expect(zipDl.status).toBe(200);
+    expect(zipDl.headers.get("content-type")).toBe("application/zip");
+    expect(zipDl.headers.get("content-disposition")).toContain("attachment;");
+    const zBytes = new Uint8Array(await zipDl.arrayBuffer());
+    expect([zBytes[0], zBytes[1], zBytes[2], zBytes[3]]).toEqual([0x50, 0x4b, 0x03, 0x04]);
 
     // Build deletion: single build, delete older (keep=1), and delete all
     const beforeList = ((await (await fetch(`${baseUrl}/api/builds`)).json()) as any).builds;
