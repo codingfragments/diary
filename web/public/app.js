@@ -1861,7 +1861,6 @@ async function loadInitialState() {
   const profRevs = { ...state.profileRev };
   const res = await fetch("/api/state");
   const data = await res.json();
-  state.activeConfig = data.activeConfig || "2027";
   state.configNames = data.configNames || ["2027"];
   state.pageCatalog = data.pageCatalog;
   state.templateCatalog = data.templateCatalog || [];
@@ -1874,12 +1873,15 @@ async function loadInitialState() {
     state.studio = { ...state.studio, ...data.studio };
     renderStudioMode();
   }
-  renderConfigSwitcher();
   if (!state.config || (!state.dirty && state.editRev === revAtFetch)) {
+    state.activeConfig = data.activeConfig || "2027";
     state.config = data.config;
     state.dirty = false;
     $("#dirty-badge").classList.add("hidden");
+    renderConfigSwitcher();
     renderAllConfigEditors();
+  } else {
+    renderConfigSwitcher();
   }
   for (const item of state.profileList) {
     const pname = item.name;

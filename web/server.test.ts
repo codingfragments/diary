@@ -1121,15 +1121,16 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       expect(delProf.status).toBe(200);
 
       // Private template override actually changes rendered PNG output vs built-in, then resets cleanly
-      const baseNotesPng = new Uint8Array(
-        await (
-          await fetch(`${u}/api/preview`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
-          })
-        ).arrayBuffer(),
-      );
+      const baseNotesRes = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+      });
+      expect(baseNotesRes.status).toBe(200);
+      expect(baseNotesRes.headers.get("content-type")).toBe("image/png");
+      const baseNotesPng = new Uint8Array(await baseNotesRes.arrayBuffer());
+      expect([baseNotesPng[0], baseNotesPng[1], baseNotesPng[2], baseNotesPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
       const ovPath = path.join(userHome, "templates", "pages", "notes.typ");
       await mkdir(path.dirname(ovPath), { recursive: true });
       const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
@@ -1138,26 +1139,31 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       const ovList = (await (await fetch(`${u}/api/templates-overrides`)).json()) as any;
       expect(ovList.overrides).toContain("pages/notes.typ");
 
-      const ovNotesPng = new Uint8Array(
-        await (
-          await fetch(`${u}/api/preview`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
-          })
-        ).arrayBuffer(),
-      );
+      const ovNotesRes = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+      });
+      expect(ovNotesRes.status).toBe(200);
+      expect(ovNotesRes.headers.get("content-type")).toBe("image/png");
+      const ovNotesPng = new Uint8Array(await ovNotesRes.arrayBuffer());
+      expect([ovNotesPng[0], ovNotesPng[1], ovNotesPng[2], ovNotesPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
       expect(Buffer.compare(Buffer.from(baseNotesPng), Buffer.from(ovNotesPng))).not.toBe(0);
 
       const resetOv = await fetch(`${u}/api/templates-overrides?path=pages/notes.typ`, { method: "DELETE" });
       expect(resetOv.status).toBe(200);
       expect(((await resetOv.json()) as any).overrides).toEqual([]);
 
-      // Built-in profile override + reset back to built-in default
+      // Built-in profile override + reset back to built-in default (verify restored color value!)
+      const origMid = st.profiles.manta.colors.mid;
       const mantaProf = structuredClone(st.profiles.manta);
       mantaProf.colors.mid = "#555555";
       expect((await fetch(`${u}/api/profiles/manta`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mantaProf) })).status).toBe(200);
-      expect((await fetch(`${u}/api/profiles/manta`, { method: "DELETE" })).status).toBe(200);
+      const resetProfRes = await fetch(`${u}/api/profiles/manta`, { method: "DELETE" });
+      expect(resetProfRes.status).toBe(200);
+      const resetBody = (await resetProfRes.json()) as any;
+      expect(resetBody.action).toBe("reset");
+      expect(resetBody.profileList.find((p: any) => p.name === "manta").profile.colors.mid).toBe(origMid);
 
       // CLI build dir `cli-*` must NOT be deleted by Studio DELETE /api/builds
       const cliDir = path.join(userHome, "builds", "cli-12345");
