@@ -482,6 +482,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     );
     expect(errEv.kind).toBe("assistant_error");
     expect(errEv.errorMessage).toBe("Auth failed");
+    const typeErr = parsePiJsonEvent(JSON.stringify({ type: "error", errorMessage: "Transport boom" }));
+    expect(typeErr.kind).toBe("assistant_error");
+    expect(typeErr.errorMessage).toBe("Transport boom");
   });
 
   test("offline mode (default llmEnabled=false) saves requests to inbox dir and returns 403 on run/config", async () => {

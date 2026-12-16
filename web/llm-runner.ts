@@ -193,7 +193,6 @@ export async function runPiHeadless(
             cb.onLog(parsed.logLine);
           } else if (parsed.assistantText) {
             lastAssistantText = parsed.assistantText;
-            lastAssistantError = "";
           }
         }
         idx = buf.indexOf("\n");

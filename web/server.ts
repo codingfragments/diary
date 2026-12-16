@@ -1482,10 +1482,19 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         } catch {
           // ignore if previewsDir does not exist
         }
-        await Promise.all([
+        const inboxCleanup = [
           rm(path.join(inboxRequestsDir, `${reqId}.md`), { force: true }).catch(() => undefined),
           rm(path.join(inboxRequestsDir, `${reqId}.json`), { force: true }).catch(() => undefined),
-        ]);
+        ];
+        // Also clean up original savedPath if server was restarted with a different --inbox-dir
+        const origSaved = delResult.removed.savedPath;
+        if (typeof origSaved === "string" && origSaved.endsWith(`${path.sep}requests${path.sep}${reqId}.md`)) {
+          inboxCleanup.push(
+            rm(origSaved, { force: true }).catch(() => undefined),
+            rm(origSaved.replace(/\.md$/, ".json"), { force: true }).catch(() => undefined),
+          );
+        }
+        await Promise.all(inboxCleanup);
         return jsonRes({ ok: true, deleted: reqId });
       }
 
