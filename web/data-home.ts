@@ -51,7 +51,7 @@ export async function atomicWriteFile(filePath: string, content: string): Promis
   await rename(tmp, filePath);
 }
 
-async function listRelFiles(dir: string, base = ""): Promise<string[]> {
+export async function listRelFiles(dir: string, base = ""): Promise<string[]> {
   const out: string[] = [];
   let entries;
   try {
@@ -281,7 +281,7 @@ export async function listPrivateTemplateOverrides(paths: DataHomePaths): Promis
   if (paths.isRepoDataDir) return [];
   await ensureDataHomeInitialized(paths);
   const all = await listRelFiles(paths.templatesDir);
-  return all.filter((rel) => isValidTemplateRelPath(rel)).sort();
+  return all.filter((rel) => isValidTemplateRelPath(rel) && !rel.includes("/.versions/")).sort();
 }
 
 export async function resetPrivateTemplateOverride(paths: DataHomePaths, relPath: string): Promise<boolean> {

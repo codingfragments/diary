@@ -26,6 +26,7 @@ const state = {
   profiles: {},
   profileList: [],
   templateOverrides: [],
+  templateVersions: [],
   pageCatalog: [],
   templateCatalog: [],
   tplPreviewBare: false,
@@ -1123,6 +1124,92 @@ function renderDynamicProfileSelectors() {
       sel.appendChild(el("option", { value: p.name, text: `${p.device} (${p.name})` }));
     }
     if (prev && list.some((p) => p.name === prev)) sel.value = prev;
+  }
+}
+
+function renderTemplateVersions() {
+  const box = $("#template-versions-list");
+  if (!box) return;
+  box.innerHTML = "";
+  const versions = state.templateVersions || [];
+  if (versions.length === 0) {
+    box.appendChild(
+      el("div", { class: "muted small", text: "No versioned templates yet. Use Annotate & Adjust + Run LLM to create v1, v2, v3 revisions." }),
+    );
+    return;
+  }
+  for (const meta of versions) {
+    const children = [
+      el("div", { class: "req-head" }, [
+        el("div", {}, [
+          el("strong", { text: meta.templatePath }),
+          el("div", { class: "mono muted small", text: `${meta.versions.length} version${meta.versions.length === 1 ? "" : "s"} · active: ${meta.activeVersion === 0 ? "default" : `v${meta.activeVersion}`}` }),
+        ]),
+      ]),
+    ];
+
+    const switcher = el("div", { class: "inline-form" }, [
+      el("span", { class: "mono muted small", text: "Active:" }),
+    ]);
+    for (const v of [0, ...meta.versions.map((ver) => ver.version)]) {
+      const isOn = meta.activeVersion === v;
+      const btn = el("button", {
+        class: `btn small ${isOn ? "primary" : "secondary"}`,
+        text: v === 0 ? "Default" : `v${v}`,
+        onclick: async () => {
+          if (isOn) return;
+          const res = await fetch("/api/template-versions/switch", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ templatePath: meta.templatePath, version: v }),
+          });
+          const data = await res.json();
+          if (!res.ok) showToast(data.error || "Version switch failed", true);
+          else {
+            showToast(`Switched ${meta.templatePath} to ${v === 0 ? "default" : `v${v}`}`);
+            state.templateVersions = (await (await fetch("/api/template-versions")).json()).templates || [];
+            renderTemplateVersions();
+            renderPreview();
+          }
+        },
+      });
+      switcher.appendChild(btn);
+    }
+    children.push(switcher);
+
+    for (const ver of meta.versions) {
+      const row = el("div", { class: "ann-comment-item" });
+      row.appendChild(
+        el("div", { class: "ann-comment-head" }, [
+          el("span", { class: "pin-chip", style: `background:var(--accent)`, text: `v${ver.version}` }),
+          el("span", { class: "mono muted small", text: new Date(ver.createdAt).toLocaleString() }),
+          el("button", {
+            class: "btn secondary small",
+            style: "font-size:10px",
+            text: "View Content",
+            onclick: async () => {
+              const res = await fetch("/api/template-versions/content", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ templatePath: meta.templatePath, version: ver.version }),
+              });
+              const data = await res.json();
+              if (!res.ok) {
+                showToast(data.error || "Could not read version", true);
+                return;
+              }
+              window.alert(`${meta.templatePath} v${ver.version}:\n\n${data.content.slice(0, 3000)}`);
+            },
+          }),
+        ]),
+      );
+      if (ver.summary) {
+        row.appendChild(el("div", { class: "small muted", text: ver.summary }));
+      }
+      children.push(row);
+    }
+
+    box.appendChild(el("div", { class: "req-card stack-sm" }, children));
   }
 }
 
@@ -2483,7 +2570,8 @@ async function loadInitialState() {
   state.pageCatalog = data.pageCatalog;
   state.templateCatalog = data.templateCatalog || [];
   state.profileList = data.profileList || [];
-  state.templateOverrides = data.templateOverrides || [];
+      state.templateOverrides = data.templateOverrides || [];
+  state.templateVersions = data.templateVersions || [];
   state.builds = data.builds;
   state.requests = data.requests;
   state.feedback = data.feedback;
@@ -2510,6 +2598,7 @@ async function loadInitialState() {
   }
   renderDynamicProfileSelectors();
   renderAllProfilesTab();
+  renderTemplateVersions();
   renderRequests();
   renderFeedback();
   renderBuildsHistory();
