@@ -12,6 +12,8 @@ import {
 } from "./config-utils.ts";
 import { parseStudioCliArgs, validateLlmConfig } from "./cli-config.ts";
 import { parsePiJsonEvent } from "./llm-runner.ts";
+import { renderTypstContactSheet } from "./contact-sheet.ts";
+import { renderHomebrewFormula } from "../scripts/build-release.ts";
 import { createApp } from "./server.ts";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
@@ -1190,4 +1192,42 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       await rm(userHome, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("M2 native Typst contact sheet (zero ImageMagick) and Homebrew formula renderer", async () => {
+    // Render 2 real preview PNGs, then stitch with pure Typst contact sheet
+    const p1Res = await fetch(`${baseUrl}/api/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: "rmpro", pageType: "day-weekday" }),
+    });
+    const p2Res = await fetch(`${baseUrl}/api/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: "manta", pageType: "week" }),
+    });
+    const csDir = path.join(fixtureRoot, "cs-test");
+    await mkdir(csDir, { recursive: true });
+    const f1 = path.join(csDir, "p1.png");
+    const f2 = path.join(csDir, "p2.png");
+    const outCs = path.join(csDir, "contact-sheet.png");
+    await writeFile(f1, new Uint8Array(await p1Res.arrayBuffer()));
+    await writeFile(f2, new Uint8Array(await p2Res.arrayBuffer()));
+
+    const cs = await renderTypstContactSheet(SRC_REPO, [f1, f2], outCs, 2);
+    expect(cs.ok).toBe(true);
+    const bytes = new Uint8Array(await readFile(outCs));
+    expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    const rb = renderHomebrewFormula({
+      version: "v0.1.0",
+      repo: "codingfragments/diary",
+      darwinArm64Sha: "a".repeat(64),
+      linuxX64Sha: "b".repeat(64),
+    });
+    expect(rb).toContain('depends_on "typst"');
+    expect(rb).toContain('depends_on "poppler"');
+    expect(rb).toContain("cf-diary-v0.1.0-macos-arm64.tar.gz");
+    expect(rb).toContain("cf-diary-v0.1.0-linux-x64.tar.gz");
+    expect(rb).toContain("CF_DIARY_APP_ROOT: pkgshare");
+  }, 45_000);
 });

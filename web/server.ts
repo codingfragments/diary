@@ -27,6 +27,7 @@ import {
   type StudioCliConfig,
 } from "./cli-config.ts";
 import { listAvailablePiModels, runLlmRequest } from "./llm-runner.ts";
+import { renderTypstContactSheet } from "./contact-sheet.ts";
 import {
   SAFE_NAME_RE,
   deleteNamedConfig,
@@ -900,17 +901,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               if (prevFiles.length > 0) {
                 const csName = `contact-sheet-${prof}.png`;
                 const csPath = path.join(bdir, csName);
-                const mont = await runCmd(
-                  ["montage", ...prevFiles, "-tile", "4x", "-geometry", "360x+10+10", "-border", "1", "-bordercolor", "#cccccc", "-background", "#f5f5f5", csPath],
-                  workRoot,
-                  60_000,
-                  signal,
-                );
+                const csRes = await renderTypstContactSheet(repoRoot, prevFiles, csPath, 4, signal);
                 await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
-                if (mont.aborted || signal?.aborted) {
+                if ((!csRes.ok && csRes.aborted) || signal?.aborted) {
                   return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
                 }
-                if (mont.exitCode === 0) {
+                if (csRes.ok) {
                   const csStat = await stat(csPath);
                   artifacts.push({
                     filename: csName,

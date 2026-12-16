@@ -5,6 +5,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 out_dir := "out"
 preview_dpi := "140"
+font_flags := "--font-path assets/fonts"
 
 # List all available recipes
 default:
@@ -14,43 +15,43 @@ default:
 calibration:
     @mkdir -p {{out_dir}}
     rm -f {{out_dir}}/calibration-prev-*.png
-    typst compile calibration.typ {{out_dir}}/calibration.pdf
+    typst compile {{font_flags}} calibration.typ {{out_dir}}/calibration.pdf
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/calibration.pdf {{out_dir}}/calibration-prev
     @ls -lh {{out_dir}}/calibration.pdf {{out_dir}}/calibration-prev-*.png
 
 # Watch calibration.typ and recompile on save
 watch-calibration:
     @mkdir -p {{out_dir}}
-    typst watch calibration.typ {{out_dir}}/calibration.pdf
+    typst watch {{font_flags}} calibration.typ {{out_dir}}/calibration.pdf
 
-# Build 12-page sampler PDFs (all page types) for both profiles + manifest parity + contact sheets
+# Build sampler PDFs (all page types) for both profiles + manifest parity + native Typst contact sheets
 sampler:
     @mkdir -p {{out_dir}}
     rm -f {{out_dir}}/prev-sampler-*.png {{out_dir}}/contact-sheet-*.png
-    typst compile --input profile=manta --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-manta.pdf
-    typst compile --input profile=rmpro --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-rmpro.pdf
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=sampler > {{out_dir}}/manifest-sampler-manta.json
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=sampler > {{out_dir}}/manifest-sampler-rmpro.json
+    typst compile {{font_flags}} --input profile=manta --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-manta.pdf
+    typst compile {{font_flags}} --input profile=rmpro --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-rmpro.pdf
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=sampler > {{out_dir}}/manifest-sampler-manta.json
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=sampler > {{out_dir}}/manifest-sampler-rmpro.json
     @diff -u {{out_dir}}/manifest-sampler-manta.json {{out_dir}}/manifest-sampler-rmpro.json || { echo "ERROR: Manta and Paper Pro sampler manifests differ!"; exit 1; }
     @echo "Sampler manifest parity OK (manta == rmpro)"
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-manta.pdf {{out_dir}}/prev-sampler-manta
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-rmpro.pdf {{out_dir}}/prev-sampler-rmpro
-    montage {{out_dir}}/prev-sampler-manta-*.png -tile 4x -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-manta.png
-    montage {{out_dir}}/prev-sampler-rmpro-*.png -tile 4x -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-rmpro.png
+    bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-manta.png {{out_dir}}/prev-sampler-manta-*.png
+    bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-rmpro.png {{out_dir}}/prev-sampler-rmpro-*.png
     @ls -lh {{out_dir}}/planner-2027-sampler-*.pdf {{out_dir}}/contact-sheet-*.png
 
 # Watch planner.typ sampler mode for a profile (default: rmpro)
 watch-sampler profile="rmpro":
     @mkdir -p {{out_dir}}
-    typst watch --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
+    typst watch {{font_flags}} --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
 
 # Build full 2027 planner for both profiles with strict link checks, manifest parity, geometry/safe-zone verification, and freeze guard
 build config="config/2027.yaml":
     @mkdir -p {{out_dir}}
-    typst compile --input profile=manta --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
-    typst compile --input profile=rmpro --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full > {{out_dir}}/manifest-manta.json
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input config={{config}} --input mode=full > {{out_dir}}/manifest-rmpro.json
+    typst compile {{font_flags}} --input profile=manta --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
+    typst compile {{font_flags}} --input profile=rmpro --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full > {{out_dir}}/manifest-manta.json
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input config={{config}} --input mode=full > {{out_dir}}/manifest-rmpro.json
     @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
     @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
     @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro")'
@@ -135,12 +136,12 @@ skim file=(out_dir + "/planner-2027-sampler-rmpro.pdf"):
         open "{{file}}"; \
     fi
 
-# Verify Typst can resolve Poppins and Noto Sans Mono
+# Verify Typst can resolve Poppins and Noto Sans Mono (using bundled assets/fonts)
 check-fonts:
-    @fonts="$(typst fonts)"; \
-    grep -qx "Poppins" <<< "$fonts" || { echo "Missing font: Poppins"; exit 1; }; \
-    grep -qx "Noto Sans Mono" <<< "$fonts" || { echo "Missing font: Noto Sans Mono"; exit 1; }; \
-    echo "Fonts OK: Poppins, Noto Sans Mono"
+    @fonts="$(typst fonts --ignore-system-fonts {{font_flags}})"; \
+    grep -qx "Poppins" <<< "$fonts" || { echo "Missing bundled font: Poppins"; exit 1; }; \
+    grep -qx "Noto Sans Mono" <<< "$fonts" || { echo "Missing bundled font: Noto Sans Mono"; exit 1; }; \
+    echo "Bundled fonts OK: Poppins, Noto Sans Mono"
 
 # Verify docs/*.md contain no em/en dashes or typographic quotes (per AGENTS.md)
 check-docs:
