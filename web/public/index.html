@@ -148,6 +148,30 @@
               <button id="btn-add-custom" class="btn secondary small">Add Page</button>
             </div>
           </div>
+
+          <!-- GROUP 6: DEDICATED TEMPLATES SECTION (ALL DISABLED BY DEFAULT) -->
+          <div class="card group-card">
+            <div class="card-head">
+              <h2>6. Templates Section</h2>
+              <div class="inline-meta">
+                <span class="mono muted small" id="templates-count-badge">0 selected</span>
+                <button id="btn-tpl-all" class="btn secondary small">All</button>
+                <button id="btn-tpl-none" class="btn secondary small">Clear</button>
+                <button id="btn-export-templates" class="btn primary small" disabled>Export No-Header PDF</button>
+              </div>
+            </div>
+            <div class="muted small" style="margin-bottom:8px">
+              Disabled by default. When at least one template is enabled, a header-nav-only <strong>Templates</strong> section is added and linked from the Year page — or export selected templates with <strong>no header</strong>.
+            </div>
+            <div class="sub-group-head" style="margin-bottom:6px">
+              <span class="variant-label mono muted small" style="margin:0">STRUCTURED TEMPLATES (11)</span>
+              <label class="check-inline small muted"><input type="checkbox" id="tpl-preview-bare" /> Preview headerless</label>
+            </div>
+            <div id="templates-structured-grid" class="sections-grid"></div>
+            <div class="variant-label mono muted small" style="margin-top:10px">SIMPLE NOTES &amp; PAPER TEMPLATES (7)</div>
+            <div id="templates-paper-grid" class="sections-grid"></div>
+            <div class="preview-strip" id="group-templates-previews"></div>
+          </div>
         </div>
 
         <aside class="right-col">
@@ -480,6 +504,7 @@
             <select id="build-mode">
               <option value="full">Individual Full Diary (all configured pages)</option>
               <option value="sampler">Sampler (1 page per active type + contact sheets)</option>
+              <option value="templates">Enabled Templates Only (No Header PDFs)</option>
             </select>
           </label>
           <div class="field">

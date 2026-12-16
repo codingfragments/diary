@@ -48,13 +48,22 @@ export interface PlannerConfig {
     holiday_regions: string[];
     include: {
       year: boolean;
+      year_goals: boolean;
+      reading_log: boolean;
+      tv_log: boolean;
+      quarters: boolean;
       projects: boolean;
       areas: boolean;
       months: boolean;
+      month_habits: boolean;
+      month_fitness: boolean;
+      month_gratitude: boolean;
+      month_review: boolean;
       weeks: boolean;
       days: boolean;
       notes_pool: boolean;
     };
+    enabled_templates: string[];
     custom_pages: CustomPageItem[];
   };
   holidays: HolidayItem[];
@@ -80,17 +89,49 @@ export interface PlannerConfig {
 
 export interface PageBreakdown {
   year: number;
+  year_goals: number;
+  reading_log: number;
+  tv_log: number;
+  quarters: number;
   projects: number;
   areas: number;
   months: number;
+  month_habits: number;
+  month_fitness: number;
+  month_gratitude: number;
+  month_review: number;
   weeks: number;
   days_weekday: number;
   days_weekend: number;
   weekday_notes: number;
   notes_pool: number;
   custom_pages: number;
+  templates_section: number;
   total: number;
 }
+
+export const TEMPLATE_CATALOG = [
+  { slug: "meeting-notes", title: "Meeting Notes", group: "Structured" },
+  { slug: "one-on-one", title: "1:1 / Stakeholder Notes", group: "Structured" },
+  { slug: "future-log", title: "Future Log (6 Months)", group: "Structured" },
+  { slug: "brain-dump", title: "Brain Dump & Inbox", group: "Structured" },
+  { slug: "eisenhower", title: "Eisenhower Priority Matrix", group: "Structured" },
+  { slug: "finance", title: "Finance & Budget Tracker", group: "Structured" },
+  { slug: "mood-sleep", title: "Mood & Sleep Tracker", group: "Structured" },
+  { slug: "travel", title: "Travel & Trip Planner", group: "Structured" },
+  { slug: "kanban", title: "Kanban / Sprint Board", group: "Structured" },
+  { slug: "decision-journal", title: "Decision Journal", group: "Structured" },
+  { slug: "home-maintenance", title: "Home Maintenance & Cleaning", group: "Structured" },
+  { slug: "paper-dotted", title: "Dotted (5 mm)", group: "Paper" },
+  { slug: "paper-lined", title: "Lined", group: "Paper" },
+  { slug: "paper-blank", title: "Blank (Nude)", group: "Paper" },
+  { slug: "paper-hexagonal", title: "Hexagonal", group: "Paper" },
+  { slug: "paper-storybook", title: "Storybook", group: "Paper" },
+  { slug: "paper-slides", title: "Slides / Storyboard", group: "Paper" },
+  { slug: "paper-isometric", title: "Isometric", group: "Paper" },
+] as const;
+
+export const ALLOWED_TEMPLATE_SLUGS = new Set<string>(TEMPLATE_CATALOG.map((t) => t.slug));
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
@@ -141,13 +182,24 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
       holiday_regions: Array.isArray(opts.holiday_regions) ? [...opts.holiday_regions] : ["DE-NRW", "US"],
       include: {
         year: inc.year ?? true,
+        year_goals: inc.year_goals ?? true,
+        reading_log: inc.reading_log ?? true,
+        tv_log: inc.tv_log ?? true,
+        quarters: inc.quarters ?? true,
         projects: inc.projects ?? true,
         areas: inc.areas ?? true,
         months: inc.months ?? true,
+        month_habits: inc.month_habits ?? true,
+        month_fitness: inc.month_fitness ?? true,
+        month_gratitude: inc.month_gratitude ?? true,
+        month_review: inc.month_review ?? true,
         weeks: inc.weeks ?? true,
         days: inc.days ?? true,
         notes_pool: inc.notes_pool ?? true,
       },
+      enabled_templates: Array.isArray(opts.enabled_templates)
+        ? opts.enabled_templates.filter((s: unknown): s is string => typeof s === "string")
+        : [],
       custom_pages: Array.isArray(opts.custom_pages)
         ? opts.custom_pages.map((c: any) => ({
             slug: c?.slug,
@@ -216,6 +268,10 @@ export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
   const { weekdays, weekends, weeks } = countWeekdaysAndWeekends(cfg.year, ws);
 
   const yearPages = inc.year ? 1 : 0;
+  const yearGoalsPages = inc.year_goals ? 1 : 0;
+  const readingLogPages = inc.reading_log ? 1 : 0;
+  const tvLogPages = inc.tv_log ? 1 : 0;
+  const quarterPages = inc.quarters ? 4 : 0;
 
   const projItems = cfg.projects.items.length;
   const projSpares = Math.max(0, cfg.projects.spares);
@@ -230,6 +286,10 @@ export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
   const areaPages = inc.areas && areaTotalSlots > 0 ? 1 + areaTotalSlots * (1 + areaNotes) : 0;
 
   const monthPages = inc.months ? 12 : 0;
+  const monthHabitsPages = inc.month_habits ? 12 : 0;
+  const monthFitnessPages = inc.month_fitness ? 12 : 0;
+  const monthGratitudePages = inc.month_gratitude ? 12 : 0;
+  const monthReviewPages = inc.month_review ? 12 : 0;
   const weekPages = inc.weeks ? weeks : 0;
   const daysWeekday = inc.days ? weekdays : 0;
   const daysWeekend = inc.days ? weekends : 0;
@@ -243,30 +303,50 @@ export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
   const notesPoolPages = inc.notes_pool && poolCount > 0 ? notesIndex + poolCount : 0;
 
   const customPages = cfg.options.custom_pages.filter((c) => c.enabled !== false).length;
+  const enabledTplCount = cfg.options.enabled_templates.length;
+  const templatesSectionPages = enabledTplCount > 0 ? 1 + enabledTplCount : 0;
 
   const total =
     yearPages +
+    yearGoalsPages +
+    readingLogPages +
+    tvLogPages +
+    quarterPages +
     projectPages +
     areaPages +
     monthPages +
+    monthHabitsPages +
+    monthFitnessPages +
+    monthGratitudePages +
+    monthReviewPages +
     weekPages +
     daysWeekday +
     daysWeekend +
     weekdayNotes +
     notesPoolPages +
-    customPages;
+    customPages +
+    templatesSectionPages;
 
   return {
     year: yearPages,
+    year_goals: yearGoalsPages,
+    reading_log: readingLogPages,
+    tv_log: tvLogPages,
+    quarters: quarterPages,
     projects: projectPages,
     areas: areaPages,
     months: monthPages,
+    month_habits: monthHabitsPages,
+    month_fitness: monthFitnessPages,
+    month_gratitude: monthGratitudePages,
+    month_review: monthReviewPages,
     weeks: weekPages,
     days_weekday: daysWeekday,
     days_weekend: daysWeekend,
     weekday_notes: weekdayNotes,
     notes_pool: notesPoolPages,
     custom_pages: customPages,
+    templates_section: templatesSectionPages,
     total,
   };
 }
@@ -440,6 +520,18 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
     errors.push("Total notes_pool pages (dotted + lined + blank) must be <= 54 to preserve 7 mm index tap targets");
   }
 
+  // Validate enabled_templates
+  const seenTpls = new Set<string>();
+  for (const [i, slug] of c.options.enabled_templates.entries()) {
+    if (!ALLOWED_TEMPLATE_SLUGS.has(slug)) {
+      errors.push(`options.enabled_templates[${i}] '${slug}' is not a known template slug`);
+    }
+    if (seenTpls.has(slug)) {
+      errors.push(`Duplicate template slug in options.enabled_templates: '${slug}'`);
+    }
+    seenTpls.add(slug);
+  }
+
   // Validate custom pages
   const customSlugs = new Set<string>();
   for (const [i, cp] of c.options.custom_pages.entries()) {
@@ -549,8 +641,16 @@ export function validateProfile(prof: unknown): { ok: true; profile: Record<stri
 
 export const PAGE_CATALOG = [
   { id: "year", label: "Year Index", group: "Calendar", file: "pages/year.typ" },
+  { id: "year-goals", label: "Annual Goals & Compass", group: "Calendar", file: "pages/extras.typ" },
+  { id: "reading-log", label: "Reading Log (Books)", group: "Calendar", file: "pages/extras.typ" },
+  { id: "tv-log", label: "TV & Film Log", group: "Calendar", file: "pages/extras.typ" },
+  { id: "quarter-1", label: "Quarterly Planner (Q1)", group: "Calendar", file: "pages/extras.typ" },
   { id: "month-jan", label: "Month (January)", group: "Calendar", file: "pages/month.typ" },
   { id: "month-may", label: "Month (May · 5 holidays)", group: "Calendar", file: "pages/month.typ" },
+  { id: "month-habits", label: "Monthly Habit Grid", group: "Calendar", file: "pages/extras.typ" },
+  { id: "month-fitness", label: "Monthly Fitness Log", group: "Calendar", file: "pages/extras.typ" },
+  { id: "month-gratitude", label: "Monthly Gratitude (Line-a-Day)", group: "Calendar", file: "pages/extras.typ" },
+  { id: "month-review", label: "Monthly Review", group: "Calendar", file: "pages/extras.typ" },
   { id: "week", label: "Week (W02)", group: "Calendar", file: "pages/week.typ" },
   { id: "day-weekday", label: "Workday (Active Variant)", group: "Daily Workday", file: "pages/day.typ" },
   { id: "day-workday-classic", label: "Workday · Classic", group: "Daily Workday", file: "pages/day.typ" },
@@ -574,6 +674,7 @@ export const PAGE_CATALOG = [
   { id: "notes-dotted", label: "Notes (Dotted)", group: "Notes", file: "pages/notes.typ" },
   { id: "notes-lined", label: "Notes (Lined)", group: "Notes", file: "pages/notes.typ" },
   { id: "notes-blank", label: "Notes (Blank)", group: "Notes", file: "pages/notes.typ" },
+  { id: "templates-index", label: "Templates Index", group: "Templates", file: "pages/templates.typ" },
 ] as const;
 
 export const ALLOWED_PAGE_IDS = new Set<string>(PAGE_CATALOG.map((p) => p.id));

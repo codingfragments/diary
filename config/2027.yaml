@@ -13,12 +13,21 @@ options:
     - US
   include:
     year: true
+    year_goals: true
+    reading_log: true
+    tv_log: true
+    quarters: true
     projects: true
     areas: true
     months: true
+    month_habits: true
+    month_fitness: true
+    month_gratitude: true
+    month_review: true
     weeks: true
     days: true
     notes_pool: true
+  enabled_templates: []
   custom_pages: []
 holidays:
   - date: 2027-01-01

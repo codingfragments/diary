@@ -41,7 +41,24 @@ beforeAll(async () => {
   baseFixture.options.weekday_notes_page = false;
   baseFixture.options.workday_variant = "classic";
   baseFixture.options.weekend_variant = "plans-diary";
-  baseFixture.options.include = { year: true, projects: true, areas: true, months: true, weeks: true, days: true, notes_pool: true };
+  baseFixture.options.include = {
+    year: true,
+    year_goals: true,
+    reading_log: true,
+    tv_log: true,
+    quarters: true,
+    projects: true,
+    areas: true,
+    months: true,
+    month_habits: true,
+    month_fitness: true,
+    month_gratitude: true,
+    month_review: true,
+    weeks: true,
+    days: true,
+    notes_pool: true,
+  };
+  baseFixture.options.enabled_templates = [];
   baseFixture.options.custom_pages = [];
   baseFixture.projects = {
     notes_per_item: 2,
@@ -81,10 +98,11 @@ afterAll(async () => {
 });
 
 describe("config-utils & normalization", () => {
-  test("computes exact 524-page baseline and 785-page weekday-notes total", async () => {
+  test("computes exact 579-page baseline (incl. 55 default extras) and 840-page weekday-notes total", async () => {
     const cfg = await loadFixtureConfig();
     const base = computePageBreakdown(cfg);
-    expect(base.total).toBe(524);
+    expect(base.total).toBe(579);
+    expect(base.templates_section).toBe(0);
     expect(base.days_weekday).toBe(261);
     expect(base.days_weekend).toBe(104);
     expect(base.weekday_notes).toBe(0);
@@ -93,7 +111,13 @@ describe("config-utils & normalization", () => {
     withNotes.options.weekday_notes_page = true;
     const expanded = computePageBreakdown(withNotes);
     expect(expanded.weekday_notes).toBe(261);
-    expect(expanded.total).toBe(785);
+    expect(expanded.total).toBe(840);
+
+    // Enabling 3 templates adds 1 index + 3 template pages = +4
+    const withTpls = structuredClone(cfg);
+    withTpls.options.enabled_templates = ["eisenhower", "paper-hexagonal", "paper-isometric"];
+    expect(computePageBreakdown(withTpls).templates_section).toBe(4);
+    expect(computePageBreakdown(withTpls).total).toBe(583);
   });
 
   test("partial YAML include defaults omitted flags to true (matching planner.typ)", async () => {
@@ -104,8 +128,8 @@ describe("config-utils & normalization", () => {
     expect(norm.options.include.year).toBe(true);
     expect(norm.options.include.months).toBe(true);
     expect(norm.options.include.days).toBe(false);
-    // 524 - 365 = 159
-    expect(computePageBreakdown(norm).total).toBe(159);
+    // 579 - 365 = 214
+    expect(computePageBreakdown(norm).total).toBe(214);
   });
 
   test("rejects unrenderable configs, bad capacities, and forbidden profile fonts", async () => {
@@ -184,11 +208,16 @@ describe("config-utils & normalization", () => {
       expect(validateConfig(okStyle).ok).toBe(true);
     }
 
-    // Sunday start computes exact 524 pages matching planner.typ
+    // Sunday start computes exact 579 pages matching planner.typ
     const sunCfg = structuredClone(cfg);
     sunCfg.week_start = "sunday";
     expect(validateConfig(sunCfg).ok).toBe(true);
-    expect(computePageBreakdown(sunCfg).total).toBe(524);
+    expect(computePageBreakdown(sunCfg).total).toBe(579);
+
+    // Reject unknown template slug
+    const badTpl = structuredClone(cfg);
+    badTpl.options.enabled_templates = ["not-a-real-template"];
+    expect(validateConfig(badTpl).ok).toBe(false);
 
     // Empty project titles are allowed (hand-writable on tablet)
     const blankProj = structuredClone(cfg);
@@ -255,6 +284,19 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     cfg.templates.month.blocks.find((b: any) => b.type === "month_goals").lines = 6;
 
     for (const pt of [
+      "year-goals",
+      "reading-log",
+      "tv-log",
+      "quarter-1",
+      "month-habits",
+      "month-fitness",
+      "month-gratitude",
+      "month-review",
+      "tpl:eisenhower",
+      "tpl-bare:paper-hexagonal",
+      "tpl-bare:paper-isometric",
+      "tpl-bare:paper-slides",
+      "tpl-bare:paper-storybook",
       "day-notes",
       "day-notes-dotted",
       "day-notes-lined",
@@ -295,13 +337,13 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(samplerRes.status).toBe(200);
     const sData = (await samplerRes.json()) as any;
     expect(sData.build.parityOk).toBe(true);
-    expect(sData.build.pageCount).toBe(13);
+    expect(sData.build.pageCount).toBe(21); // 13 core + 8 default extras
 
     const fullCfg = await loadFixtureConfig();
     fullCfg.week_start = "sunday";
     fullCfg.options.workday_variant = "cornell";
     fullCfg.options.weekend_variant = "open-journal";
-    // Full 524-page Sunday-start build (including all 365 days, Jan 1-3 & Dec 31 boundaries)
+    // Full 579-page Sunday-start build (including all 365 days + 55 default extras)
     const fullRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -310,7 +352,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(fullRes.status).toBe(200);
     const fData = (await fullRes.json()) as any;
     expect(fData.build.parityOk).toBe(true);
-    expect(fData.build.pageCount).toBe(524);
+    expect(fData.build.pageCount).toBe(579);
 
     // Verify Sunday-start manifest boundaries (week-2027-W01, week-2027-W53, day-2027-01-01, day-2027-12-31)
     const manArt = fData.build.artifacts.find((a: any) => a.filename === "manifest.json");
@@ -638,7 +680,28 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(events.some((e) => e.type === "log")).toBe(true);
     const doneEv = events.find((e) => e.type === "done");
     expect(doneEv).toBeTruthy();
-    expect(doneEv.payload.build.pageCount).toBe(12);
+    expect(doneEv.payload.build.pageCount).toBe(20); // 12 core + 8 default extras
+
+    // Standalone headerless templates export: 400 when 0 enabled, 200 with exact count when enabled
+    const emptyTplRes = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "templates", profiles: ["rmpro"], config: await loadFixtureConfig() }),
+    });
+    expect(emptyTplRes.status).toBe(400);
+
+    const tplCfg = await loadFixtureConfig();
+    tplCfg.options.enabled_templates = ["eisenhower", "paper-hexagonal", "paper-isometric", "paper-slides"];
+    const tplBuildRes = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "templates", profiles: ["manta", "rmpro"], config: tplCfg }),
+    });
+    expect(tplBuildRes.status).toBe(200);
+    const tplData = (await tplBuildRes.json()) as any;
+    expect(tplData.build.pageCount).toBe(4);
+    expect(tplData.build.parityOk).toBe(true);
+    expect(tplData.build.linkCounts.rmpro).toBe(0); // headerless export has zero nav links!
 
     // Build deletion: single build, delete older (keep=1), and delete all
     const beforeList = ((await (await fetch(`${baseUrl}/api/builds`)).json()) as any).builds;

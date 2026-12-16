@@ -8,7 +8,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import {
   ALLOWED_PAGE_IDS,
+  ALLOWED_TEMPLATE_SLUGS,
   PAGE_CATALOG,
+  TEMPLATE_CATALOG,
   computePageBreakdown,
   isValidSlug,
   normalizeConfig,
@@ -83,7 +85,7 @@ export interface BuildArtifact {
 export interface BuildRecord {
   id: string;
   createdAt: string;
-  mode: "full" | "sampler";
+  mode: "full" | "sampler" | "templates";
   profiles: string[];
   pageCount: number;
   parityOk: boolean;
@@ -433,6 +435,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
   function isValidPageType(pageType: string, cfg: PlannerConfig): boolean {
     if (ALLOWED_PAGE_IDS.has(pageType)) return true;
+    if (pageType.startsWith("tpl-bare:")) {
+      return ALLOWED_TEMPLATE_SLUGS.has(pageType.slice(9));
+    }
+    if (pageType.startsWith("tpl:")) {
+      return ALLOWED_TEMPLATE_SLUGS.has(pageType.slice(4));
+    }
     if (pageType.startsWith("custom:")) {
       const slug = pageType.slice(7);
       if (!isValidSlug(slug)) return false;
@@ -606,15 +614,22 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     return { ok: true, restoredFiles: snap.touchedFiles };
   }
 
-  // Shared PDF build execution used by both synchronous POST /api/build and streaming POST /api/build/start
+  // Shared PDF build execution used by synchronous POST /api/build and streaming POST /api/build/start
   async function executePdfBuild(
-    mode: "full" | "sampler",
+    mode: "full" | "sampler" | "templates",
     profiles: string[],
     cfgToUse: PlannerConfig,
     onProgress?: (pct: number, stage: string, line?: string) => void,
     signal?: AbortSignal,
     onBeginFinalize?: () => void,
   ): Promise<{ ok: true; build: BuildRecord } | { ok: false; status: number; error: string; log?: string }> {
+    if (mode === "templates" && cfgToUse.options.enabled_templates.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Select at least one template in the Templates section before exporting headerless templates.",
+      };
+    }
     const started = Date.now();
     await ensureStudioDirs();
     const buildId = `b-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${crypto.randomBytes(2).toString("hex")}`;
@@ -639,7 +654,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       }
       const prof = profiles[idx]!;
       const basePct = 10 + Math.round(idx * perProfWeight);
-      const pdfName = `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
+      const pdfName = mode === "templates"
+        ? `templates-${cfgToUse.year}-${prof}-no-header.pdf`
+        : `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
       const pdfPath = path.join(bdir, pdfName);
 
       onProgress?.(basePct, `Compiling ${prof} (${mode})...`, `typst compile --input profile=${prof} --input mode=${mode} planner.typ`);
@@ -669,36 +686,45 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         return { ok: false, status: 500, error: `Typst compile failed for ${prof}`, log: logs.join("\n") };
       }
 
-      onProgress?.(
-        basePct + Math.round(perProfWeight * 0.55),
-        `Extracting ${prof} manifest & counting links...`,
-        `Compiled ${pdfName} cleanly; extracting manifest...`,
-      );
-      const ev = await runCmd(
-        [
-          "typst",
-          "eval",
-          "query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))",
-          "--in",
-          "planner.typ",
-          "--input",
-          `profile=${prof}`,
-          "--input",
-          `config=${cfgRel}`,
-          "--input",
-          `mode=${mode}`,
-        ],
-        repoRoot,
-        60_000,
-        signal,
-      );
-      if (ev.aborted) {
-        return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+      let parsedManifest: Array<{ id: string; page: number }> = [];
+      if (mode === "templates") {
+        // Headerless template pages intentionally emit no page anchors/nav; construct deterministic manifest from enabled_templates
+        parsedManifest = cfgToUse.options.enabled_templates.map((slug, i) => ({
+          id: `template-bare-${slug}`,
+          page: i + 1,
+        }));
+      } else {
+        onProgress?.(
+          basePct + Math.round(perProfWeight * 0.55),
+          `Extracting ${prof} manifest & counting links...`,
+          `Compiled ${pdfName} cleanly; extracting manifest...`,
+        );
+        const ev = await runCmd(
+          [
+            "typst",
+            "eval",
+            "query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))",
+            "--in",
+            "planner.typ",
+            "--input",
+            `profile=${prof}`,
+            "--input",
+            `config=${cfgRel}`,
+            "--input",
+            `mode=${mode}`,
+          ],
+          repoRoot,
+          60_000,
+          signal,
+        );
+        if (ev.aborted) {
+          return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+        }
+        if (ev.exitCode !== 0) {
+          return { ok: false, status: 500, error: `Manifest extraction failed for ${prof}`, log: ev.stderr };
+        }
+        parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
       }
-      if (ev.exitCode !== 0) {
-        return { ok: false, status: 500, error: `Manifest extraction failed for ${prof}`, log: ev.stderr };
-      }
-      const parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
       manifests[prof] = parsedManifest;
 
       const st = await stat(pdfPath);
@@ -711,13 +737,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
       artifacts.push({
         filename: pdfName,
-        label: `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} PDF (${mode})`,
+        label: mode === "templates"
+          ? `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} Templates PDF (No Header)`
+          : `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} PDF (${mode})`,
         sizeBytes: st.size,
         url: `/api/builds/${buildId}/${pdfName}`,
         kind: "pdf",
       });
 
-      if (mode === "sampler") {
+      if (mode === "sampler" || mode === "templates") {
         onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
         const prevPrefix = path.join(bdir, `prev-${prof}`);
         const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], repoRoot, 60_000, signal);
@@ -856,6 +884,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           profiles: { manta, rmpro },
           breakdown: computePageBreakdown(config),
           pageCatalog: PAGE_CATALOG,
+          templateCatalog: TEMPLATE_CATALOG,
           builds,
           requests,
           feedback,
@@ -1109,11 +1138,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         let handedOff = false;
         try {
           const body = (await req.json()) as {
-            mode?: "full" | "sampler";
+            mode?: "full" | "sampler" | "templates";
             profiles?: string[];
             config?: unknown;
           };
-          const mode = body.mode === "sampler" ? "sampler" : "full";
+          const mode: "full" | "sampler" | "templates" =
+            body.mode === "sampler" ? "sampler" : body.mode === "templates" ? "templates" : "full";
           const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
           const profiles = [...new Set(requestedProfiles)].filter((p) => VALID_PROFILES.has(p));
           if (profiles.length === 0) return jsonRes({ error: "Select at least one valid profile (manta, rmpro)" }, 400);

@@ -23,6 +23,8 @@ const state = {
   config: null,
   profiles: { manta: null, rmpro: null },
   pageCatalog: [],
+  templateCatalog: [],
+  tplPreviewBare: false,
   builds: [],
   requests: [],
   feedback: [],
@@ -101,9 +103,17 @@ function formatBytes(n) {
 function computeClientBreakdown(cfg) {
   const inc = cfg.options?.include || {};
   const incYear = inc.year ?? true;
+  const incYearGoals = inc.year_goals ?? true;
+  const incReadingLog = inc.reading_log ?? true;
+  const incTvLog = inc.tv_log ?? true;
+  const incQuarters = inc.quarters ?? true;
   const incProjects = inc.projects ?? true;
   const incAreas = inc.areas ?? true;
   const incMonths = inc.months ?? true;
+  const incMonthHabits = inc.month_habits ?? true;
+  const incMonthFitness = inc.month_fitness ?? true;
+  const incMonthGratitude = inc.month_gratitude ?? true;
+  const incMonthReview = inc.month_review ?? true;
   const incWeeks = inc.weeks ?? true;
   const incDays = inc.days ?? true;
   const incNotesPool = inc.notes_pool ?? true;
@@ -127,11 +137,19 @@ function computeClientBreakdown(cfg) {
   for (let cur = firstStart; cur <= dec31; cur += 7 * 86400 * 1000) weeks++;
 
   const yearP = incYear ? 1 : 0;
+  const yearGoalsP = incYearGoals ? 1 : 0;
+  const readingP = incReadingLog ? 1 : 0;
+  const tvP = incTvLog ? 1 : 0;
+  const quartersP = incQuarters ? 4 : 0;
   const projSlots = (cfg.projects?.items?.length || 0) + Math.max(0, cfg.projects?.spares || 0);
   const projP = incProjects && projSlots > 0 ? 1 + projSlots * (1 + Math.max(0, cfg.projects?.notes_per_item || 0)) : 0;
   const areaSlots = (cfg.areas?.items?.length || 0) + Math.max(0, cfg.areas?.spares || 0);
   const areaP = incAreas && areaSlots > 0 ? 1 + areaSlots * (1 + Math.max(0, cfg.areas?.notes_per_item || 0)) : 0;
   const monthP = incMonths ? 12 : 0;
+  const mHabitsP = incMonthHabits ? 12 : 0;
+  const mFitnessP = incMonthFitness ? 12 : 0;
+  const mGratitudeP = incMonthGratitude ? 12 : 0;
+  const mReviewP = incMonthReview ? 12 : 0;
   const weekP = incWeeks ? weeks : 0;
   const wdDaysP = incDays ? weekdays : 0;
   const weDaysP = incDays ? weekends : 0;
@@ -142,19 +160,34 @@ function computeClientBreakdown(cfg) {
     Math.max(0, cfg.notes_pool?.blank || 0);
   const notesP = incNotesPool && poolCount > 0 ? (cfg.notes_pool?.index !== false ? 1 : 0) + poolCount : 0;
   const customP = (cfg.options?.custom_pages || []).filter((c) => c.enabled !== false).length;
+  const enabledTpls = (cfg.options?.enabled_templates || []).length;
+  const tplsP = enabledTpls > 0 ? 1 + enabledTpls : 0;
 
   return {
     year: yearP,
+    year_goals: yearGoalsP,
+    reading_log: readingP,
+    tv_log: tvP,
+    quarters: quartersP,
     projects: projP,
     areas: areaP,
     months: monthP,
+    month_habits: mHabitsP,
+    month_fitness: mFitnessP,
+    month_gratitude: mGratitudeP,
+    month_review: mReviewP,
     weeks: weekP,
     days_weekday: wdDaysP,
     days_weekend: weDaysP,
     weekday_notes: wdNotesP,
     notes_pool: notesP,
     custom_pages: customP,
-    total: yearP + projP + areaP + monthP + weekP + wdDaysP + weDaysP + wdNotesP + notesP + customP,
+    templates_section: tplsP,
+    enabled_tpl_count: enabledTpls,
+    total:
+      yearP + yearGoalsP + readingP + tvP + quartersP +
+      projP + areaP + monthP + mHabitsP + mFitnessP + mGratitudeP + mReviewP +
+      weekP + wdDaysP + weDaysP + wdNotesP + notesP + customP + tplsP,
   };
 }
 
@@ -188,6 +221,12 @@ function updatePageCountBadges() {
   $("#areas-pages-badge").textContent = `${bd.areas}p`;
   $("#proj-area-count-badge").textContent = `${bd.projects + bd.areas}p`;
   $("#notes-count-badge").textContent = `${bd.notes_pool + bd.custom_pages}p`;
+  const tplBadge = $("#templates-count-badge");
+  if (tplBadge) {
+    tplBadge.textContent = bd.enabled_tpl_count > 0 ? `${bd.enabled_tpl_count} selected (${bd.templates_section}p)` : "0 selected (hidden)";
+  }
+  const expTplBtn = $("#btn-export-templates");
+  if (expTplBtn) expTplBtn.disabled = bd.enabled_tpl_count === 0;
   renderCalendarAndDaysToggles(bd);
 }
 
@@ -259,12 +298,20 @@ function renderCalendarAndDaysToggles(bd) {
     b.classList.toggle("active", b.dataset.weekStart === ws);
   });
 
-  // Group 1: Calendar toggles
+  // Group 1: Calendar, Yearly, Quarterly & Monthly Reviews toggles
   const calBox = $("#group-calendar-toggles");
   calBox.innerHTML = "";
   const calRows = [
     { key: "year", label: "Year Index", count: bd.year },
+    { key: "year_goals", label: "Annual Goals (Yearly)", count: bd.year_goals },
+    { key: "reading_log", label: "Reading Log (Yearly)", count: bd.reading_log },
+    { key: "tv_log", label: "TV & Film Log (Yearly)", count: bd.tv_log },
+    { key: "quarters", label: "Quarters Q1–Q4 (Quarterly)", count: bd.quarters },
     { key: "months", label: "Months (12)", count: bd.months },
+    { key: "month_habits", label: "Habit Grid (Monthly)", count: bd.month_habits },
+    { key: "month_fitness", label: "Fitness Log (Monthly)", count: bd.month_fitness },
+    { key: "month_gratitude", label: "Gratitude Line-a-Day (Mo)", count: bd.month_gratitude },
+    { key: "month_review", label: "Monthly Review (Monthly)", count: bd.month_review },
     { key: "weeks", label: `Weeks (${ws === "sunday" ? "Sun" : "ISO Mon"})`, count: bd.weeks },
   ];
   for (const r of calRows) {
@@ -312,10 +359,17 @@ function renderGroupedSections() {
   const calPrev = $("#group-calendar-previews");
   calPrev.innerHTML = "";
   for (const [id, lbl] of [
-    ["year", "Preview Year"],
-    ["month-jan", "Preview Jan"],
-    ["month-may", "Preview May (5 hols)"],
-    ["week", "Preview Week"],
+    ["year", "Year"],
+    ["year-goals", "Goals"],
+    ["reading-log", "Books"],
+    ["tv-log", "TV Log"],
+    ["quarter-1", "Q1"],
+    ["month-jan", "Jan"],
+    ["month-habits", "Habits"],
+    ["month-fitness", "Fitness"],
+    ["month-gratitude", "Gratitude"],
+    ["month-review", "Review"],
+    ["week", "Week"],
   ]) {
     calPrev.appendChild(makePreviewChip(id, lbl));
   }
@@ -444,6 +498,51 @@ function renderGroupedSections() {
   }
   for (const cp of (cfg.options.custom_pages || []).filter((c) => c.enabled !== false)) {
     notesPrev.appendChild(makePreviewChip(`custom:${cp.slug}`, cp.title));
+  }
+
+  // Group 6: Dedicated Templates Section (11 Structured + 7 Simple Paper, all disabled by default)
+  const enabledSet = new Set(cfg.options.enabled_templates || []);
+  const sGrid = $("#templates-structured-grid");
+  const pGrid = $("#templates-paper-grid");
+  if (sGrid && pGrid) {
+    sGrid.innerHTML = "";
+    pGrid.innerHTML = "";
+    const prefix = state.tplPreviewBare ? "tpl-bare:" : "tpl:";
+    for (const t of state.templateCatalog || []) {
+      const targetId = `${prefix}${t.slug}`;
+      const cb = el("input", {
+        type: "checkbox",
+        checked: enabledSet.has(t.slug),
+        onchange: (e) => {
+          const cur = new Set(state.config.options.enabled_templates || []);
+          if (e.target.checked) cur.add(t.slug);
+          else cur.delete(t.slug);
+          // Preserve canonical catalog order
+          state.config.options.enabled_templates = (state.templateCatalog || [])
+            .map((x) => x.slug)
+            .filter((s) => cur.has(s));
+          renderGroupedSections();
+          markDirty();
+        },
+      });
+      const prevBtn = el("button", {
+        class: `cat-btn${state.selectedPage === targetId ? " active" : ""}`,
+        style: "padding:2px 6px;font-size:11px",
+        text: "View",
+        onclick: () => selectPreviewPage(targetId, `${t.title}${state.tplPreviewBare ? " (No Header)" : ""}`),
+      });
+      const row = el("div", { class: "section-item" }, [
+        el("label", {}, [cb, el("span", { class: "small", text: t.title })]),
+        prevBtn,
+      ]);
+      if (t.group === "Paper") pGrid.appendChild(row);
+      else sGrid.appendChild(row);
+    }
+    const tplPrev = $("#group-templates-previews");
+    if (tplPrev) {
+      tplPrev.innerHTML = "";
+      tplPrev.appendChild(makePreviewChip("templates-index", "Preview Templates Index"));
+    }
   }
 
   syncRequestTargetDropdown();
@@ -1461,6 +1560,7 @@ async function loadInitialState() {
   const res = await fetch("/api/state");
   const data = await res.json();
   state.pageCatalog = data.pageCatalog;
+  state.templateCatalog = data.templateCatalog || [];
   state.builds = data.builds;
   state.requests = data.requests;
   state.feedback = data.feedback;
@@ -1908,6 +2008,34 @@ function wireEvents() {
   $("#btn-open-build").addEventListener("click", openModal);
   $("#btn-close-build").addEventListener("click", closeModal);
   $("#build-backdrop").addEventListener("click", closeModal);
+
+  $("#btn-tpl-all").addEventListener("click", () => {
+    state.config.options.enabled_templates = (state.templateCatalog || []).map((t) => t.slug);
+    renderGroupedSections();
+    markDirty();
+  });
+  $("#btn-tpl-none").addEventListener("click", () => {
+    state.config.options.enabled_templates = [];
+    renderGroupedSections();
+    markDirty();
+  });
+  $("#tpl-preview-bare").addEventListener("change", (e) => {
+    state.tplPreviewBare = e.target.checked;
+    if (state.selectedPage.startsWith("tpl:") || state.selectedPage.startsWith("tpl-bare:")) {
+      const slug = state.selectedPage.replace(/^tpl(-bare)?:/, "");
+      state.selectedPage = `${state.tplPreviewBare ? "tpl-bare:" : "tpl:"}${slug}`;
+      renderPreview();
+    }
+    renderGroupedSections();
+  });
+  $("#btn-export-templates").addEventListener("click", () => {
+    if ((state.config.options.enabled_templates || []).length === 0) {
+      showToast("Enable at least one template first", true);
+      return;
+    }
+    $("#build-mode").value = "templates";
+    openModal();
+  });
 
   $("#btn-delete-older-builds").addEventListener("click", async () => {
     if (state.builds.length <= 1) return;
