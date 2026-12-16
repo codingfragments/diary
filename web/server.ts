@@ -50,6 +50,7 @@ import {
 } from "./cli-config.ts";
 import { listAvailablePiModels, runLlmRequest } from "./llm-runner.ts";
 import { renderTypstContactSheet } from "./contact-sheet.ts";
+import { annotationsToPromptText, validateAnnotationSession } from "./annotations.ts";
 import {
   SAFE_NAME_RE,
   deleteNamedConfig,
@@ -1217,6 +1218,71 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           llmConfig: activeLlmConfig,
           apiKeyPresent: Boolean(process.env[activeLlmConfig.apiKeyEnv]),
         });
+      }
+
+      // ---------- API: ANNOTATIONS (M3) ----------
+      // Save a graphical annotation session: annotated.png (optional) + annotations.json + ready-to-run prompt.
+      // When LLM is disabled, saves to the offline inbox; when enabled (and repo-local), queues as a request.
+      if (req.method === "POST" && pathname === "/api/annotations") {
+        await ensureStudioDirs();
+        const body = (await req.json()) as {
+          session?: unknown;
+          annotatedPngBase64?: string;
+        };
+        const check = validateAnnotationSession(body.session);
+        if (!check.ok) return jsonRes({ error: "Invalid annotation session", errors: check.errors }, 400);
+        const session = check.session;
+
+        const now = new Date().toISOString();
+        const annId = `ann-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
+        const annDir = path.join(dataPaths.annotationsDir, annId);
+        await mkdir(annDir, { recursive: true });
+        await atomicWrite(path.join(annDir, "annotations.json"), JSON.stringify(session, null, 2));
+
+        if (typeof body.annotatedPngBase64 === "string" && body.annotatedPngBase64.length > 0) {
+          const PNG_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+          if (!PNG_RE.test(body.annotatedPngBase64) || body.annotatedPngBase64.length > 12_000_000) {
+            return jsonRes({ error: "annotatedPngBase64 must be a data:image/png base64 string under 12 MB" }, 400);
+          }
+          const bytes = Buffer.from(body.annotatedPngBase64.slice("data:image/png;base64,".length), "base64");
+          if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
+            return jsonRes({ error: "annotatedPngBase64 does not decode to a PNG" }, 400);
+          }
+          await writeFile(path.join(annDir, "annotated.png"), bytes);
+        }
+
+        // Build the ready-to-run prompt text from exact pt coordinates
+        const promptText = annotationsToPromptText(session);
+        const annRequest: PageRequest = {
+          id: `req-${annId}`,
+          createdAt: now,
+          updatedAt: now,
+          kind: "change",
+          targetPage: session.pageType,
+          title: `Annotated: ${session.pageType}`,
+          prompt: promptText,
+          profile: session.profile,
+          status: cli.llmEnabled ? "draft" : "saved",
+          savedPath: null,
+          beforePreviewUrl: null,
+          iterations: [],
+        };
+        annRequest.savedPath = await saveRequestToInbox(annRequest);
+        await withStoreLock(requestsPath, async () => {
+          const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+          list.unshift(annRequest);
+          await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+        });
+        return jsonRes(
+          {
+            ok: true,
+            annotationId: annId,
+            annotationsDir: path.join(dataPaths.annotationsDir, annId),
+            request: annRequest,
+            llmEnabled: cli.llmEnabled,
+          },
+          201,
+        );
       }
 
       // ---------- API: LIVE RUN SSE EVENTS & CANCEL ----------

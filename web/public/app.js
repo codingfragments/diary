@@ -1327,6 +1327,500 @@ function renderAllProfilesTab() {
   }
 }
 
+// ---------- GRAPHICAL ANNOTATOR (M3) ----------
+const ANN = {
+  open: false,
+  tool: "box",
+  color: "#d0021b",
+  marks: [],      // annotation objects in pt space
+  redoStack: [],
+  svgEl: null,
+  canvasEl: null,
+  baseImgEl: null,
+  drawing: false,
+  draftPts: null,  // current in-progress shape in pt
+  pinCounter: 0,
+  lastPreviewUrl: null,
+  annPageType: null,
+  annProfile: null,
+};
+
+const ANN_NS = "http://www.w3.org/2000/svg";
+
+function annSvgEl(tag, attrs) {
+  const el = document.createElementNS(ANN_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, String(v));
+  }
+  return el;
+}
+
+function annDisplaySize() {
+  const r = ANN.baseImgEl.getBoundingClientRect();
+  const wrap = ANN.baseImgEl.parentElement.getBoundingClientRect();
+  return { w: r.width, h: r.height, top: r.top - wrap.top, left: r.left - wrap.left };
+}
+
+function annCssToPt(cx, cy) {
+  const r = ANN.baseImgEl.getBoundingClientRect();
+  return { x: (cx / r.width) * 460.8, y: (cy / r.height) * 614.4 };
+}
+
+function annPtToCss(p) {
+  const r = ANN.baseImgEl.getBoundingClientRect();
+  return { x: (p.x / 460.8) * r.width, y: (p.y / 614.4) * r.height };
+}
+
+function openAnnotator() {
+  if (!state.previewObjectUrl) {
+    showToast("Wait for the live preview to render first", true);
+    return;
+  }
+  ANN.lastPreviewUrl = state.previewObjectUrl;
+  ANN.annPageType = state.selectedPage;
+  ANN.annProfile = state.previewProfile;
+  ANN.marks = [];
+  ANN.redoStack = [];
+  ANN.pinCounter = 0;
+  $("#annotator-modal").classList.remove("hidden");
+  ANN.open = true;
+
+  ANN.baseImgEl = $("#ann-base-img");
+  ANN.baseImgEl.src = ANN.lastPreviewUrl;
+  ANN.svgEl = $("#ann-svg");
+  ANN.canvasEl = $("#ann-freehand-canvas");
+
+  requestAnimationFrame(() => {
+    const { w, h } = annDisplaySize();
+    ANN.svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    ANN.canvasEl.width = Math.round(w);
+    ANN.canvasEl.height = Math.round(h);
+    updateAnnGridOverlay();
+    renderAnnAll();
+  });
+  $("#btn-close-annotator").focus();
+}
+
+function closeAnnotator() {
+  if (ANN.marks.length > 0 && !window.confirm("Discard all annotations?")) return;
+  ANN.open = false;
+  $("#annotator-modal").classList.add("hidden");
+}
+
+function updateAnnGridOverlay() {
+  const grid = $("#ann-grid-overlay");
+  if (!grid) return;
+  if (!$("#ann-grid").checked) {
+    grid.classList.add("hidden");
+    grid.innerHTML = "";
+    return;
+  }
+  grid.classList.remove("hidden");
+  const { w, h } = annDisplaySize();
+  // 10 mm = 28.35 pt -> css px scale
+  const mmPx = (w / 460.8) * 28.3465;
+  grid.setAttribute("viewBox", `0 0 ${w} ${h}`);
+  let inner = "";
+  for (let x = mmPx; x < w; x += mmPx) {
+    inner += `<line x1="${x}" y1="0" x2="${x}" y2="${h}" stroke="#9bb8fa" stroke-width="0.5" stroke-dasharray="3,4" opacity="0.5"/>`;
+  }
+  for (let y = mmPx; y < h; y += mmPx) {
+    inner += `<line x1="0" y1="${y}" x2="${w}" y2="${y}" stroke="#9bb8fa" stroke-width="0.5" stroke-dasharray="3,4" opacity="0.5"/>`;
+  }
+  grid.innerHTML = inner;
+}
+
+function annShapeNode(mark, isDraft = false) {
+  const opacity = isDraft ? 0.55 : 1;
+  const common = { stroke: mark.color, "stroke-width": isDraft ? 1.6 : 2, fill: "none", opacity };
+  if (mark.tool === "box") {
+    const p1 = annPtToCss({ x: mark.rect_pt.x, y: mark.rect_pt.y });
+    const p2 = annPtToCss({ x: mark.rect_pt.x + mark.rect_pt.w, y: mark.rect_pt.y + mark.rect_pt.h });
+    const node = annSvgEl("rect", {
+      ...common,
+      x: Math.min(p1.x, p2.x),
+      y: Math.min(p1.y, p2.y),
+      width: Math.abs(p2.x - p1.x),
+      height: Math.abs(p2.y - p1.y),
+      rx: 3,
+      fill: mark.color,
+      "fill-opacity": isDraft ? 0.04 : 0.07,
+    });
+    if (!isDraft) node.style.cursor = "pointer";
+    return node;
+  }
+  if (mark.tool === "arrow") {
+    const p1 = annPtToCss(mark.from_pt);
+    const p2 = annPtToCss(mark.to_pt);
+    const g = annSvgEl("g", {});
+    g.appendChild(annSvgEl("line", { ...common, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }));
+    const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    const hl = 9;
+    g.appendChild(
+      annSvgEl("polyline", {
+        points: `${p2.x},${p2.y} ${p2.x - hl * Math.cos(ang - 0.45)},${p2.y - hl * Math.sin(ang - 0.45)} ${p2.x - hl * Math.cos(ang + 0.45)},${p2.y - hl * Math.sin(ang + 0.45)}`,
+        ...common,
+        fill: mark.color,
+      }),
+    );
+    return g;
+  }
+  if (mark.tool === "freehand") {
+    const pts = mark.points_pt.map((p) => annPtToCss(p));
+    const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    return annSvgEl("path", { ...common, d, "stroke-linejoin": "round", "stroke-linecap": "round" });
+  }
+  if (mark.tool === "pin") {
+    const p = annPtToCss(mark.at_pt);
+    const g = annSvgEl("g", {});
+    g.appendChild(annSvgEl("circle", { cx: p.x, cy: p.y, r: 11, fill: mark.color, opacity }));
+    const t = annSvgEl("text", {
+      x: p.x,
+      y: p.y + 3.5,
+      "text-anchor": "middle",
+      fill: "#fff",
+      "font-size": "10",
+      "font-weight": "700",
+      "font-family": "monospace",
+      opacity,
+    });
+    t.textContent = mark.pinNum;
+    g.appendChild(t);
+    return g;
+  }
+  return null;
+}
+
+function renderAnnAll() {
+  ANN.svgEl.innerHTML = "";
+  for (const mark of ANN.marks) {
+    const node = annShapeNode(mark);
+    if (node) {
+      node.addEventListener("pointerdown", (e) => {
+        if (ANN.tool !== null && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          ANN.marks = ANN.marks.filter((m) => m !== mark);
+          ANN.redoStack.push(mark);
+          renderAnnAll();
+          renderAnnComments();
+        }
+      });
+      ANN.svgEl.appendChild(node);
+    }
+  }
+  if (ANN.draftPts) {
+    const draft = annShapeNode(ANN.draftPts, true);
+    if (draft) ANN.svgEl.appendChild(draft);
+  }
+  const count = $("#ann-count");
+  if (count) count.textContent = `${ANN.marks.length} mark${ANN.marks.length === 1 ? "" : "s"}`;
+}
+
+function renderAnnComments() {
+  const list = $("#ann-comments-list");
+  if (!list) return;
+  list.innerHTML = "";
+  if (ANN.marks.length === 0) {
+    list.appendChild(el("div", { class: "muted small", text: "Draw a box, arrow, pen sketch, or pin; then describe each mark here." }));
+    return;
+  }
+  for (const mark of ANN.marks) {
+    const item = el("div", { class: "ann-comment-item" });
+    const head = el("div", { class: "ann-comment-head" });
+    const chipText =
+      mark.tool === "pin" ? `#${mark.pinNum}` :
+      mark.tool === "box" ? "BOX" :
+      mark.tool === "arrow" ? "ARROW" : "PEN";
+    head.appendChild(el("span", { class: "pin-chip", style: `background:${mark.color}`, text: chipText }));
+    head.appendChild(
+      el("span", {
+        class: "mono muted small",
+        text: mark.tool === "box"
+          ? `${mark.rect_pt.x.toFixed(0)},${mark.rect_pt.y.toFixed(0)} ${mark.rect_pt.w.toFixed(0)}x${mark.rect_pt.h.toFixed(0)}pt`
+          : "pt coords",
+      }),
+    );
+    const del = el("button", {
+      class: "btn danger small",
+      style: "padding:0 6px;font-size:10px",
+      text: "×",
+      onclick: () => {
+        ANN.marks = ANN.marks.filter((m) => m !== mark);
+        ANN.redoStack = [];
+        renderAnnAll();
+        renderAnnComments();
+      },
+    });
+    head.appendChild(del);
+    item.appendChild(head);
+    const ta = el("textarea", {
+      rows: 2,
+      placeholder: "What should change here?",
+    });
+    ta.value = mark.comment || "";
+    ta.addEventListener("input", () => {
+      mark.comment = ta.value;
+    });
+    item.appendChild(ta);
+    list.appendChild(item);
+  }
+}
+
+async function saveAnnotations() {
+  if (ANN.marks.length === 0) {
+    showToast("Draw at least one annotation first", true);
+    return;
+  }
+  const withComment = ANN.marks.some((m) => (m.comment || "").trim().length > 0);
+  if (!withComment && !window.confirm("No comments written. Save the visual markup without any textual hints?")) {
+    return;
+  }
+
+  // Composite annotated.png = base preview + SVG overlay rendered into a canvas
+  let annotatedBase64 = null;
+  try {
+    const img = ANN.baseImgEl;
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth || img.width;
+    c.height = img.naturalHeight || img.height;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    // Draw marks directly on canvas (same geometry math, scaled to natural size)
+    const scaleX = c.width / img.getBoundingClientRect().width;
+    const scaleY = c.height / img.getBoundingClientRect().height;
+    for (const mark of ANN.marks) {
+      ctx.save();
+      ctx.strokeStyle = mark.color;
+      ctx.fillStyle = mark.color;
+      ctx.lineWidth = 2 * scaleX;
+      ctx.globalAlpha = 0.95;
+      if (mark.tool === "box") {
+        const p1 = annPtToCss({ x: mark.rect_pt.x, y: mark.rect_pt.y });
+        const p2 = annPtToCss({ x: mark.rect_pt.x + mark.rect_pt.w, y: mark.rect_pt.y + mark.rect_pt.h });
+        ctx.globalAlpha = 0.12;
+        ctx.fillRect(p1.x * scaleX, p1.y * scaleY, (p2.x - p1.x) * scaleX, (p2.y - p1.y) * scaleY);
+        ctx.globalAlpha = 1;
+        ctx.strokeRect(p1.x * scaleX, p1.y * scaleY, (p2.x - p1.x) * scaleX, (p2.y - p1.y) * scaleY);
+      } else if (mark.tool === "arrow") {
+        const p1 = annPtToCss(mark.from_pt);
+        const p2 = annPtToCss(mark.to_pt);
+        ctx.beginPath();
+        ctx.moveTo(p1.x * scaleX, p1.y * scaleY);
+        ctx.lineTo(p2.x * scaleX, p2.y * scaleY);
+        ctx.stroke();
+        const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        const hl = 10 * scaleX;
+        ctx.beginPath();
+        ctx.moveTo(p2.x * scaleX, p2.y * scaleY);
+        ctx.lineTo((p2.x - hl * Math.cos(ang - 0.45)) * scaleX, (p2.y - hl * Math.sin(ang - 0.45)) * scaleY);
+        ctx.lineTo((p2.x - hl * Math.cos(ang + 0.45)) * scaleX, (p2.y - hl * Math.sin(ang + 0.45)) * scaleY);
+        ctx.closePath();
+        ctx.fill();
+      } else if (mark.tool === "freehand") {
+        ctx.beginPath();
+        mark.points_pt.forEach((p, i) => {
+          const q = annPtToCss(p);
+          if (i === 0) ctx.moveTo(q.x * scaleX, q.y * scaleY);
+          else ctx.lineTo(q.x * scaleX, q.y * scaleY);
+        });
+        ctx.stroke();
+      } else if (mark.tool === "pin") {
+        const p = annPtToCss(mark.at_pt);
+        ctx.beginPath();
+        ctx.arc(p.x * scaleX, p.y * scaleY, 11 * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${10 * scaleX}px monospace`;
+        ctx.textAlign = "center";
+        ctx.fillText(String(mark.pinNum), p.x * scaleX, (p.y + 3.5) * scaleY);
+      }
+      ctx.restore();
+    }
+    annotatedBase64 = c.toDataURL("image/png");
+  } catch {
+    annotatedBase64 = null; // still save annotations.json without the composite
+  }
+
+  const session = {
+    version: 1,
+    pageType: ANN.annPageType,
+    profile: ANN.annProfile,
+    pageW_pt: 460.8,
+    pageH_pt: 614.4,
+    annotations: ANN.marks.map((m, i) => ({
+      id: m.tool === "pin" ? `pin-${m.pinNum}` : `${m.tool}-${i + 1}`,
+      tool: m.tool,
+      ...(m.tool === "box"
+        ? { rect_pt: m.rect_pt }
+        : m.tool === "arrow"
+          ? { from_pt: m.from_pt, to_pt: m.to_pt }
+          : m.tool === "freehand"
+            ? { points_pt: m.points_pt }
+            : { at_pt: m.at_pt }),
+      color: m.color,
+      comment: (m.comment || "").trim(),
+    })),
+  };
+
+  const res = await fetch("/api/annotations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session, annotatedPngBase64: annotatedBase64 }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast((data.errors && data.errors.join("\n")) || data.error || "Could not save annotations", true);
+    return;
+  }
+  showToast(`Saved markup to ${data.annotationsDir}`);
+  await refreshRequests();
+}
+
+function wireAnnotator() {
+  $("#btn-annotate-page").addEventListener("click", openAnnotator);
+  $("#btn-close-annotator").addEventListener("click", closeAnnotator);
+  $("#annotator-backdrop").addEventListener("click", closeAnnotator);
+
+  $$(".ann-tool").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".ann-tool").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      ANN.tool = btn.dataset.annTool;
+    });
+  });
+
+  $("#ann-color").addEventListener("change", (e) => {
+    ANN.color = e.target.value;
+  });
+
+  $("#ann-grid").addEventListener("change", updateAnnGridOverlay);
+  $("#btn-ann-undo").addEventListener("click", () => {
+    const m = ANN.marks.pop();
+    if (m) {
+      ANN.redoStack.push(m);
+      renderAnnAll();
+      renderAnnComments();
+    }
+  });
+  $("#btn-ann-redo").addEventListener("click", () => {
+    const m = ANN.redoStack.pop();
+    if (m) {
+      ANN.marks.push(m);
+      renderAnnAll();
+      renderAnnComments();
+    }
+  });
+  $("#btn-ann-clear").addEventListener("click", () => {
+    if (ANN.marks.length === 0) return;
+    if (!window.confirm(`Remove all ${ANN.marks.length} marks?`)) return;
+    ANN.redoStack.push(...ANN.marks);
+    ANN.marks = [];
+    renderAnnAll();
+    renderAnnComments();
+  });
+  $("#btn-ann-save").addEventListener("click", saveAnnotations);
+
+  // Drawing interactions on the SVG layer
+  const svg = $("#ann-svg");
+  const getPt = (e) => {
+    const r = svg.getBoundingClientRect();
+    return annCssToPt(e.clientX - r.left, e.clientY - r.top);
+  };
+
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    svg.setPointerCapture(e.pointerId);
+    const p = getPt(e);
+    ANN.drawing = true;
+    ANN.redoStack = [];
+    if (ANN.tool === "box" || ANN.tool === "arrow" || ANN.tool === "freehand") {
+      ANN.draftPts = { tool: ANN.tool, color: ANN.color, start: p };
+      if (ANN.tool === "freehand") ANN.draftPts.points = [p];
+    } else if (ANN.tool === "pin") {
+      ANN.pinCounter += 1;
+      ANN.marks.push({ tool: "pin", at_pt: p, color: ANN.color, comment: "", pinNum: ANN.pinCounter });
+      renderAnnAll();
+      renderAnnComments();
+      const items = document.querySelectorAll("#ann-comments-list textarea");
+      items[items.length - 1]?.focus();
+    }
+  });
+
+  svg.addEventListener("pointermove", (e) => {
+    if (!ANN.drawing || !ANN.draftPts) return;
+    const p = getPt(e);
+    if (ANN.tool === "freehand") {
+      ANN.draftPts.points.push(p);
+      ANN.draftPts = {
+        tool: "freehand",
+        color: ANN.color,
+        points_pt: ANN.draftPts.points,
+      };
+    } else {
+      ANN.draftPts = { tool: ANN.tool, color: ANN.color, start: ANN.draftPts.start, end: p };
+    }
+    renderAnnAll();
+  });
+
+  const finishDraw = () => {
+    if (!ANN.drawing || !ANN.draftPts) return;
+    ANN.drawing = false;
+    const d = ANN.draftPts;
+    ANN.draftPts = null;
+    if (ANN.tool === "freehand") {
+      if (d.points_pt && d.points_pt.length >= 2) {
+        ANN.marks.push({ tool: "freehand", points_pt: d.points_pt, color: d.color, comment: "" });
+      }
+    } else {
+      const s = d.start;
+      const en = d.end || d.start;
+      if (ANN.tool === "box") {
+        const x = Math.min(s.x, en.x);
+        const y = Math.min(s.y, en.y);
+        const w = Math.abs(en.x - s.x);
+        const h = Math.abs(en.y - s.y);
+        if (w > 2 && h > 2) {
+          ANN.marks.push({ tool: "box", rect_pt: { x, y, w, h }, color: d.color, comment: "" });
+        }
+      } else if (ANN.tool === "arrow") {
+        if (Math.hypot(en.x - s.x, en.y - s.y) > 3) {
+          ANN.marks.push({ tool: "arrow", from_pt: s, to_pt: en, color: d.color, comment: "" });
+        }
+      }
+    }
+    renderAnnAll();
+    renderAnnComments();
+  };
+
+  svg.addEventListener("pointerup", finishDraw);
+  svg.addEventListener("pointercancel", finishDraw);
+
+  // Keyboard shortcuts: R/A/P for tools, # for pin, ⌘Z undo, ⇧⌘Z redo, Esc close
+  document.addEventListener("keydown", (e) => {
+    if (!ANN.open) return;
+    if (e.key === "Escape") {
+      closeAnnotator();
+      return;
+    }
+    if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    const keyMap = { r: "box", a: "arrow", p: "freehand" };
+    const k = e.key.toLowerCase();
+    if (keyMap[k]) {
+      ANN.tool = keyMap[k];
+      $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === ANN.tool));
+    } else if (k === "#") {
+      ANN.tool = "pin";
+      $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === "pin"));
+    } else if ((e.metaKey || e.ctrlKey) && k === "z") {
+      e.preventDefault();
+      if (e.shiftKey) $("#btn-ann-redo").click();
+      else $("#btn-ann-undo").click();
+    }
+  });
+}
+
 function streamRunEvents(runId, ui, onFinished, opts = {}) {
   const { panel, stageEl, timerEl, pctEl, barEl, logEl, cancelBtn } = ui;
   const { prefixLabel = "", onCancelRequested = null, appendLog = false } = opts;
@@ -2528,6 +3022,7 @@ function wireEvents() {
   });
 }
 
+wireAnnotator();
 wireEvents();
 loadInitialState()
   .then(() => fetchLlmModelsIfEnabled())
