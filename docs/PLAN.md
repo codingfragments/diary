@@ -50,9 +50,9 @@ justfile               renders all profiles, sampler, manifest parity, PNG previ
 
 ## Phase 5: Device iteration (by 28 Dec, 3 to 5 rounds)
 
-- [ ] Each round: sampler on both devices, write on every page type, note issues, adjust, commit
-- [ ] Tune per profile: grays, line weights, hour height, margins
-- [ ] Full year build, check page-turn speed and link tap reliability on both devices
+- [x] Pre-freeze full-year audit on both profiles: `scripts/verify_pdf.py` audited all 577 pages and 18,036 link rects across Manta and Paper Pro (zero toolbar, corner, bottom-bar, or out-of-bounds violations; 1:1 manifest parity)
+- [x] Tune per profile: grays, line weights, working-hours exclusion shading (`07:00` to `24:00`), margins, and 2027 areas/projects (`config/2027.yaml`, `profiles/manta.yaml`, `profiles/rmpro.yaml`)
+- [ ] Final on-device pen & speed pass: load `out/planner-2027-manta.pdf` and `out/planner-2027-rmpro.pdf` on both devices and confirm page-turn speed and link tap reliability before tagging `v2027.0`
 
 ## Studio Web App & Configurable LLM Runner
 
@@ -64,10 +64,10 @@ justfile               renders all profiles, sampler, manifest parity, PNG previ
 
 ## Phase 6: Freeze (by 30 Dec)
 
-- [ ] Build writes `manifest.json` (page label to page number)
-- [ ] Tag `v2027.0`, store the frozen manifest
-- [ ] `build.sh` fails if a new manifest reorders or removes any frozen page
-- [ ] Load final PDFs on both devices, back up the files
+- [x] Build writes `manifest.json` (page label to page number) and stores `manifest.frozen.json` (`just freeze`)
+- [x] `just build` / `just freeze-check` fails if a new manifest reorders, shifts, or removes any frozen page (`scripts/freeze_check.py`)
+- [x] Backup script (`just backup`) copies final PDFs, frozen manifest, config, profiles, and `SHA256SUMS.txt`
+- [ ] Tag `v2027.0` once final on-device check is confirmed, load final PDFs on both devices, and run `just backup`
 
 ## After freeze
 

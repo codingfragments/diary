@@ -44,7 +44,7 @@ watch-sampler profile="rmpro":
     @mkdir -p {{out_dir}}
     typst watch --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
 
-# Build full 2027 planner for both profiles with strict link checks and manifest parity
+# Build full 2027 planner for both profiles with strict link checks, manifest parity, geometry/safe-zone verification, and freeze guard
 build config="config/2027.yaml":
     @mkdir -p {{out_dir}}
     typst compile --input profile=manta --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
@@ -54,7 +54,39 @@ build config="config/2027.yaml":
     @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
     @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
     @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro")'
+    @python3 scripts/verify_pdf.py {{out_dir}}
+    @if [ "{{config}}" = "config/2027.yaml" ] && [ -f manifest.frozen.json ]; then \
+        python3 scripts/freeze_check.py manifest.frozen.json {{out_dir}}/manifest.json; \
+    fi
     @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json
+
+# Run deep PDF verification on built full PDFs (geometry, link rects, toolbar/corner/bottom-bar safe zones, parity)
+verify:
+    python3 scripts/verify_pdf.py {{out_dir}}
+
+# Check out/manifest.json against manifest.frozen.json (fails if any frozen page is removed, inserted, or reordered)
+freeze-check:
+    python3 scripts/freeze_check.py manifest.frozen.json {{out_dir}}/manifest.json
+
+# Intentionally write/update manifest.frozen.json from a verified full build (Phase 6 freeze)
+freeze:
+    @rm -f manifest.frozen.json
+    just build
+    cp {{out_dir}}/manifest.json manifest.frozen.json
+    python3 scripts/freeze_check.py manifest.frozen.json {{out_dir}}/manifest.json
+    @echo "Frozen manifest written to manifest.frozen.json. Commit and tag v2027.0 when ready."
+
+# Back up final PDFs, frozen manifest, config, profiles, and SHA256 checksums to a timestamped folder
+backup dest="$HOME/Backups/diary-2027":
+    @ts="$(date +%Y%m%d-%H%M%S)"; \
+    target="{{dest}}/$ts"; \
+    mkdir -p "$target"; \
+    cp {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json config/2027.yaml "$target/"; \
+    [ -f manifest.frozen.json ] && cp manifest.frozen.json "$target/" || true; \
+    cp -R profiles "$target/profiles"; \
+    (cd "$target" && shasum -a 256 planner-2027-manta.pdf planner-2027-rmpro.pdf manifest.json > SHA256SUMS.txt); \
+    echo "Backup created at $target"; \
+    ls -lh "$target"
 
 # Export enabled templates as standalone headerless PDFs (combined + ZIP of individual PDFs)
 templates config="config/2027.yaml":
