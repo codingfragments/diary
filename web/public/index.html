@@ -384,7 +384,10 @@
         <div class="card">
           <div class="card-head">
             <h2>Requests &amp; Iterations</h2>
-            <span class="mono muted">Saved to inbox · Auto-snapshot on LLM runs</span>
+            <div class="inline-meta">
+              <span class="mono muted small">Auto-snapshot on LLM runs</span>
+              <button id="btn-run-all-llm" class="btn primary small hidden">Run All Pending</button>
+            </div>
           </div>
           <div id="requests-list" class="stack-md"></div>
         </div>

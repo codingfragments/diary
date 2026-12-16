@@ -40,6 +40,8 @@ const state = {
     apiKeyPresent: false,
     availableModels: [],
   },
+  llmRunActive: false,
+  batchCancelled: false,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -905,14 +907,15 @@ function renderProfileEditor(name) {
   container.appendChild(marginsGrid);
 }
 
-function streamRunEvents(runId, ui, onFinished) {
+function streamRunEvents(runId, ui, onFinished, opts = {}) {
   const { panel, stageEl, timerEl, pctEl, barEl, logEl, cancelBtn } = ui;
+  const { prefixLabel = "", onCancelRequested = null, appendLog = false } = opts;
   panel.classList.remove("hidden");
   barEl.className = "progress-fill";
   barEl.style.width = "4%";
   pctEl.textContent = "4%";
-  stageEl.textContent = "Connecting...";
-  logEl.textContent = "";
+  stageEl.textContent = prefixLabel ? `${prefixLabel} — Connecting...` : "Connecting...";
+  if (!appendLog) logEl.textContent = "";
   cancelBtn.disabled = false;
   cancelBtn.classList.remove("hidden");
 
@@ -932,7 +935,8 @@ function streamRunEvents(runId, ui, onFinished) {
 
   cancelBtn.onclick = async () => {
     cancelBtn.disabled = true;
-    stageEl.textContent = "Cancelling...";
+    stageEl.textContent = prefixLabel ? `${prefixLabel} — Cancelling...` : "Cancelling...";
+    if (onCancelRequested) onCancelRequested();
     await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => undefined);
   };
 
@@ -947,7 +951,7 @@ function streamRunEvents(runId, ui, onFinished) {
       barEl.style.width = `${ev.pct}%`;
       pctEl.textContent = `${ev.pct}%`;
     }
-    if (ev.stage) stageEl.textContent = ev.stage;
+    if (ev.stage) stageEl.textContent = prefixLabel ? `${prefixLabel} — ${ev.stage}` : ev.stage;
     if (ev.line) {
       const ts = ev.ts ? ev.ts.slice(11, 19) : "";
       logEl.textContent += `[${ts}] ${ev.line}\n`;
@@ -982,9 +986,74 @@ function streamRunEvents(runId, ui, onFinished) {
       cleanup();
       onFinished(new Error("Live event stream closed unexpectedly"), null);
     } else {
-      stageEl.textContent = "Reconnecting live stream...";
+      stageEl.textContent = prefixLabel ? `${prefixLabel} — Reconnecting live stream...` : "Reconnecting live stream...";
     }
   };
+}
+
+function getPendingRequests() {
+  const runnable = new Set(["draft", "saved", "failed", "cancelled"]);
+  return [...state.requests]
+    .filter((r) => runnable.has(r.status))
+    .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+}
+
+function updateRunAllButton() {
+  const btn = $("#btn-run-all-llm");
+  if (!btn) return;
+  if (!state.studio.llmEnabled) {
+    btn.classList.add("hidden");
+    return;
+  }
+  btn.classList.remove("hidden");
+  const pending = getPendingRequests();
+  if (state.llmRunActive) {
+    btn.disabled = true;
+    btn.textContent = "Running Queue...";
+  } else {
+    btn.disabled = pending.length === 0;
+    btn.textContent = pending.length > 0 ? `Run All Pending (${pending.length})` : "Run All Pending (0)";
+  }
+}
+
+function runSingleRequestAndAwait(reqId, followupPrompt, streamOpts = {}) {
+  return new Promise(async (resolve) => {
+    try {
+      const res = await fetch(`/api/requests/${reqId}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ followupPrompt: followupPrompt || "" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        resolve({ ok: false, error: data.error || "LLM run failed", status: "failed" });
+        return;
+      }
+      streamRunEvents(
+        data.runId,
+        {
+          panel: $("#llm-live-panel"),
+          stageEl: $("#llm-live-stage"),
+          timerEl: $("#llm-live-timer"),
+          pctEl: $("#llm-live-pct"),
+          barEl: $("#llm-live-bar"),
+          logEl: $("#llm-live-log"),
+          cancelBtn: $("#btn-cancel-llm"),
+        },
+        (err, payload) => {
+          if (err) {
+            resolve({ ok: false, error: String(err.message || err), status: "failed" });
+            return;
+          }
+          const st = payload?.request?.status ?? "done";
+          resolve({ ok: st === "preview_ready", status: st, request: payload?.request });
+        },
+        streamOpts,
+      );
+    } catch (err) {
+      resolve({ ok: false, error: String(err?.message || err), status: "failed" });
+    }
+  });
 }
 
 function renderStudioMode() {
@@ -1004,6 +1073,7 @@ function renderStudioMode() {
     cfgCard.classList.add("hidden");
     formHint.textContent = `Saves to ${s.inboxDir || "~/.local/cf-diary/requests"}`;
     createBtn.textContent = "Save Request to Inbox";
+    updateRunAllButton();
     return;
   }
 
@@ -1030,6 +1100,7 @@ function renderStudioMode() {
   for (const m of s.availableModels || []) {
     dl.appendChild(el("option", { value: m }));
   }
+  updateRunAllButton();
 }
 
 async function fetchLlmModelsIfEnabled() {
@@ -1071,6 +1142,7 @@ async function refreshFeedback() {
 function renderRequests() {
   const container = $("#requests-list");
   container.innerHTML = "";
+  updateRunAllButton();
   if (state.requests.length === 0) {
     container.appendChild(el("div", { class: "muted small", text: "No page change or new-page requests yet." }));
     return;
@@ -1145,44 +1217,22 @@ function renderRequests() {
       const runBtn = el("button", {
         class: "btn primary small",
         text: r.iterations.length === 0 ? "Run LLM Loop" : "Run Next Iteration",
+        disabled: state.llmRunActive,
         onclick: async () => {
-          runBtn.disabled = true;
-          runBtn.textContent = "Running...";
+          if (state.llmRunActive) return;
+          state.llmRunActive = true;
+          renderRequests();
           try {
-            const res = await fetch(`/api/requests/${r.id}/run`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ followupPrompt: followIn.value }),
+            const res = await runSingleRequestAndAwait(r.id, followIn.value, {
+              prefixLabel: r.title,
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || "LLM run failed");
-
-            streamRunEvents(
-              data.runId,
-              {
-                panel: $("#llm-live-panel"),
-                stageEl: $("#llm-live-stage"),
-                timerEl: $("#llm-live-timer"),
-                pctEl: $("#llm-live-pct"),
-                barEl: $("#llm-live-bar"),
-                logEl: $("#llm-live-log"),
-                cancelBtn: $("#btn-cancel-llm"),
-              },
-              async (err, payload) => {
-                if (err) {
-                  showToast(String(err.message || err), true);
-                } else {
-                  const st = payload?.request?.status ?? "done";
-                  showToast(`Iteration complete (${st})`);
-                }
-                await refreshRequests();
-                if (!state.dirty) await loadInitialState();
-                else renderPreview();
-              },
-            );
-          } catch (err) {
-            showToast(String(err.message || err), true);
+            if (res.error) showToast(res.error, true);
+            else showToast(`Iteration complete (${res.status})`);
+          } finally {
+            state.llmRunActive = false;
             await refreshRequests();
+            if (!state.dirty) await loadInitialState();
+            else renderPreview();
           }
         },
       });
@@ -1648,6 +1698,65 @@ function wireEvents() {
     state.studio.apiKeyPresent = !!data.apiKeyPresent;
     renderStudioMode();
     showToast(`LLM runner saved (${data.llmConfig.mode})`);
+  });
+
+  $("#btn-run-all-llm").addEventListener("click", async () => {
+    if (!state.studio.llmEnabled || state.llmRunActive) return;
+    const queue = getPendingRequests();
+    if (queue.length === 0) {
+      showToast("No pending requests to run");
+      return;
+    }
+    state.llmRunActive = true;
+    state.batchCancelled = false;
+    renderRequests();
+
+    const logEl = $("#llm-live-log");
+    logEl.textContent = "";
+    let okCount = 0;
+    let failCount = 0;
+
+    try {
+      for (let i = 0; i < queue.length; i++) {
+        if (state.batchCancelled || !state.studio.llmEnabled) break;
+        const item = queue[i];
+        logEl.textContent += `\n=== [${i + 1}/${queue.length}] ${item.title} (${item.targetPage}) ===\n`;
+        logEl.scrollTop = logEl.scrollHeight;
+        const result = await runSingleRequestAndAwait(item.id, "", {
+          prefixLabel: `Queue ${i + 1}/${queue.length}: ${item.title}`,
+          appendLog: true,
+          onCancelRequested: () => {
+            state.batchCancelled = true;
+          },
+        });
+        if (result.status === "cancelled" || state.batchCancelled) {
+          state.batchCancelled = true;
+          break;
+        }
+        if (result.ok) okCount += 1;
+        else {
+          failCount += 1;
+          if (result.error) {
+            logEl.textContent += `ERROR (${item.title}): ${result.error}\n`;
+            logEl.scrollTop = logEl.scrollHeight;
+          }
+        }
+        await refreshRequests();
+      }
+      if (state.batchCancelled) {
+        showToast(`Queue cancelled (${okCount} succeeded, ${failCount} failed)`, true);
+      } else if (failCount > 0) {
+        showToast(`Queue done: ${okCount} succeeded, ${failCount} failed`, true);
+      } else {
+        showToast(`All ${okCount} pending request(s) completed!`);
+      }
+    } finally {
+      state.llmRunActive = false;
+      state.batchCancelled = false;
+      await refreshRequests();
+      if (!state.dirty) await loadInitialState();
+      else renderPreview();
+    }
   });
 
   $("#form-new-request").addEventListener("submit", async (e) => {

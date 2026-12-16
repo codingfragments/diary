@@ -152,7 +152,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
   test("serves index.html and blocks static path traversal", async () => {
     const res = await fetch(`${baseUrl}/`);
     expect(res.status).toBe(200);
-    expect(await res.text()).toContain("Diary 2027 Studio");
+    const html = await res.text();
+    expect(html).toContain("Diary 2027 Studio");
+    expect(html).toContain("btn-run-all-llm");
 
     const trav = await fetch(`${baseUrl}/..%2Fconfig%2F2027.yaml`);
     expect([400, 403, 404]).toContain(trav.status);
