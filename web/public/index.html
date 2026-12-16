@@ -25,6 +25,10 @@
       </nav>
     </div>
     <div class="topbar-right">
+      <div class="inline-meta" title="Active named configuration in user data home">
+        <select id="config-switcher" class="compact-select mono" aria-label="Active configuration"></select>
+        <button id="btn-new-config" class="btn secondary small" title="Duplicate active config under a new name">+ Config</button>
+      </div>
       <span id="llm-mode-pill" class="pill-muted mono">LLM: Off</span>
       <span id="page-count-pill" class="pill mono">524 pages</span>
       <span id="dirty-badge" class="badge hidden">Unsaved</span>
@@ -180,7 +184,7 @@
                 <div class="mono muted small">LIVE TYPST PREVIEW</div>
                 <strong id="preview-title">Weekday (Fri 15 Jan)</strong>
               </div>
-              <div class="seg-control">
+              <div class="seg-control" id="preview-profile-seg">
                 <button class="seg active" data-profile="rmpro">Paper Pro</button>
                 <button class="seg" data-profile="manta">Manta</button>
               </div>
@@ -285,23 +289,27 @@
       </div>
     </section>
 
-    <!-- TAB 3: DEVICE PROFILES -->
+    <!-- TAB 3: DEVICE PROFILES & PRIVATE DATA HOME -->
     <section id="tab-profiles" class="tab-panel">
-      <div class="two-col">
-        <div class="card" id="profile-card-manta">
-          <div class="card-head">
-            <h2>Supernote Manta (Mono, 300 PPI)</h2>
-            <button class="btn primary small" data-save-profile="manta">Save Manta Profile</button>
-          </div>
-          <div id="profile-form-manta" class="stack-md"></div>
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-head">
+          <h2>Custom Device Profiles &amp; Data Home</h2>
+          <span class="mono muted small" id="data-home-display">~/.local/cf-diary</span>
         </div>
-        <div class="card" id="profile-card-rmpro">
-          <div class="card-head">
-            <h2>reMarkable Paper Pro (Color, 229 PPI)</h2>
-            <button class="btn primary small" data-save-profile="rmpro">Save Paper Pro Profile</button>
-          </div>
-          <div id="profile-form-rmpro" class="stack-md"></div>
+        <div class="inline-form" style="margin-top:0">
+          <input type="text" id="new-prof-slug" placeholder="Slug (e.g. kindle-scribe, boox-air)" style="max-width:210px" />
+          <input type="text" id="new-prof-device" placeholder="Display name (e.g. Kindle Scribe)" />
+          <select id="new-prof-from" style="max-width:210px"></select>
+          <button id="btn-create-profile" class="btn primary small">Create Profile</button>
         </div>
+      </div>
+      <div id="profiles-grid" class="two-col"></div>
+      <div class="card" style="margin-top:16px">
+        <div class="card-head">
+          <h2>Private Template Overrides</h2>
+          <span class="mono muted small">Shadow built-in Typst templates without modifying installed defaults</span>
+        </div>
+        <div id="template-overrides-list" class="stack-sm"></div>
       </div>
     </section>
 
@@ -517,9 +525,9 @@
           </label>
           <div class="field">
             <span>Target devices</span>
-            <div class="holiday-toggles">
-              <label class="check-chip"><input type="checkbox" id="build-prof-manta" checked /> Supernote Manta</label>
-              <label class="check-chip"><input type="checkbox" id="build-prof-rmpro" checked /> reMarkable Paper Pro</label>
+            <div class="holiday-toggles" id="build-profiles-list">
+              <label class="check-chip"><input type="checkbox" data-build-prof="manta" checked /> Supernote Manta</label>
+              <label class="check-chip"><input type="checkbox" data-build-prof="rmpro" checked /> reMarkable Paper Pro</label>
             </div>
           </div>
         </div>

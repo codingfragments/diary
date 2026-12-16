@@ -27,10 +27,25 @@ import {
   type StudioCliConfig,
 } from "./cli-config.ts";
 import { listAvailablePiModels, runLlmRequest } from "./llm-runner.ts";
+import {
+  SAFE_NAME_RE,
+  deleteNamedConfig,
+  deleteOrResetProfile,
+  ensureDataHomeInitialized,
+  listAllProfiles,
+  listConfigNames,
+  listPrivateTemplateOverrides,
+  loadNamedConfig,
+  resetPrivateTemplateOverride,
+  resolveDataHomePaths,
+  saveNamedConfig,
+  saveUserProfile,
+  withTypstOverlay,
+} from "./data-home.ts";
 
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const STUDIO_BUILD_ID_RE = /^b-\d{14}-[a-f0-9]{4}$/;
 const SAFE_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
-const VALID_PROFILES = new Set(["manta", "rmpro"]);
 const VALID_CATEGORIES = new Set(["layout", "navigation", "device", "feature", "bug", "general"]);
 const VALID_DEVICES = new Set(["manta", "rmpro", "nomad", "all"]);
 const VALID_PRIORITIES = new Set(["low", "normal", "high"]);
@@ -67,7 +82,7 @@ export interface PageRequest {
   targetPage: string;
   title: string;
   prompt: string;
-  profile: "manta" | "rmpro";
+  profile: string;
   status: "draft" | "saved" | "running" | "preview_ready" | "applied" | "reverted" | "failed" | "cancelled";
   savedPath: string | null;
   beforePreviewUrl: string | null;
@@ -285,16 +300,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     },
   };
 
+  const dataPaths = resolveDataHomePaths(repoRoot, cli.dataDir);
   const publicDir = path.resolve(repoRoot, "web", "public");
-  const studioDir = path.resolve(repoRoot, "studio");
-  const tmpDir = path.join(studioDir, "tmp");
-  const buildsDir = path.join(studioDir, "builds");
-  const previewsDir = path.join(studioDir, "previews");
-  const backupsDir = path.join(studioDir, "backups");
-  const feedbackPath = path.join(studioDir, "feedback.json");
-  const requestsPath = path.join(studioDir, "requests.json");
-  const llmConfigPath = path.join(studioDir, "llm-config.json");
-  const configPath = path.join(repoRoot, "config", "2027.yaml");
+  const tmpDir = dataPaths.tmpDir;
+  const buildsDir = dataPaths.buildsDir;
+  const previewsDir = dataPaths.previewsDir;
+  const backupsDir = dataPaths.backupsDir;
+  const feedbackPath = dataPaths.feedbackPath;
+  const requestsPath = dataPaths.requestsStorePath;
+  const llmConfigPath = dataPaths.llmConfigPath;
   const inboxRequestsDir = path.join(cli.inboxDir, "requests");
 
   const withStoreLock = createKeyedMutex();
@@ -304,7 +318,45 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
   let buildBusy = false;
   let cachedPiModels: string[] | null = null;
   let llmConfigLoaded = false;
+  let activeConfigName = "2027";
+  let studioStateLoaded = false;
   let activeLlmConfig: LlmRunnerConfig = { ...cli.llm };
+
+  async function typstFontFlags(): Promise<string[]> {
+    const bundled = path.join(repoRoot, "assets", "fonts");
+    try {
+      await stat(bundled);
+      return ["--font-path", bundled];
+    } catch {
+      return [];
+    }
+  }
+
+  async function resolveActiveConfigName(): Promise<string> {
+    await ensureDataHomeInitialized(dataPaths);
+    if (!studioStateLoaded) {
+      studioStateLoaded = true;
+      try {
+        const saved = await readJsonStore<{ activeConfig?: string } | null>(dataPaths.studioStatePath, null);
+        if (saved?.activeConfig && SAFE_NAME_RE.test(saved.activeConfig)) {
+          activeConfigName = saved.activeConfig;
+        }
+      } catch {
+        // default 2027
+      }
+    }
+    const available = await listConfigNames(dataPaths);
+    if (!available.includes(activeConfigName)) {
+      activeConfigName = available[0] ?? "2027";
+    }
+    return activeConfigName;
+  }
+
+  async function setActiveConfigName(name: string): Promise<void> {
+    activeConfigName = name;
+    studioStateLoaded = true;
+    await atomicWrite(dataPaths.studioStatePath, JSON.stringify({ activeConfig: name }, null, 2));
+  }
 
   const runs = new Map<string, LiveRun>();
 
@@ -353,10 +405,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
   async function ensureStudioDirs() {
     await Promise.all([
-      mkdir(tmpDir, { recursive: true }),
-      mkdir(buildsDir, { recursive: true }),
-      mkdir(previewsDir, { recursive: true }),
-      mkdir(backupsDir, { recursive: true }),
+      ensureDataHomeInitialized(dataPaths),
       mkdir(inboxRequestsDir, { recursive: true }),
     ]);
   }
@@ -407,14 +456,14 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
   }
 
   async function loadConfig(): Promise<PlannerConfig> {
-    const raw = await readFile(configPath, "utf8");
-    return normalizeConfig(Bun.YAML.parse(raw));
+    const name = await resolveActiveConfigName();
+    return loadNamedConfig(dataPaths, name);
   }
 
-  async function loadProfile(name: string): Promise<Record<string, unknown>> {
-    const p = path.join(repoRoot, "profiles", `${name}.yaml`);
-    const raw = await readFile(p, "utf8");
-    return Bun.YAML.parse(raw) as Record<string, unknown>;
+  async function isKnownProfile(name: string): Promise<boolean> {
+    if (!isValidSlug(name)) return false;
+    const all = await listAllProfiles(dataPaths);
+    return all.some((p) => p.name === name);
   }
 
   async function listBuilds(): Promise<BuildRecord[]> {
@@ -459,33 +508,38 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     const token = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
     const pdfOut = path.join(tmpDir, `prev-${token}.pdf`);
     const pngPrefix = path.join(tmpDir, `prev-${token}`);
-    let cfgArg = "config/2027.yaml";
-    let tmpCfgPath: string | null = null;
+    const activeName = await resolveActiveConfigName();
+    const fontFlags = await typstFontFlags();
 
     try {
-      if (cfgOverride) {
-        tmpCfgPath = path.join(tmpDir, `cfg-${token}.yaml`);
-        await writeFile(tmpCfgPath, Bun.YAML.stringify(cfgOverride, null, 2), "utf8");
-        cfgArg = path.relative(repoRoot, tmpCfgPath);
-      }
+      const extraCfg = cfgOverride
+        ? { relPath: `config/__preview-${token}.yaml`, content: Bun.YAML.stringify(cfgOverride, null, 2) }
+        : undefined;
+      const cfgArg = extraCfg ? extraCfg.relPath : `config/${activeName}.yaml`;
 
-      const comp = await runCmd(
-        [
-          "typst",
-          "compile",
-          "--input",
-          `profile=${profile}`,
-          "--input",
-          `config=${cfgArg}`,
-          "--input",
-          "mode=page",
-          "--input",
-          `page_type=${pageType}`,
-          "planner.typ",
-          pdfOut,
-        ],
-        repoRoot,
-        60_000,
+      const comp = await withTypstOverlay(
+        dataPaths,
+        (workRoot) =>
+          runCmd(
+            [
+              "typst",
+              "compile",
+              ...fontFlags,
+              "--input",
+              `profile=${profile}`,
+              "--input",
+              `config=${cfgArg}`,
+              "--input",
+              "mode=page",
+              "--input",
+              `page_type=${pageType}`,
+              "planner.typ",
+              pdfOut,
+            ],
+            workRoot,
+            60_000,
+          ),
+        extraCfg,
       );
       if (comp.exitCode !== 0) {
         return { ok: false, error: comp.stderr || comp.stdout || "Typst compile failed" };
@@ -501,7 +555,6 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       await Promise.all([
         rm(pdfOut, { force: true }),
         rm(`${pngPrefix}.png`, { force: true }),
-        tmpCfgPath ? rm(tmpCfgPath, { force: true }) : Promise.resolve(),
       ]);
     }
   }
@@ -641,8 +694,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     const bdir = path.join(buildsDir, buildId);
     await mkdir(bdir, { recursive: true });
     const buildCfgPath = path.join(bdir, "config.yaml");
-    await writeFile(buildCfgPath, Bun.YAML.stringify(cfgToUse, null, 2), "utf8");
-    const cfgRel = path.relative(repoRoot, buildCfgPath);
+    const buildCfgYaml = Bun.YAML.stringify(cfgToUse, null, 2);
+    await writeFile(buildCfgPath, buildCfgYaml, "utf8");
+    const cfgRel = "config/__build.yaml";
+    const fontFlags = await typstFontFlags();
+    const allProfsMeta = await listAllProfiles(dataPaths);
+    const profLabel = (slug: string) => allProfsMeta.find((p) => p.name === slug)?.device ?? slug;
 
     const logs: string[] = [];
     const manifests: Record<string, Array<{ id: string; page: number }>> = {};
@@ -653,215 +710,225 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
     const perProfWeight = 75 / profiles.length;
 
-    for (let idx = 0; idx < profiles.length; idx++) {
-      if (signal?.aborted) {
-        return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-      }
-      const prof = profiles[idx]!;
-      const basePct = 10 + Math.round(idx * perProfWeight);
-      const pdfName = isTplExport
-        ? `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-no-header.pdf`
-        : `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
-      const pdfPath = path.join(bdir, pdfName);
+    const buildLoopErr = await withTypstOverlay(
+      dataPaths,
+      async (workRoot) => {
+        for (let idx = 0; idx < profiles.length; idx++) {
+          if (signal?.aborted) {
+            return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+          }
+          const prof = profiles[idx]!;
+          const basePct = 10 + Math.round(idx * perProfWeight);
+          const pdfName = isTplExport
+            ? `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-no-header.pdf`
+            : `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
+          const pdfPath = path.join(bdir, pdfName);
 
-      onProgress?.(basePct, `Compiling ${prof} (${mode})...`, `typst compile --input profile=${prof} --input mode=${mode} planner.typ`);
-      const comp = await runCmd(
-        [
-          "typst",
-          "compile",
-          "--input",
-          `profile=${prof}`,
-          "--input",
-          `config=${cfgRel}`,
-          "--input",
-          `mode=${mode}`,
-          "planner.typ",
-          pdfPath,
-        ],
-        repoRoot,
-        180_000,
-        signal,
-      );
-      logs.push(`[typst compile ${prof}/${mode}] exit=${comp.exitCode}`);
-      if (comp.stderr.trim()) logs.push(comp.stderr.trim());
-      if (comp.aborted) {
-        return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-      }
-      if (comp.exitCode !== 0) {
-        return { ok: false, status: 500, error: `Typst compile failed for ${prof}`, log: logs.join("\n") };
-      }
+          onProgress?.(basePct, `Compiling ${prof} (${mode})...`, `typst compile --input profile=${prof} --input mode=${mode} planner.typ`);
+          const comp = await runCmd(
+            [
+              "typst",
+              "compile",
+              ...fontFlags,
+              "--input",
+              `profile=${prof}`,
+              "--input",
+              `config=${cfgRel}`,
+              "--input",
+              `mode=${mode}`,
+              "planner.typ",
+              pdfPath,
+            ],
+            workRoot,
+            180_000,
+            signal,
+          );
+          logs.push(`[typst compile ${prof}/${mode}] exit=${comp.exitCode}`);
+          if (comp.stderr.trim()) logs.push(comp.stderr.trim());
+          if (comp.aborted) {
+            return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+          }
+          if (comp.exitCode !== 0) {
+            return { ok: false as const, status: 500, error: `Typst compile failed for ${prof}`, log: logs.join("\n") };
+          }
 
-      let parsedManifest: Array<{ id: string; page: number }> = [];
-      if (isTplExport) {
-        parsedManifest = tplSlugs.map((slug, i) => ({
-          id: `template-bare-${slug}`,
-          page: i + 1,
-        }));
-      } else {
-        onProgress?.(
-          basePct + Math.round(perProfWeight * 0.55),
-          `Extracting ${prof} manifest & counting links...`,
-          `Compiled ${pdfName} cleanly; extracting manifest...`,
-        );
-        const ev = await runCmd(
-          [
-            "typst",
-            "eval",
-            "query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))",
-            "--in",
-            "planner.typ",
-            "--input",
-            `profile=${prof}`,
-            "--input",
-            `config=${cfgRel}`,
-            "--input",
-            `mode=${mode}`,
-          ],
-          repoRoot,
-          60_000,
-          signal,
-        );
-        if (ev.aborted) {
-          return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-        }
-        if (ev.exitCode !== 0) {
-          return { ok: false, status: 500, error: `Manifest extraction failed for ${prof}`, log: ev.stderr };
-        }
-        parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
-      }
-      manifests[prof] = parsedManifest;
-
-      const st = await stat(pdfPath);
-      linkCounts[prof] = await countPdfLinks(pdfPath);
-      onProgress?.(
-        basePct + Math.round(perProfWeight * 0.8),
-        `Verified ${prof} (${parsedManifest.length} pages, ${linkCounts[prof]} links)`,
-        `${prof}: ${parsedManifest.length} pages, ${linkCounts[prof]} links (${Math.round(st.size / 1024)} KB)`,
-      );
-
-      artifacts.push({
-        filename: pdfName,
-        label: isTplExport
-          ? `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} Combined Templates PDF (No Header)`
-          : `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} PDF (${mode})`,
-        sizeBytes: st.size,
-        url: `/api/builds/${buildId}/${pdfName}`,
-        kind: "pdf",
-      });
-
-      // For templates export, ALSO compile individual 1-page headerless PDFs and bundle into a ZIP archive!
-      if (isTplExport) {
-        onProgress?.(
-          basePct + Math.round(perProfWeight * 0.85),
-          `Packaging individual ${prof} template PDFs into ZIP...`,
-          `Compiling ${tplSlugs.length} individual headerless PDFs for ${prof}...`,
-        );
-        const indivDir = path.join(bdir, `indiv-${prof}`);
-        await mkdir(indivDir, { recursive: true });
-        try {
-          for (const slug of tplSlugs) {
-            if (signal?.aborted) {
-              return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-            }
-            const singlePdf = path.join(indivDir, `${slug}-${prof}.pdf`);
-            const sc = await runCmd(
+          let parsedManifest: Array<{ id: string; page: number }> = [];
+          if (isTplExport) {
+            parsedManifest = tplSlugs.map((slug, i) => ({
+              id: `template-bare-${slug}`,
+              page: i + 1,
+            }));
+          } else {
+            onProgress?.(
+              basePct + Math.round(perProfWeight * 0.55),
+              `Extracting ${prof} manifest & counting links...`,
+              `Compiled ${pdfName} cleanly; extracting manifest...`,
+            );
+            const ev = await runCmd(
               [
                 "typst",
-                "compile",
+                "eval",
+                ...fontFlags,
+                "query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))",
+                "--in",
+                "planner.typ",
                 "--input",
                 `profile=${prof}`,
                 "--input",
                 `config=${cfgRel}`,
                 "--input",
-                "mode=page",
-                "--input",
-                `page_type=tpl-bare:${slug}`,
-                "planner.typ",
-                singlePdf,
+                `mode=${mode}`,
               ],
-              repoRoot,
+              workRoot,
               60_000,
               signal,
             );
-            if (sc.aborted || signal?.aborted) {
-              return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            if (ev.aborted) {
+              return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
             }
-            if (sc.exitCode !== 0) {
-              return { ok: false, status: 500, error: `Failed compiling individual template ${slug} (${prof})`, log: sc.stderr };
+            if (ev.exitCode !== 0) {
+              return { ok: false as const, status: 500, error: `Manifest extraction failed for ${prof}`, log: ev.stderr };
             }
+            parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
           }
-          const zipName = `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-individual.zip`;
-          const zipPath = path.join(bdir, zipName);
-          const zipRes = await runCmd(
-            [
-              "python3",
-              "-c",
-              "import os, sys, zipfile; src, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:\n  for fn in sorted(os.listdir(src)):\n    if fn.endswith('.pdf'): z.write(os.path.join(src, fn), arcname=fn)",
-              indivDir,
-              zipPath,
-            ],
-            repoRoot,
-            30_000,
-            signal,
-          );
-          if (zipRes.aborted || signal?.aborted) {
-            return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-          }
-          if (zipRes.exitCode !== 0) {
-            return { ok: false, status: 500, error: `Failed creating template ZIP (${prof})`, log: zipRes.stderr };
-          }
-          const zStat = await stat(zipPath);
-          artifacts.push({
-            filename: zipName,
-            label: `${prof === "manta" ? "Manta" : "Paper Pro"} Individual PDFs (ZIP)`,
-            sizeBytes: zStat.size,
-            url: `/api/builds/${buildId}/${zipName}`,
-            kind: "zip",
-          });
-        } finally {
-          await rm(indivDir, { recursive: true, force: true }).catch(() => undefined);
-        }
-      }
+          manifests[prof] = parsedManifest;
 
-      if (mode === "sampler" || isTplExport) {
-        onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
-        const prevPrefix = path.join(bdir, `prev-${prof}`);
-        const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], repoRoot, 60_000, signal);
-        if (ppm.aborted || signal?.aborted) {
-          return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-        }
-        if (ppm.exitCode === 0) {
-          const prevFiles = (await readdir(bdir))
-            .filter((f) => f.startsWith(`prev-${prof}-`) && f.endsWith(".png"))
-            .sort()
-            .map((f) => path.join(bdir, f));
-          if (prevFiles.length > 0) {
-            const csName = `contact-sheet-${prof}.png`;
-            const csPath = path.join(bdir, csName);
-            const mont = await runCmd(
-              ["montage", ...prevFiles, "-tile", "4x", "-geometry", "360x+10+10", "-border", "1", "-bordercolor", "#cccccc", "-background", "#f5f5f5", csPath],
-              repoRoot,
-              60_000,
-              signal,
+          const st = await stat(pdfPath);
+          linkCounts[prof] = await countPdfLinks(pdfPath);
+          onProgress?.(
+            basePct + Math.round(perProfWeight * 0.8),
+            `Verified ${prof} (${parsedManifest.length} pages, ${linkCounts[prof]} links)`,
+            `${prof}: ${parsedManifest.length} pages, ${linkCounts[prof]} links (${Math.round(st.size / 1024)} KB)`,
+          );
+
+          artifacts.push({
+            filename: pdfName,
+            label: isTplExport
+              ? `${profLabel(prof)} Combined Templates PDF (No Header)`
+              : `${profLabel(prof)} PDF (${mode})`,
+            sizeBytes: st.size,
+            url: `/api/builds/${buildId}/${pdfName}`,
+            kind: "pdf",
+          });
+
+          if (isTplExport) {
+            onProgress?.(
+              basePct + Math.round(perProfWeight * 0.85),
+              `Packaging individual ${prof} template PDFs into ZIP...`,
+              `Compiling ${tplSlugs.length} individual headerless PDFs for ${prof}...`,
             );
-            await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
-            if (mont.aborted || signal?.aborted) {
-              return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-            }
-            if (mont.exitCode === 0) {
-              const csStat = await stat(csPath);
+            const indivDir = path.join(bdir, `indiv-${prof}`);
+            await mkdir(indivDir, { recursive: true });
+            try {
+              for (const slug of tplSlugs) {
+                if (signal?.aborted) {
+                  return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                }
+                const singlePdf = path.join(indivDir, `${slug}-${prof}.pdf`);
+                const sc = await runCmd(
+                  [
+                    "typst",
+                    "compile",
+                    ...fontFlags,
+                    "--input",
+                    `profile=${prof}`,
+                    "--input",
+                    `config=${cfgRel}`,
+                    "--input",
+                    "mode=page",
+                    "--input",
+                    `page_type=tpl-bare:${slug}`,
+                    "planner.typ",
+                    singlePdf,
+                  ],
+                  workRoot,
+                  60_000,
+                  signal,
+                );
+                if (sc.aborted || signal?.aborted) {
+                  return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                }
+                if (sc.exitCode !== 0) {
+                  return { ok: false as const, status: 500, error: `Failed compiling individual template ${slug} (${prof})`, log: sc.stderr };
+                }
+              }
+              const zipName = `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-individual.zip`;
+              const zipPath = path.join(bdir, zipName);
+              const zipRes = await runCmd(
+                [
+                  "python3",
+                  "-c",
+                  "import os, sys, zipfile; src, out = sys.argv[1], sys.argv[2]\nwith zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:\n  for fn in sorted(os.listdir(src)):\n    if fn.endswith('.pdf'): z.write(os.path.join(src, fn), arcname=fn)",
+                  indivDir,
+                  zipPath,
+                ],
+                workRoot,
+                30_000,
+                signal,
+              );
+              if (zipRes.aborted || signal?.aborted) {
+                return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+              }
+              if (zipRes.exitCode !== 0) {
+                return { ok: false as const, status: 500, error: `Failed creating template ZIP (${prof})`, log: zipRes.stderr };
+              }
+              const zStat = await stat(zipPath);
               artifacts.push({
-                filename: csName,
-                label: `${prof === "manta" ? "Manta" : "Paper Pro"} Contact Sheet`,
-                sizeBytes: csStat.size,
-                url: `/api/builds/${buildId}/${csName}`,
-                kind: "png",
+                filename: zipName,
+                label: `${profLabel(prof)} Individual PDFs (ZIP)`,
+                sizeBytes: zStat.size,
+                url: `/api/builds/${buildId}/${zipName}`,
+                kind: "zip",
               });
+            } finally {
+              await rm(indivDir, { recursive: true, force: true }).catch(() => undefined);
+            }
+          }
+
+          if (mode === "sampler" || isTplExport) {
+            onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
+            const prevPrefix = path.join(bdir, `prev-${prof}`);
+            const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], workRoot, 60_000, signal);
+            if (ppm.aborted || signal?.aborted) {
+              return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            }
+            if (ppm.exitCode === 0) {
+              const prevFiles = (await readdir(bdir))
+                .filter((f) => f.startsWith(`prev-${prof}-`) && f.endsWith(".png"))
+                .sort()
+                .map((f) => path.join(bdir, f));
+              if (prevFiles.length > 0) {
+                const csName = `contact-sheet-${prof}.png`;
+                const csPath = path.join(bdir, csName);
+                const mont = await runCmd(
+                  ["montage", ...prevFiles, "-tile", "4x", "-geometry", "360x+10+10", "-border", "1", "-bordercolor", "#cccccc", "-background", "#f5f5f5", csPath],
+                  workRoot,
+                  60_000,
+                  signal,
+                );
+                await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
+                if (mont.aborted || signal?.aborted) {
+                  return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                }
+                if (mont.exitCode === 0) {
+                  const csStat = await stat(csPath);
+                  artifacts.push({
+                    filename: csName,
+                    label: `${profLabel(prof)} Contact Sheet`,
+                    sizeBytes: csStat.size,
+                    url: `/api/builds/${buildId}/${csName}`,
+                    kind: "png",
+                  });
+                }
+              }
             }
           }
         }
-      }
-    }
+        return null;
+      },
+      { relPath: cfgRel, content: buildCfgYaml },
+    );
+    if (buildLoopErr) return buildLoopErr;
 
     if (signal?.aborted) {
       return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
@@ -948,18 +1015,26 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       // ---------- API: STATE ----------
       if (req.method === "GET" && pathname === "/api/state") {
         await ensureStudioDirs();
-        const [config, manta, rmpro, builds, requests, feedback] = await Promise.all([
-          loadConfig(),
-          loadProfile("manta"),
-          loadProfile("rmpro"),
+        const [activeCfg, configNames, profileList, builds, requests, feedback, templateOverrides] = await Promise.all([
+          resolveActiveConfigName(),
+          listConfigNames(dataPaths),
+          listAllProfiles(dataPaths),
           listBuilds(),
           readJsonStore<PageRequest[]>(requestsPath, []),
           readJsonStore<FeedbackItem[]>(feedbackPath, []),
+          listPrivateTemplateOverrides(dataPaths),
         ]);
+        const config = await loadNamedConfig(dataPaths, activeCfg);
+        const profilesMap: Record<string, Record<string, any>> = {};
+        for (const p of profileList) profilesMap[p.name] = p.profile;
         const llmCfg = await loadPersistedLlmConfig();
         return jsonRes({
+          activeConfig: activeCfg,
+          configNames,
           config,
-          profiles: { manta, rmpro },
+          profiles: profilesMap,
+          profileList,
+          templateOverrides,
           breakdown: computePageBreakdown(config),
           pageCatalog: PAGE_CATALOG,
           templateCatalog: TEMPLATE_CATALOG,
@@ -967,6 +1042,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           requests,
           feedback,
           studio: {
+            dataDir: dataPaths.dataDir,
+            isRepoDataDir: dataPaths.isRepoDataDir,
             llmEnabled: cli.llmEnabled,
             inboxDir: inboxRequestsDir,
             llmConfig: llmCfg,
@@ -974,6 +1051,91 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           },
           locks: { buildBusy, llmBusy: workspaceBusy },
         });
+      }
+
+      // ---------- API: NAMED CONFIGS (M1) ----------
+      if (req.method === "GET" && pathname === "/api/configs") {
+        const [activeCfg, configNames] = await Promise.all([resolveActiveConfigName(), listConfigNames(dataPaths)]);
+        return jsonRes({ activeConfig: activeCfg, configs: configNames });
+      }
+
+      if (req.method === "POST" && pathname === "/api/configs") {
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const body = (await req.json()) as { name?: string; fromConfig?: string };
+          const name = String(body.name ?? "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+          if (!SAFE_NAME_RE.test(name)) {
+            return jsonRes({ error: "Config name must match [a-z0-9_-] (e.g. work-2027)" }, 400);
+          }
+          const existing = await listConfigNames(dataPaths);
+          if (existing.includes(name)) return jsonRes({ error: `Config '${name}' already exists` }, 409);
+          const sourceName = body.fromConfig && existing.includes(body.fromConfig) ? body.fromConfig : await resolveActiveConfigName();
+          const baseCfg = await loadNamedConfig(dataPaths, sourceName);
+          await saveNamedConfig(dataPaths, name, baseCfg);
+          await setActiveConfigName(name);
+          return jsonRes({ ok: true, activeConfig: name, configNames: await listConfigNames(dataPaths), config: baseCfg, breakdown: computePageBreakdown(baseCfg) }, 201);
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      const selCfgMatch = pathname.match(/^\/api\/configs\/([^/]+)\/select$/);
+      if (req.method === "PUT" && selCfgMatch) {
+        const name = selCfgMatch[1]!;
+        if (!SAFE_NAME_RE.test(name)) return jsonRes({ error: "Invalid config name" }, 400);
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const existing = await listConfigNames(dataPaths);
+          if (!existing.includes(name)) return jsonRes({ error: `Config '${name}' not found` }, 404);
+          await setActiveConfigName(name);
+          const config = await loadNamedConfig(dataPaths, name);
+          return jsonRes({ ok: true, activeConfig: name, config, breakdown: computePageBreakdown(config) });
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      const delCfgMatch = pathname.match(/^\/api\/configs\/([^/]+)$/);
+      if (req.method === "DELETE" && delCfgMatch) {
+        const name = delCfgMatch[1]!;
+        if (!SAFE_NAME_RE.test(name)) return jsonRes({ error: "Invalid config name" }, 400);
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const deleted = await deleteNamedConfig(dataPaths, name);
+          if (!deleted) return jsonRes({ error: `Config '${name}' not found` }, 404);
+          const remaining = await listConfigNames(dataPaths);
+          const nextActive = remaining[0] ?? "2027";
+          if (activeConfigName === name) await setActiveConfigName(nextActive);
+          const config = await loadNamedConfig(dataPaths, await resolveActiveConfigName());
+          return jsonRes({ ok: true, activeConfig: await resolveActiveConfigName(), configNames: remaining, config, breakdown: computePageBreakdown(config) });
+        } catch (err) {
+          return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      // ---------- API: PRIVATE TEMPLATE OVERRIDES (M1) ----------
+      if (req.method === "GET" && pathname === "/api/templates-overrides") {
+        return jsonRes({ overrides: await listPrivateTemplateOverrides(dataPaths) });
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/templates-overrides") {
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        const rel = url.searchParams.get("path") ?? "";
+        workspaceBusy = true;
+        try {
+          const removed = await resetPrivateTemplateOverride(dataPaths, rel);
+          if (!removed) return jsonRes({ error: `No private override found for '${rel}'` }, 404);
+          return jsonRes({ ok: true, overrides: await listPrivateTemplateOverrides(dataPaths) });
+        } catch (err) {
+          return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
+        } finally {
+          workspaceBusy = false;
+        }
       }
 
       // ---------- API: LLM CONFIG ----------
@@ -1091,7 +1253,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const valid: Array<{ id: string; createdAt: string }> = [];
         const orphanIds: string[] = [];
         for (const d of dirs) {
-          if (!d.isDirectory() || !SAFE_ID_RE.test(d.name)) continue;
+          // Only touch Studio-owned build directories (never delete CLI `cli-*` outputs)
+          if (!d.isDirectory() || !STUDIO_BUILD_ID_RE.test(d.name)) continue;
           try {
             const meta = await readJsonStore<BuildRecord | null>(path.join(buildsDir, d.name, "meta.json"), null);
             if (meta?.createdAt) valid.push({ id: d.name, createdAt: meta.createdAt });
@@ -1139,10 +1302,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           const body = await req.json();
           const check = validateConfig(body);
           if (!check.ok) return jsonRes({ error: "Invalid configuration", errors: check.errors }, 400);
-          const yamlOut = `# Diary 2027 configuration (managed via Diary Studio or edited by hand)\n${Bun.YAML.stringify(check.config, null, 2)}\n`;
-          await atomicWrite(configPath, yamlOut);
+          const targetName = url.searchParams.get("name")?.trim() || (await resolveActiveConfigName());
+          if (!SAFE_NAME_RE.test(targetName)) return jsonRes({ error: "Invalid config name" }, 400);
+          await saveNamedConfig(dataPaths, targetName, check.config);
           return jsonRes({
             ok: true,
+            activeConfig: targetName,
             config: check.config,
             breakdown: computePageBreakdown(check.config),
           });
@@ -1151,11 +1316,40 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         }
       }
 
-      // ---------- API: SAVE PROFILE ----------
-      const profMatch = pathname.match(/^\/api\/profiles\/([a-z]+)$/);
+      // ---------- API: DEVICE PROFILES (BUILT-IN + CUSTOM, M1) ----------
+      if (req.method === "GET" && pathname === "/api/profiles") {
+        const list = await listAllProfiles(dataPaths);
+        return jsonRes({ profiles: list });
+      }
+
+      if (req.method === "POST" && pathname === "/api/profiles") {
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const body = (await req.json()) as { name?: string; device?: string; fromProfile?: string };
+          const slug = String(body.name ?? "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+          if (!isValidSlug(slug)) return jsonRes({ error: "Profile slug must match [a-z0-9-] (e.g. kindle-scribe)" }, 400);
+          const all = await listAllProfiles(dataPaths);
+          if (all.some((p) => p.name === slug)) return jsonRes({ error: `Profile '${slug}' already exists` }, 409);
+          const base = all.find((p) => p.name === body.fromProfile)?.profile ?? all[0]?.profile;
+          if (!base) return jsonRes({ error: "No base profile available to clone" }, 500);
+          const cloned = structuredClone(base);
+          cloned.name = slug;
+          cloned.device = String(body.device ?? "").trim() || slug;
+          const check = validateProfile(cloned);
+          if (!check.ok) return jsonRes({ error: "Invalid profile", errors: check.errors }, 400);
+          await saveUserProfile(dataPaths, slug, check.profile);
+          return jsonRes({ ok: true, profile: check.profile, profileList: await listAllProfiles(dataPaths) }, 201);
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      const profMatch = pathname.match(/^\/api\/profiles\/([a-z0-9-]+)$/);
       if (req.method === "PUT" && profMatch) {
         const name = profMatch[1]!;
-        if (!VALID_PROFILES.has(name)) return jsonRes({ error: "Unknown profile" }, 404);
+        if (!isValidSlug(name)) return jsonRes({ error: "Invalid profile slug" }, 400);
+        if (!(await isKnownProfile(name))) return jsonRes({ error: "Unknown profile" }, 404);
         if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
         workspaceBusy = true;
         try {
@@ -1165,9 +1359,21 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           if (check.profile.name !== name) {
             return jsonRes({ error: "Profile name mismatch" }, 400);
           }
-          const yamlOut = `# ${check.profile.device} profile (managed via Diary Studio)\n${Bun.YAML.stringify(check.profile, null, 2)}\n`;
-          await atomicWrite(path.join(repoRoot, "profiles", `${name}.yaml`), yamlOut);
-          return jsonRes({ ok: true, profile: check.profile });
+          await saveUserProfile(dataPaths, name, check.profile);
+          return jsonRes({ ok: true, profile: check.profile, profileList: await listAllProfiles(dataPaths) });
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      if (req.method === "DELETE" && profMatch) {
+        const name = profMatch[1]!;
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const resDel = await deleteOrResetProfile(dataPaths, name);
+          if (!resDel.ok) return jsonRes({ error: resDel.error }, resDel.status);
+          return jsonRes({ ok: true, action: resDel.action, profileList: await listAllProfiles(dataPaths) });
         } finally {
           workspaceBusy = false;
         }
@@ -1178,7 +1384,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const body = (await req.json()) as { profile?: string; pageType?: string; config?: unknown };
         const profile = body.profile ?? "rmpro";
         const pageType = body.pageType ?? "day-weekday";
-        if (!VALID_PROFILES.has(profile)) return jsonRes({ error: "Invalid profile" }, 400);
+        if (!(await isKnownProfile(profile))) return jsonRes({ error: "Invalid profile" }, 400);
 
         let cfgToUse: PlannerConfig;
         let cfgOverride: PlannerConfig | undefined;
@@ -1229,8 +1435,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   ? "templates-all"
                   : "full";
           const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
-          const profiles = [...new Set(requestedProfiles)].filter((p) => VALID_PROFILES.has(p));
-          if (profiles.length === 0) return jsonRes({ error: "Select at least one valid profile (manta, rmpro)" }, 400);
+          const knownProfs = new Set((await listAllProfiles(dataPaths)).map((p) => p.name));
+          const profiles = [...new Set(requestedProfiles)].filter((p) => knownProfs.has(p));
+          if (profiles.length === 0) return jsonRes({ error: `Select at least one valid profile (${[...knownProfs].join(", ")})` }, 400);
 
           let cfgToUse: PlannerConfig;
           if (body.config !== undefined) {
@@ -1322,7 +1529,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const targetPage = String(body.targetPage ?? "day-weekday").trim();
         const title = String(body.title ?? "").trim();
         const prompt = String(body.prompt ?? "").trim();
-        const profile = body.profile === "manta" ? "manta" : "rmpro";
+        const rawProf = String(body.profile ?? "rmpro").trim();
+        const profile = (await isKnownProfile(rawProf)) ? rawProf : "rmpro";
 
         if (!title || !prompt) {
           return jsonRes({ error: "title and prompt are required" }, 400);
@@ -1371,6 +1579,14 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               error: `LLM execution is disabled. Requests are saved to ${inboxRequestsDir}. Restart with --enable-llm (or 'just studio-llm') to run LLM edits.`,
             },
             403,
+          );
+        }
+        if (!dataPaths.isRepoDataDir) {
+          return jsonRes(
+            {
+              error: `Live LLM editing in separated user-home mode (${dataPaths.dataDir}) arrives in M4 (versioned private template edits). Start with '--data-dir .' to edit repo templates directly, or use offline inbox requests.`,
+            },
+            409,
           );
         }
         if (workspaceBusy || buildBusy) {

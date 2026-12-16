@@ -1,0 +1,55 @@
+# Supernote Nomad profile (7.8", 1404 x 1872, 300 PPI, monochrome)
+# Same 3:4 aspect ratio as Manta and Paper Pro; 7 mm tap targets and 10 mm hour rows verified on device.
+
+name: nomad
+device: Supernote Nomad
+color: false
+
+page:
+  width_pt: 460.8
+  height_pt: 614.4
+
+margins_pt:
+  top: 14.0
+  bottom: 30.0        # Clears Supernote bottom page bar
+  left: 40.0          # Clears docked left toolbar
+  right: 24.0         # Buffer for right bezel/sidebar
+
+nav_inset_pt:
+  left: 42.5          # Unified 15 mm left inset across profiles
+  right: 42.5         # Unified 15 mm top-right inset across profiles
+
+zones_pt:
+  nav_top: 14.0
+  nav_bottom: 34.0
+  header_top: 50.0
+  header_bottom: 130.0
+  body_top: 140.0
+  body_bottom: 564.0
+  footer_top: 570.0
+  footer_bottom: 584.0
+
+colors:
+  base: "#ffffff"
+  ink: "#111111"
+  mid: "#5c5c5c"
+  line: "#888888"
+  faint: "#aeaeae"    # Slightly darker for 7.8" screen readability
+  accent: "#111111"
+  dot: "#a8a8a8"
+
+strokes_pt:
+  hairline: 0.45      # Slightly heavier than Manta because page scales down onto 7.8"
+  rule: 0.55
+  heavy: 1.05
+  dot_radius: 0.68
+
+grid:
+  dot_spacing_mm: 5.0
+  min_tap_mm: 7.0
+  tap_gap_mm: 3.0
+  hour_height_mm: 10.0
+
+fonts:
+  sans: Poppins
+  mono: Noto Sans Mono

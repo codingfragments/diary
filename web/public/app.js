@@ -20,8 +20,12 @@ const DAILY_NOTES_STYLES = [
 ];
 
 const state = {
+  activeConfig: "2027",
+  configNames: ["2027"],
   config: null,
-  profiles: { manta: null, rmpro: null },
+  profiles: {},
+  profileList: [],
+  templateOverrides: [],
   pageCatalog: [],
   templateCatalog: [],
   tplPreviewBare: false,
@@ -32,8 +36,8 @@ const state = {
   previewProfile: "rmpro",
   dirty: false,
   editRev: 0,
-  profileDirty: { manta: false, rmpro: false },
-  profileRev: { manta: 0, rmpro: 0 },
+  profileDirty: {},
+  profileRev: {},
   previewObjectUrl: null,
   previewTimer: null,
   previewSeq: 0,
@@ -1035,78 +1039,292 @@ function renderFixedDates() {
   });
 }
 
-function renderProfileEditor(name) {
-  const prof = state.profiles[name];
-  const container = $(`#profile-form-${name}`);
-  container.innerHTML = "";
-  if (!prof) return;
+function renderConfigSwitcher() {
+  const sel = $("#config-switcher");
+  if (!sel) return;
+  sel.innerHTML = "";
+  for (const name of state.configNames || ["2027"]) {
+    sel.appendChild(el("option", { value: name, selected: name === state.activeConfig, text: `${name}.yaml` }));
+  }
+}
 
-  const colorSection = el("div", { class: "stack-sm" }, [el("div", { class: "catalog-group-title", text: "Colors" })]);
-  for (const key of ["ink", "mid", "line", "faint", "accent", "dot"]) {
-    const picker = el("input", {
-      type: "color",
-      value: prof.colors[key],
-      oninput: (e) => {
-        state.profiles[name].colors[key] = e.target.value;
-        hexIn.value = e.target.value;
-        state.profileDirty[name] = true;
-        state.profileRev[name] += 1;
-      },
-    });
-    const hexIn = el("input", {
+function renderDynamicProfileSelectors() {
+  const list = state.profileList || [];
+  // 1. Live Preview profile segmented switcher
+  const seg = $("#preview-profile-seg");
+  if (seg) {
+    seg.innerHTML = "";
+    if (!list.some((p) => p.name === state.previewProfile) && list.length > 0) {
+      state.previewProfile = list[0].name;
+    }
+    for (const p of list) {
+      const shortLbl = p.name === "rmpro" ? "Paper Pro" : p.name === "manta" ? "Manta" : p.name === "nomad" ? "Nomad" : p.device;
+      seg.appendChild(
+        el("button", {
+          class: `seg${state.previewProfile === p.name ? " active" : ""}`,
+          "data-profile": p.name,
+          text: shortLbl,
+          onclick: () => {
+            state.previewProfile = p.name;
+            renderDynamicProfileSelectors();
+            renderPreview();
+          },
+        }),
+      );
+    }
+  }
+
+  // 2. Build Modal target device checkboxes
+  const buildBox = $("#build-profiles-list");
+  if (buildBox) {
+    const prevChecked = new Set(
+      Array.from(buildBox.querySelectorAll("input[data-build-prof]:checked")).map((el) => el.dataset.buildProf),
+    );
+    const hasPrev = buildBox.querySelectorAll("input[data-build-prof]").length > 0;
+    buildBox.innerHTML = "";
+    for (const p of list) {
+      const checked = hasPrev ? prevChecked.has(p.name) : (p.name === "manta" || p.name === "rmpro");
+      buildBox.appendChild(
+        el("label", { class: "check-chip" }, [
+          el("input", { type: "checkbox", "data-build-prof": p.name, checked }),
+          p.device,
+        ]),
+      );
+    }
+  }
+
+  // 3. LLM Request preview profile select & New Profile clone-from select
+  for (const selId of ["#req-profile", "#new-prof-from"]) {
+    const sel = $(selId);
+    if (!sel) continue;
+    const prev = sel.value;
+    sel.innerHTML = "";
+    for (const p of list) {
+      sel.appendChild(el("option", { value: p.name, text: `${p.device} (${p.name})` }));
+    }
+    if (prev && list.some((p) => p.name === prev)) sel.value = prev;
+  }
+}
+
+function renderAllProfilesTab() {
+  const dataEl = $("#data-home-display");
+  if (dataEl && state.studio?.dataDir) dataEl.textContent = state.studio.dataDir;
+
+  const grid = $("#profiles-grid");
+  if (!grid) return;
+  grid.innerHTML = "";
+
+  for (const meta of state.profileList || []) {
+    const name = meta.name;
+    const prof = state.profiles[name];
+    if (!prof) continue;
+
+    const badgeText = meta.source === "custom" ? "CUSTOM" : meta.source === "override" ? "OVERRIDDEN" : "BUILT-IN";
+    const headActions = [
+      el("span", { class: `status-chip${meta.source !== "builtin" ? " preview_ready" : ""}`, text: badgeText }),
+      el("button", {
+        class: "btn primary small",
+        text: "Save",
+        onclick: async () => {
+          const revAtSend = state.profileRev[name] || 0;
+          const res = await fetch(`/api/profiles/${name}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(state.profiles[name]),
+          });
+          const data = await res.json();
+          if (!res.ok) showToast((data.errors && data.errors.join("; ")) || data.error || "Profile save failed", true);
+          else {
+            if ((state.profileRev[name] || 0) === revAtSend) {
+              state.profiles[name] = data.profile;
+              state.profileDirty[name] = false;
+            }
+            if (data.profileList) {
+              state.profileList = data.profileList;
+              for (const item of data.profileList) {
+                if (!state.profileDirty[item.name]) state.profiles[item.name] = item.profile;
+              }
+            }
+            renderDynamicProfileSelectors();
+            renderAllProfilesTab();
+            showToast(`Saved profile '${name}'`);
+            renderPreview();
+          }
+        },
+      }),
+    ];
+
+    if (meta.source === "custom" || meta.source === "override") {
+      headActions.push(
+        el("button", {
+          class: "btn danger small",
+          text: meta.source === "custom" ? "Delete" : "Reset Default",
+          onclick: async () => {
+            const label = meta.source === "custom" ? `Delete custom profile '${name}'?` : `Reset '${name}' back to built-in defaults?`;
+            if (!window.confirm(label)) return;
+            const res = await fetch(`/api/profiles/${name}`, { method: "DELETE" });
+            const data = await res.json();
+            if (!res.ok) showToast(data.error || "Failed", true);
+            else {
+              state.profileList = data.profileList || [];
+              const nextMap = {};
+              for (const item of state.profileList) {
+                // Preserve unsaved drafts on other profiles!
+                if (item.name !== name && state.profileDirty[item.name] && state.profiles[item.name]) {
+                  nextMap[item.name] = state.profiles[item.name];
+                } else {
+                  nextMap[item.name] = item.profile;
+                }
+              }
+              state.profiles = nextMap;
+              delete state.profileDirty[name];
+              renderDynamicProfileSelectors();
+              renderAllProfilesTab();
+              renderPreview();
+              showToast(data.action === "deleted" ? `Deleted '${name}'` : `Reset '${name}' to default`);
+            }
+          },
+        }),
+      );
+    }
+
+    const body = el("div", { class: "stack-md" });
+    // Device display name + color toggle
+    const devIn = el("input", {
       type: "text",
-      class: "mono",
-      value: prof.colors[key],
+      value: prof.device || name,
       onchange: (e) => {
-        const val = e.target.value.trim();
-        state.profiles[name].colors[key] = val;
+        state.profiles[name].device = e.target.value.trim() || name;
         state.profileDirty[name] = true;
-        state.profileRev[name] += 1;
-        if (/^#[0-9a-fA-F]{6}$/.test(val)) picker.value = val;
+        state.profileRev[name] = (state.profileRev[name] || 0) + 1;
       },
     });
-    colorSection.appendChild(el("div", { class: "color-row" }, [el("span", { class: "mono small", text: key }), picker, hexIn]));
-  }
-
-  const strokesGrid = el("div", { class: "form-grid" });
-  for (const key of ["hairline", "rule", "heavy", "dot_radius"]) {
-    const inp = el("input", {
-      type: "number",
-      step: "0.05",
-      min: "0.1",
-      max: "4",
-      value: prof.strokes_pt[key],
+    const colCb = el("input", {
+      type: "checkbox",
+      checked: !!prof.color,
       onchange: (e) => {
-        state.profiles[name].strokes_pt[key] = Number(e.target.value);
+        state.profiles[name].color = e.target.checked;
         state.profileDirty[name] = true;
-        state.profileRev[name] += 1;
+        state.profileRev[name] = (state.profileRev[name] || 0) + 1;
       },
     });
-    strokesGrid.appendChild(el("label", { class: "field" }, [`${key} (pt)`, inp]));
+    body.appendChild(
+      el("div", { class: "form-grid" }, [
+        el("label", { class: "field" }, ["Device name", devIn]),
+        el("label", { class: "field checkbox-field" }, [colCb, "Color display"]),
+      ]),
+    );
+
+    const colorSection = el("div", { class: "stack-sm" }, [el("div", { class: "catalog-group-title", text: "Colors" })]);
+    for (const key of ["ink", "mid", "line", "faint", "accent", "dot"]) {
+      const hexIn = el("input", {
+        type: "text",
+        class: "mono",
+        value: prof.colors[key],
+        onchange: (e) => {
+          const val = e.target.value.trim();
+          state.profiles[name].colors[key] = val;
+          state.profileDirty[name] = true;
+          state.profileRev[name] = (state.profileRev[name] || 0) + 1;
+          if (/^#[0-9a-fA-F]{6}$/.test(val)) picker.value = val;
+        },
+      });
+      const picker = el("input", {
+        type: "color",
+        value: prof.colors[key],
+        oninput: (e) => {
+          state.profiles[name].colors[key] = e.target.value;
+          hexIn.value = e.target.value;
+          state.profileDirty[name] = true;
+          state.profileRev[name] = (state.profileRev[name] || 0) + 1;
+        },
+      });
+      colorSection.appendChild(el("div", { class: "color-row" }, [el("span", { class: "mono small", text: key }), picker, hexIn]));
+    }
+    body.appendChild(colorSection);
+
+    const strokesGrid = el("div", { class: "form-grid" });
+    for (const key of ["hairline", "rule", "heavy", "dot_radius"]) {
+      const inp = el("input", {
+        type: "number",
+        step: "0.05",
+        min: "0.1",
+        max: "4",
+        value: prof.strokes_pt[key],
+        onchange: (e) => {
+          state.profiles[name].strokes_pt[key] = Number(e.target.value);
+          state.profileDirty[name] = true;
+          state.profileRev[name] = (state.profileRev[name] || 0) + 1;
+        },
+      });
+      strokesGrid.appendChild(el("label", { class: "field" }, [`${key} (pt)`, inp]));
+    }
+    body.appendChild(el("div", { class: "catalog-group-title", text: "Line Weights & Dot Radius" }));
+    body.appendChild(strokesGrid);
+
+    const marginsGrid = el("div", { class: "form-grid" });
+    for (const key of ["left", "right", "top", "bottom"]) {
+      const inp = el("input", {
+        type: "number",
+        step: "0.5",
+        min: "0",
+        max: "80",
+        value: prof.margins_pt[key],
+        onchange: (e) => {
+          state.profiles[name].margins_pt[key] = Number(e.target.value);
+          state.profileDirty[name] = true;
+          state.profileRev[name] = (state.profileRev[name] || 0) + 1;
+        },
+      });
+      marginsGrid.appendChild(el("label", { class: "field" }, [`margin ${key} (pt)`, inp]));
+    }
+    body.appendChild(el("div", { class: "catalog-group-title", text: "Margins (Calibrated)" }));
+    body.appendChild(marginsGrid);
+
+    grid.appendChild(
+      el("div", { class: "card" }, [
+        el("div", { class: "card-head" }, [
+          el("h2", { text: `${prof.device || name} (${name})` }),
+          el("div", { class: "inline-meta" }, headActions),
+        ]),
+        body,
+      ]),
+    );
   }
 
-  const marginsGrid = el("div", { class: "form-grid" });
-  for (const key of ["left", "right", "top", "bottom"]) {
-    const inp = el("input", {
-      type: "number",
-      step: "0.5",
-      min: "0",
-      max: "80",
-      value: prof.margins_pt[key],
-      onchange: (e) => {
-        state.profiles[name].margins_pt[key] = Number(e.target.value);
-        state.profileDirty[name] = true;
-        state.profileRev[name] += 1;
-      },
-    });
-    marginsGrid.appendChild(el("label", { class: "field" }, [`margin ${key} (pt)`, inp]));
+  // Private template overrides list
+  const ovBox = $("#template-overrides-list");
+  if (ovBox) {
+    ovBox.innerHTML = "";
+    const ovs = state.templateOverrides || [];
+    if (ovs.length === 0) {
+      ovBox.appendChild(el("div", { class: "muted small", text: "Using built-in Typst templates (no private overrides yet)." }));
+    } else {
+      for (const rel of ovs) {
+        ovBox.appendChild(
+          el("div", { class: "item-row" }, [
+            el("span", { class: "mono small", style: "flex:1", text: rel }),
+            el("button", {
+              class: "btn danger small",
+              text: "Reset to Built-in",
+              onclick: async () => {
+                if (!window.confirm(`Reset '${rel}' back to the built-in template?`)) return;
+                const res = await fetch(`/api/templates-overrides?path=${encodeURIComponent(rel)}`, { method: "DELETE" });
+                const data = await res.json();
+                if (!res.ok) showToast(data.error || "Reset failed", true);
+                else {
+                  state.templateOverrides = data.overrides || [];
+                  renderAllProfilesTab();
+                  renderPreview();
+                  showToast(`Reset ${rel} to built-in default`);
+                }
+              },
+            }),
+          ]),
+        );
+      }
+    }
   }
-
-  container.appendChild(colorSection);
-  container.appendChild(el("div", { class: "catalog-group-title", text: "Line Weights & Dot Radius" }));
-  container.appendChild(strokesGrid);
-  container.appendChild(el("div", { class: "catalog-group-title", text: "Margins (Calibrated)" }));
-  container.appendChild(marginsGrid);
 }
 
 function streamRunEvents(runId, ui, onFinished, opts = {}) {
@@ -1604,9 +1822,21 @@ function renderBuildsHistory() {
   }
 }
 
+function clearConfigLocalState() {
+  state.stashedProjects = [];
+  state.stashedAreas = [];
+  state.detachedAreaLinks = {};
+  if (state.selectedPage.startsWith("custom:")) {
+    const slug = state.selectedPage.slice(7);
+    const exists = (state.config?.options?.custom_pages || []).some((c) => c.slug === slug && c.enabled !== false);
+    if (!exists) resetPreviewSelectionFallback();
+  }
+}
+
 async function saveConfig() {
   const revAtSend = state.editRev;
-  const res = await fetch("/api/config", {
+  const cfgAtSend = state.activeConfig;
+  const res = await fetch(`/api/config?name=${encodeURIComponent(cfgAtSend)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(state.config),
@@ -1616,23 +1846,26 @@ async function saveConfig() {
     showToast((data.errors && data.errors.join("; ")) || data.error || "Save failed", true);
     return false;
   }
-  if (state.editRev === revAtSend) {
+  if (state.editRev === revAtSend && state.activeConfig === cfgAtSend) {
     state.config = data.config;
     state.dirty = false;
     $("#dirty-badge").classList.add("hidden");
     renderAllConfigEditors();
   }
-  showToast(`Saved config/2027.yaml (${data.breakdown.total} pages)`);
+  showToast(`Saved ${cfgAtSend}.yaml (${data.breakdown.total} pages)`);
   return true;
 }
 
 async function loadInitialState() {
   const revAtFetch = state.editRev;
-  const profRevs = { manta: state.profileRev.manta, rmpro: state.profileRev.rmpro };
+  const profRevs = { ...state.profileRev };
   const res = await fetch("/api/state");
   const data = await res.json();
+  state.configNames = data.configNames || ["2027"];
   state.pageCatalog = data.pageCatalog;
   state.templateCatalog = data.templateCatalog || [];
+  state.profileList = data.profileList || [];
+  state.templateOverrides = data.templateOverrides || [];
   state.builds = data.builds;
   state.requests = data.requests;
   state.feedback = data.feedback;
@@ -1641,18 +1874,24 @@ async function loadInitialState() {
     renderStudioMode();
   }
   if (!state.config || (!state.dirty && state.editRev === revAtFetch)) {
+    state.activeConfig = data.activeConfig || "2027";
     state.config = data.config;
     state.dirty = false;
     $("#dirty-badge").classList.add("hidden");
+    renderConfigSwitcher();
     renderAllConfigEditors();
+  } else {
+    renderConfigSwitcher();
   }
-  for (const pname of ["manta", "rmpro"]) {
-    if (!state.profiles[pname] || (!state.profileDirty[pname] && state.profileRev[pname] === profRevs[pname])) {
-      state.profiles[pname] = data.profiles[pname];
+  for (const item of state.profileList) {
+    const pname = item.name;
+    if (!state.profiles[pname] || (!state.profileDirty[pname] && (state.profileRev[pname] || 0) === (profRevs[pname] || 0))) {
+      state.profiles[pname] = item.profile;
       state.profileDirty[pname] = false;
-      renderProfileEditor(pname);
     }
   }
+  renderDynamicProfileSelectors();
+  renderAllProfilesTab();
   renderRequests();
   renderFeedback();
   renderBuildsHistory();
@@ -1944,29 +2183,91 @@ function wireEvents() {
     markDirty();
   });
 
-  $("#btn-save-config").addEventListener("click", () => saveConfig());
-  $$("[data-save-profile]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const name = btn.dataset.saveProfile;
-      const revAtSend = state.profileRev[name];
-      const res = await fetch(`/api/profiles/${name}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(state.profiles[name]),
-      });
-      const data = await res.json();
-      if (!res.ok) showToast((data.errors && data.errors.join("; ")) || data.error || "Profile save failed", true);
-      else {
-        if (state.profileRev[name] === revAtSend) {
-          state.profiles[name] = data.profile;
-          state.profileDirty[name] = false;
-          renderProfileEditor(name);
-        }
-        showToast(`Saved profiles/${name}.yaml`);
-        renderPreview();
-      }
-    });
+  // Named config switcher & creation (M1)
+  $("#config-switcher").addEventListener("change", async (e) => {
+    const targetName = e.target.value;
+    if (state.dirty && !window.confirm(`Switch to '${targetName}.yaml' and discard unsaved edits in '${state.activeConfig}.yaml'?`)) {
+      e.target.value = state.activeConfig;
+      return;
+    }
+    const res = await fetch(`/api/configs/${encodeURIComponent(targetName)}/select`, { method: "PUT" });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Could not switch config", true);
+      e.target.value = state.activeConfig;
+      return;
+    }
+    state.activeConfig = data.activeConfig;
+    state.config = data.config;
+    state.dirty = false;
+    state.editRev += 1;
+    $("#dirty-badge").classList.add("hidden");
+    clearConfigLocalState();
+    renderAllConfigEditors();
+    renderPreview();
+    showToast(`Switched to ${data.activeConfig}.yaml`);
   });
+
+  $("#btn-new-config").addEventListener("click", async () => {
+    if (state.dirty && !window.confirm(`You have unsaved edits in '${state.activeConfig}.yaml'. Create a new config from the last saved version and discard unsaved edits?`)) {
+      return;
+    }
+    const raw = window.prompt("New configuration name (e.g. work-2027):", "");
+    if (!raw || !raw.trim()) return;
+    const res = await fetch("/api/configs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: raw.trim(), fromConfig: state.activeConfig }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || "Could not create config", true);
+      return;
+    }
+    state.activeConfig = data.activeConfig;
+    state.configNames = data.configNames;
+    state.config = data.config;
+    state.dirty = false;
+    state.editRev += 1;
+    $("#dirty-badge").classList.add("hidden");
+    clearConfigLocalState();
+    renderConfigSwitcher();
+    renderAllConfigEditors();
+    renderPreview();
+    showToast(`Created ${data.activeConfig}.yaml`);
+  });
+
+  // Create custom device profile (M1)
+  $("#btn-create-profile").addEventListener("click", async () => {
+    const slug = $("#new-prof-slug").value.trim();
+    const device = $("#new-prof-device").value.trim();
+    const fromProfile = $("#new-prof-from").value;
+    if (!slug) {
+      showToast("Enter a profile slug (e.g. kindle-scribe)", true);
+      return;
+    }
+    const res = await fetch("/api/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: slug, device: device || slug, fromProfile }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast((data.errors && data.errors.join("; ")) || data.error || "Could not create profile", true);
+      return;
+    }
+    $("#new-prof-slug").value = "";
+    $("#new-prof-device").value = "";
+    state.profileList = data.profileList || [];
+    for (const item of state.profileList) {
+      if (!state.profileDirty[item.name]) state.profiles[item.name] = item.profile;
+    }
+    renderDynamicProfileSelectors();
+    renderAllProfilesTab();
+    showToast(`Created profile '${data.profile.name}'`);
+  });
+
+  $("#btn-save-config").addEventListener("click", () => saveConfig());
 
   $("#btn-save-llm-cfg").addEventListener("click", async () => {
     const payload = {
@@ -2169,9 +2470,7 @@ function wireEvents() {
   });
 
   $("#btn-run-build").addEventListener("click", async () => {
-    const profiles = [];
-    if ($("#build-prof-manta").checked) profiles.push("manta");
-    if ($("#build-prof-rmpro").checked) profiles.push("rmpro");
+    const profiles = Array.from(document.querySelectorAll("input[data-build-prof]:checked")).map((el) => el.dataset.buildProf);
     if (profiles.length === 0) {
       showToast("Select at least one device profile", true);
       return;

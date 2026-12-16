@@ -86,8 +86,8 @@ beforeAll(async () => {
   baseFixture.notes_pool = { index: true, dotted: 20, lined: 5, blank: 5 };
   await writeFile(path.join(fixtureRoot, "config", "2027.yaml"), Bun.YAML.stringify(baseFixture, null, 2), "utf8");
 
-  // Main test server has llmEnabled: true so conflict/run tests work cleanly; offline mode tested separately below
-  const app = createApp(fixtureRoot, { llmEnabled: true, inboxDir: fixtureInbox });
+  // Main test server uses dataDir: fixtureRoot (repo-local isolated fixture); separate user-home M1 tests below
+  const app = createApp(fixtureRoot, { llmEnabled: true, dataDir: fixtureRoot, inboxDir: fixtureInbox });
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.handleRequest });
   baseUrl = `http://127.0.0.1:${server.port}`;
 });
@@ -605,7 +605,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
 
   test("offline mode (default llmEnabled=false) saves requests to inbox dir and returns 403 on run/config", async () => {
     const offInbox = path.join(fixtureRoot, "offline-inbox");
-    const offApp = createApp(fixtureRoot, { llmEnabled: false, inboxDir: offInbox });
+    const offApp = createApp(fixtureRoot, { llmEnabled: false, dataDir: fixtureRoot, inboxDir: offInbox });
     const offSrv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: offApp.handleRequest });
     const offUrl = `http://127.0.0.1:${offSrv.port}`;
     try {
@@ -819,6 +819,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
 
     const gwApp = createApp(fixtureRoot, {
       llmEnabled: true,
+      dataDir: fixtureRoot,
       inboxDir: path.join(fixtureRoot, "gw-inbox"),
       llm: {
         mode: "gateway",
@@ -881,7 +882,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
         }),
       });
       expect(saveCfg.status).toBe(200);
-      const restartedApp = createApp(fixtureRoot, { llmEnabled: true, inboxDir: path.join(fixtureRoot, "gw-inbox"), cliLlmOverrides: {} });
+      const restartedApp = createApp(fixtureRoot, { llmEnabled: true, dataDir: fixtureRoot, inboxDir: path.join(fixtureRoot, "gw-inbox"), cliLlmOverrides: {} });
       const restartedSrv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: restartedApp.handleRequest });
       try {
         const cfgState = (await (await fetch(`http://127.0.0.1:${restartedSrv.port}/api/llm-config`)).json()) as any;
@@ -907,6 +908,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
     const app = createApp(fixtureRoot, {
       llmEnabled: true,
+      dataDir: fixtureRoot,
       inboxDir: path.join(fixtureRoot, "cancel-inbox"),
       llm: {
         mode: "gateway",
@@ -991,6 +993,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
     const app = createApp(fixtureRoot, {
       llmEnabled: true,
+      dataDir: fixtureRoot,
       inboxDir: path.join(fixtureRoot, "fail-inbox"),
       llm: {
         mode: "gateway",
@@ -1067,4 +1070,124 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       ]),
     ).toBe(1);
   });
+
+  test("M1 separated user data home: seeds configs, named config CRUD, Nomad + custom profiles, template shadowing & reset, and cf-diary doctor", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "cf-diary-home-"));
+    const m1App = createApp(fixtureRoot, { llmEnabled: false, dataDir: userHome, inboxDir: userHome });
+    const m1Srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: m1App.handleRequest });
+    const u = `http://127.0.0.1:${m1Srv.port}`;
+    try {
+      // Initial GET /api/state seeds configs/2027.yaml and lists manta, rmpro, nomad
+      const st = (await (await fetch(`${u}/api/state`)).json()) as any;
+      expect(st.studio.dataDir).toBe(userHome);
+      expect(st.studio.isRepoDataDir).toBe(false);
+      expect(st.configNames).toContain("2027");
+      const pNames = st.profileList.map((p: any) => p.name);
+      expect(pNames).toContain("manta");
+      expect(pNames).toContain("rmpro");
+      expect(pNames).toContain("nomad");
+
+      // Named config creation, switching, and deletion
+      const mkCfg = await fetch(`${u}/api/configs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "work-2027", fromConfig: "2027" }),
+      });
+      expect(mkCfg.status).toBe(201);
+      expect(((await mkCfg.json()) as any).activeConfig).toBe("work-2027");
+      expect(await Bun.file(path.join(userHome, "configs", "work-2027.yaml")).exists()).toBe(true);
+
+      const delCfg = await fetch(`${u}/api/configs/work-2027`, { method: "DELETE" });
+      expect(delCfg.status).toBe(200);
+
+      // Create custom device profile cloned from nomad, render preview with it, then delete it
+      const mkProf = await fetch(`${u}/api/profiles`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "kindle-scribe", device: "Kindle Scribe", fromProfile: "nomad" }),
+      });
+      expect(mkProf.status).toBe(201);
+      expect(await Bun.file(path.join(userHome, "profiles", "kindle-scribe.yaml")).exists()).toBe(true);
+
+      const prevCustom = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "kindle-scribe", pageType: "day-weekday" }),
+      });
+      expect(prevCustom.status).toBe(200);
+      expect(prevCustom.headers.get("content-type")).toBe("image/png");
+
+      const delProf = await fetch(`${u}/api/profiles/kindle-scribe`, { method: "DELETE" });
+      expect(delProf.status).toBe(200);
+
+      // Private template override actually changes rendered PNG output vs built-in, then resets cleanly
+      const baseNotesRes = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+      });
+      expect(baseNotesRes.status).toBe(200);
+      expect(baseNotesRes.headers.get("content-type")).toBe("image/png");
+      const baseNotesPng = new Uint8Array(await baseNotesRes.arrayBuffer());
+      expect([baseNotesPng[0], baseNotesPng[1], baseNotesPng[2], baseNotesPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+      const ovPath = path.join(userHome, "templates", "pages", "notes.typ");
+      await mkdir(path.dirname(ovPath), { recursive: true });
+      const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
+      await writeFile(ovPath, origNotes.replace('kicker: "Notes",', 'kicker: "Private Override",').replace('title: "Notes",', 'title: "Shadowed Title",'), "utf8");
+
+      const ovList = (await (await fetch(`${u}/api/templates-overrides`)).json()) as any;
+      expect(ovList.overrides).toContain("pages/notes.typ");
+
+      const ovNotesRes = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+      });
+      expect(ovNotesRes.status).toBe(200);
+      expect(ovNotesRes.headers.get("content-type")).toBe("image/png");
+      const ovNotesPng = new Uint8Array(await ovNotesRes.arrayBuffer());
+      expect([ovNotesPng[0], ovNotesPng[1], ovNotesPng[2], ovNotesPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      expect(Buffer.compare(Buffer.from(baseNotesPng), Buffer.from(ovNotesPng))).not.toBe(0);
+
+      const resetOv = await fetch(`${u}/api/templates-overrides?path=pages/notes.typ`, { method: "DELETE" });
+      expect(resetOv.status).toBe(200);
+      expect(((await resetOv.json()) as any).overrides).toEqual([]);
+
+      // Built-in profile override + reset back to built-in default (verify restored color value!)
+      const origMid = st.profiles.manta.colors.mid;
+      const mantaProf = structuredClone(st.profiles.manta);
+      mantaProf.colors.mid = "#555555";
+      expect((await fetch(`${u}/api/profiles/manta`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mantaProf) })).status).toBe(200);
+      const resetProfRes = await fetch(`${u}/api/profiles/manta`, { method: "DELETE" });
+      expect(resetProfRes.status).toBe(200);
+      const resetBody = (await resetProfRes.json()) as any;
+      expect(resetBody.action).toBe("reset");
+      expect(resetBody.profileList.find((p: any) => p.name === "manta").profile.colors.mid).toBe(origMid);
+
+      // CLI build dir `cli-*` must NOT be deleted by Studio DELETE /api/builds
+      const cliDir = path.join(userHome, "builds", "cli-12345");
+      await mkdir(cliDir, { recursive: true });
+      await writeFile(path.join(cliDir, "dummy.pdf"), "%PDF-1.4", "utf8");
+      expect((await fetch(`${u}/api/builds`, { method: "DELETE" })).status).toBe(200);
+      expect(await Bun.file(path.join(cliDir, "dummy.pdf")).exists()).toBe(true);
+
+      // cf-diary CLI validation: doctor succeeds, unknown flag & empty profile rejected
+      const doc = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--data-dir", userHome], {
+        cwd: SRC_REPO,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(doc.exitCode).toBe(0);
+      expect(doc.stdout.toString()).toContain("nomad(builtin)");
+
+      const badDoc = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--bogus"], { cwd: SRC_REPO });
+      expect(badDoc.exitCode).not.toBe(0);
+      const badProf = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "build", "--data-dir", userHome, "--profile", ","], { cwd: SRC_REPO });
+      expect(badProf.exitCode).not.toBe(0);
+    } finally {
+      m1Srv.stop(true);
+      await rm(userHome, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

@@ -596,8 +596,8 @@ export function validateProfile(prof: unknown): { ok: true; profile: Record<stri
     return { ok: false, errors: ["Profile must be an object"] };
   }
   const p = prof as Record<string, any>;
-  if (!["manta", "rmpro"].includes(p.name)) {
-    errors.push("profile.name must be 'manta' or 'rmpro'");
+  if (!isValidSlug(p.name)) {
+    errors.push("profile.name must be a valid slug matching [a-z0-9-] (e.g. manta, rmpro, nomad, scribe)");
   }
   if (!p.device || typeof p.device !== "string") {
     errors.push("profile.device must be a non-empty string");

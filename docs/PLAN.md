@@ -84,10 +84,10 @@ Agreed architectural decisions:
 
 ### M1: User Data Home & Template Overlay
 
-- [ ] Decouple read-only bundled defaults from writable `~/.local/cf-diary/` (`configs/`, `profiles/`, `templates/`, `annotations/`, `requests/`, `builds/`, `feedback.json`, `studio.json`)
-- [ ] Add ephemeral Typst build overlay so `~/.local/cf-diary/templates/` shadows built-in templates cleanly without touching installed assets
-- [ ] Support named config switching in Studio (e.g. `2027.yaml`, `work-2027.yaml`), custom device profiles (add/duplicate profiles for Nomad, Scribe, Boox, etc. in `~/.local/cf-diary/profiles/`), and 1-click reset of any private template back to built-in default
-- [ ] Add unified `cf-diary` CLI entry point (`cf-diary studio`, `cf-diary build`, `cf-diary init`, `cf-diary doctor`)
+- [x] Decouple read-only bundled defaults from writable `~/.local/cf-diary/` (`configs/`, `profiles/`, `templates/`, `annotations/`, `requests/`, `builds/`, `feedback.json`, `studio.json`)
+- [x] Add ephemeral Typst build overlay so `~/.local/cf-diary/templates/` shadows built-in templates cleanly without touching installed assets
+- [x] Support named config switching in Studio (e.g. `2027.yaml`, `work-2027.yaml`), custom device profiles (Supernote Nomad preset + add/duplicate/delete profiles for Scribe, Boox, etc. in `~/.local/cf-diary/profiles/`), and 1-click reset of any private template back to built-in default
+- [x] Add unified `cf-diary` CLI entry point (`cf-diary studio`, `cf-diary build`, `cf-diary init`, `cf-diary doctor`)
 
 ### M2: CI, GitHub Actions Releases, Homebrew & Mise
 
