@@ -94,7 +94,7 @@ Agreed architectural decisions:
 - [x] Bundle Poppins and Noto Sans Mono fonts in release artifacts (`assets/fonts/`) and pass `--font-path` to `typst compile`
 - [x] Replace ImageMagick `montage` contact sheets with a native Typst contact-sheet page (`pages/contact-sheet.typ`, `web/contact-sheet.ts`) so runtime dependencies shrink to `typst` and `poppler`
 - [x] Add `.github/workflows/ci.yml` running `just check` and `just build` on every PR and push to `main`
-- [x] Add `.github/workflows/release.yml` on `v*` tags: `bun build --compile` multi-arch binaries (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`), `.tar.gz` archives + `SHA256SUMS.txt` on GitHub Releases (Mise compatible), and automated formula bump PR to `codingfragments/homebrew-tap` (when `HOMEBREW_TAP_TOKEN` is set)
+- [x] Add `.github/workflows/release.yml` on `v*` tags: `bun build --compile` multi-arch binaries (`darwin-arm64`, `linux-x64`, `linux-arm64`), `.tar.gz` archives + `SHA256SUMS.txt` on GitHub Releases (Mise compatible), and automated formula bump PR to `codingfragments/homebrew-tap` (when `HOMEBREW_TAP_TOKEN` is set)
 
 ### M3: Graphical Page Annotator Popup
 

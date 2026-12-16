@@ -87,20 +87,28 @@ async function cmdDoctor(appRoot: string, args: string[]) {
   const paths = resolveDataHomePaths(appRoot, dataDir);
   let ok = true;
 
-  const checkBin = (name: string, versionArg = "--version") => {
-    const r = Bun.spawnSync([name, versionArg], { stdout: "pipe", stderr: "pipe" });
-    if (r.exitCode === 0) {
-      const first = (r.stdout.toString() || r.stderr.toString()).trim().split("\n")[0] || "OK";
-      console.log(`[OK]   ${name}: ${first}`);
-      return true;
+  const checkBin = (name: string, versionArg = "--version", optional = false) => {
+    try {
+      const r = Bun.spawnSync([name, versionArg], { stdout: "pipe", stderr: "pipe" });
+      if (r.exitCode === 0) {
+        const first = (r.stdout.toString() || r.stderr.toString()).trim().split("\n")[0] || "OK";
+        console.log(`[OK]   ${name}: ${first}`);
+        return true;
+      }
+    } catch {
+      // Bun.spawnSync throws ENOENT when the executable is not on PATH
     }
-    console.log(`[FAIL] ${name}: not found on PATH`);
+    if (optional) {
+      console.log(`[INFO] ${name}: not found on PATH (optional; needed only with --enable-llm)`);
+    } else {
+      console.log(`[FAIL] ${name}: not found on PATH`);
+    }
     return false;
   };
 
   if (!checkBin("typst")) ok = false;
   if (!checkBin("pdftoppm", "-v")) ok = false;
-  checkBin("pi"); // optional unless --enable-llm
+  checkBin("pi", "--version", true); // optional unless --enable-llm
 
   // Check fonts via typst fonts (including bundled assets/fonts if present)
   const fontArgs = ["typst", "fonts"];

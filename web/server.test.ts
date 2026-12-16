@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cp, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -1289,7 +1289,8 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       expect((await fetch(`${u}/api/builds`, { method: "DELETE" })).status).toBe(200);
       expect(await Bun.file(path.join(cliDir, "dummy.pdf")).exists()).toBe(true);
 
-      // cf-diary CLI validation: doctor succeeds, unknown flag & empty profile rejected
+      // cf-diary CLI validation: doctor succeeds (even when optional `pi` is absent from PATH),
+      // unknown flag & empty profile rejected
       const doc = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--data-dir", userHome], {
         cwd: SRC_REPO,
         stdout: "pipe",
@@ -1297,6 +1298,27 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       });
       expect(doc.exitCode).toBe(0);
       expect(doc.stdout.toString()).toContain("nomad(builtin)");
+
+      // Simulate CI / clean user machine without optional `pi` on PATH
+      const typstBin = Bun.which("typst");
+      const pdftoppmBin = Bun.which("pdftoppm");
+      expect(typstBin).toBeTruthy();
+      expect(pdftoppmBin).toBeTruthy();
+      const minimalBinDir = await mkdtemp(path.join(os.tmpdir(), "cf-diary-minpath-"));
+      try {
+        await symlink(typstBin!, path.join(minimalBinDir, "typst"));
+        await symlink(pdftoppmBin!, path.join(minimalBinDir, "pdftoppm"));
+        const docNoPi = Bun.spawnSync([process.execPath, "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--data-dir", userHome], {
+          cwd: SRC_REPO,
+          env: { ...process.env, PATH: minimalBinDir },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        expect(docNoPi.exitCode).toBe(0);
+        expect(docNoPi.stdout.toString()).toContain("[INFO] pi: not found on PATH");
+      } finally {
+        await rm(minimalBinDir, { recursive: true, force: true });
+      }
 
       const badDoc = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--bogus"], { cwd: SRC_REPO });
       expect(badDoc.exitCode).not.toBe(0);

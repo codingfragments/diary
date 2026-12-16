@@ -23,10 +23,6 @@ jobs:
             os: macos
             arch: arm64
             target: bun-darwin-arm64
-          - runner: macos-15-intel
-            os: macos
-            arch: x64
-            target: bun-darwin-x64
           - runner: ubuntu-latest
             os: linux
             arch: x64
@@ -99,7 +95,6 @@ jobs:
               version: process.env.TAG!,
               repo: process.env.REPO!,
               darwinArm64Sha: pick("macos-arm64.tar.gz"),
-              darwinX64Sha: pick("macos-x64.tar.gz"),
               linuxArm64Sha: pick("linux-arm64.tar.gz"),
               linuxX64Sha: pick("linux-x64.tar.gz"),
             });
@@ -123,21 +118,33 @@ jobs:
           fi
 
       - name: Bump codingfragments/homebrew-tap formula (when HOMEBREW_TAP_TOKEN secret is set)
-        if: ${{ env.TAP_TOKEN != '' }}
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not set; skipping homebrew-tap formula bump."
+            exit 0
+          fi
           git clone "https://x-access-token:${TAP_TOKEN}@github.com/codingfragments/homebrew-tap.git" /tmp/homebrew-tap
           mkdir -p /tmp/homebrew-tap/Formula
           cp dist-all/cf-diary.rb /tmp/homebrew-tap/Formula/cf-diary.rb
           cd /tmp/homebrew-tap
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "bump/cf-diary-${TAG}"
+          BRANCH="bump/cf-diary-${TAG}"
+          git checkout -B "$BRANCH"
           git add Formula/cf-diary.rb
+          if git diff --cached --quiet; then
+            echo "Formula/cf-diary.rb is already up to date for ${TAG}."
+            exit 0
+          fi
           git commit -m "cf-diary ${TAG}"
-          git push -u origin "bump/cf-diary-${TAG}"
-          GH_TOKEN="$TAP_TOKEN" gh pr create --base main --head "bump/cf-diary-${TAG}" \
-            --title "cf-diary ${TAG}" \
-            --body "Automated Homebrew formula update for cf-diary ${TAG}."
+          git push -f -u origin "$BRANCH"
+          if GH_TOKEN="$TAP_TOKEN" gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' | grep -q .; then
+            echo "Open PR already exists for ${BRANCH}; updated branch in place."
+          else
+            GH_TOKEN="$TAP_TOKEN" gh pr create --base main --head "$BRANCH" \
+              --title "cf-diary ${TAG}" \
+              --body "Automated Homebrew formula update for cf-diary ${TAG}."
+          fi
