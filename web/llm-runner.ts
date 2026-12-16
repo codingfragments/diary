@@ -18,15 +18,16 @@ export interface RunnerResult {
   aborted: boolean;
 }
 
-const ALLOWED_EDIT_PREFIXES = ["pages/", "lib/", "config/", "profiles/"];
-const ALLOWED_SINGLE_FILES = new Set(["planner.typ"]);
+// Matches snapshot/rollback scope in web/server.ts exactly (pages/, lib/, profiles/, planner.typ, config/2027.yaml)
+const ALLOWED_EDIT_PREFIXES = ["pages/", "lib/", "profiles/"];
+const ALLOWED_SINGLE_FILES = new Set(["planner.typ", "config/2027.yaml"]);
 
 function resolveSafeRepoFile(repoRoot: string, relPath: string): { ok: true; full: string; rel: string } | { ok: false; error: string } {
   const norm = relPath.replace(/^\/+/, "").replace(/\\/g, "/");
   if (!norm || norm.includes("..")) return { ok: false, error: `Invalid path: ${relPath}` };
   const allowed = ALLOWED_SINGLE_FILES.has(norm) || ALLOWED_EDIT_PREFIXES.some((p) => norm.startsWith(p));
   if (!allowed) {
-    return { ok: false, error: `Path '${norm}' is outside allowed editable roots (pages/, lib/, config/, profiles/, planner.typ)` };
+    return { ok: false, error: `Path '${norm}' is outside allowed editable roots (pages/, lib/, profiles/, config/2027.yaml, planner.typ)` };
   }
   const full = path.resolve(repoRoot, norm);
   if (!full.startsWith(path.resolve(repoRoot) + path.sep)) {
@@ -262,59 +263,87 @@ async function executeGatewayTool(
   name: string,
   args: Record<string, any>,
   cb: RunnerCallbacks,
-): Promise<string> {
-  if (name === "list_files") {
-    const dir = String(args.dir ?? "").replace(/^\/+/, "").replace(/\/+$/, "");
-    if (!["pages", "lib", "config", "profiles"].includes(dir)) {
-      return `Error: dir must be one of pages, lib, config, profiles`;
+  remainingMs: number,
+  signal: AbortSignal,
+): Promise<{ output: string; aborted?: boolean; timedOut?: boolean }> {
+  try {
+    if (signal.aborted) return { output: "Cancelled.", aborted: true };
+    if (remainingMs <= 0) return { output: "Timed out.", timedOut: true };
+
+    if (name === "list_files") {
+      const dir = String(args.dir ?? "").replace(/^\/+/, "").replace(/\/+$/, "");
+      if (!["pages", "lib", "profiles"].includes(dir)) {
+        return { output: `Error: dir must be one of pages, lib, profiles (config/2027.yaml and planner.typ can be read directly)` };
+      }
+      cb.onLog(`Tool list_files: ${dir}`);
+      const entries = await readdir(path.join(repoRoot, dir));
+      return { output: entries.sort().join("\n") };
     }
-    cb.onLog(`Tool list_files: ${dir}`);
-    const entries = await readdir(path.join(repoRoot, dir));
-    return entries.sort().join("\n");
-  }
-  if (name === "read_file") {
-    const safe = resolveSafeRepoFile(repoRoot, String(args.path ?? ""));
-    if (!safe.ok) return `Error: ${safe.error}`;
-    cb.onLog(`Tool read_file: ${safe.rel}`);
-    try {
+    if (name === "read_file") {
+      const safe = resolveSafeRepoFile(repoRoot, String(args.path ?? ""));
+      if (!safe.ok) return { output: `Error: ${safe.error}` };
+      cb.onLog(`Tool read_file: ${safe.rel}`);
       const content = await readFile(safe.full, "utf8");
-      return content.length > 24_000 ? `${content.slice(0, 24_000)}\n...(truncated)` : content;
-    } catch (err: any) {
-      return `Error reading ${safe.rel}: ${err?.message ?? err}`;
+      return { output: content.length > 24_000 ? `${content.slice(0, 24_000)}\n...(truncated)` : content };
     }
+    if (name === "edit_file") {
+      const safe = resolveSafeRepoFile(repoRoot, String(args.path ?? ""));
+      if (!safe.ok) return { output: `Error: ${safe.error}` };
+      const oldText = String(args.old_text ?? "");
+      const newText = String(args.new_text ?? "");
+      cb.onLog(`Tool edit_file: ${safe.rel}`);
+      if (!oldText) return { output: "Error: old_text must be non-empty" };
+      const src = await readFile(safe.full, "utf8");
+      const first = src.indexOf(oldText);
+      if (first === -1) return { output: `Error: old_text not found in ${safe.rel}` };
+      if (src.indexOf(oldText, first + 1) !== -1) return { output: `Error: old_text appears multiple times in ${safe.rel}` };
+      const updated = src.slice(0, first) + newText + src.slice(first + oldText.length);
+      await writeFile(safe.full, updated, "utf8");
+      return { output: `Edited ${safe.rel} cleanly.` };
+    }
+    if (name === "write_file") {
+      const safe = resolveSafeRepoFile(repoRoot, String(args.path ?? ""));
+      if (!safe.ok) return { output: `Error: ${safe.error}` };
+      cb.onLog(`Tool write_file: ${safe.rel}`);
+      await writeFile(safe.full, String(args.content ?? ""), "utf8");
+      return { output: `Wrote ${safe.rel} cleanly.` };
+    }
+    if (name === "compile_typst") {
+      cb.onLog("Tool compile_typst: sampler check");
+      const proc = Bun.spawn(
+        ["typst", "compile", "--input", "profile=rmpro", "--input", "mode=sampler", "planner.typ", path.join(repoRoot, "studio", "tmp", "gw-check.pdf")],
+        { cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
+      );
+      let aborted = false;
+      let timedOut = false;
+      const killProc = () => {
+        try {
+          proc.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+      };
+      const onAbort = () => {
+        aborted = true;
+        killProc();
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        killProc();
+      }, Math.max(1000, remainingMs));
+
+      const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+      clearTimeout(timer);
+      signal.removeEventListener("abort", onAbort);
+      if (aborted) return { output: "Cancelled.", aborted: true };
+      if (timedOut) return { output: "Typst compile timed out.", timedOut: true };
+      return { output: code === 0 ? "Typst compile OK (0 errors)." : `Typst compile failed (exit ${code}):\n${err}` };
+    }
+    return { output: `Error: unknown tool '${name}'` };
+  } catch (err: any) {
+    return { output: `Tool error (${name}): ${err?.message ?? err}` };
   }
-  if (name === "edit_file") {
-    const safe = resolveSafeRepoFile(repoRoot, String(args.path ?? ""));
-    if (!safe.ok) return `Error: ${safe.error}`;
-    const oldText = String(args.old_text ?? "");
-    const newText = String(args.new_text ?? "");
-    cb.onLog(`Tool edit_file: ${safe.rel}`);
-    if (!oldText) return "Error: old_text must be non-empty";
-    const src = await readFile(safe.full, "utf8");
-    const first = src.indexOf(oldText);
-    if (first === -1) return `Error: old_text not found in ${safe.rel}`;
-    if (src.indexOf(oldText, first + 1) !== -1) return `Error: old_text appears multiple times in ${safe.rel}`;
-    const updated = src.slice(0, first) + newText + src.slice(first + oldText.length);
-    await writeFile(safe.full, updated, "utf8");
-    return `Edited ${safe.rel} cleanly.`;
-  }
-  if (name === "write_file") {
-    const safe = resolveSafeRepoFile(repoRoot, String(args.path ?? ""));
-    if (!safe.ok) return `Error: ${safe.error}`;
-    cb.onLog(`Tool write_file: ${safe.rel}`);
-    await writeFile(safe.full, String(args.content ?? ""), "utf8");
-    return `Wrote ${safe.rel} cleanly.`;
-  }
-  if (name === "compile_typst") {
-    cb.onLog("Tool compile_typst: sampler check");
-    const proc = Bun.spawn(
-      ["typst", "compile", "--input", "profile=rmpro", "--input", "mode=sampler", "planner.typ", path.join(repoRoot, "studio", "tmp", "gw-check.pdf")],
-      { cwd: repoRoot, stdout: "pipe", stderr: "pipe" },
-    );
-    const [err, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
-    return code === 0 ? "Typst compile OK (0 errors)." : `Typst compile failed (exit ${code}):\n${err}`;
-  }
-  return `Error: unknown tool '${name}'`;
 }
 
 export async function runDirectGateway(
@@ -410,6 +439,10 @@ export async function runDirectGateway(
 
     for (const tc of toolCalls) {
       if (signal.aborted) return { exitCode: 130, output: "Run cancelled by user.", aborted: true };
+      const toolRem = deadline - Date.now();
+      if (toolRem <= 0) {
+        return { exitCode: 124, output: `Timed out after ${Math.round(cfg.timeoutMs / 1000)}s.`, aborted: false };
+      }
       const fnName = tc?.function?.name ?? "";
       let parsedArgs: Record<string, any> = {};
       try {
@@ -417,11 +450,15 @@ export async function runDirectGateway(
       } catch {
         parsedArgs = {};
       }
-      const resultStr = await executeGatewayTool(repoRoot, fnName, parsedArgs, cb);
+      const toolRes = await executeGatewayTool(repoRoot, fnName, parsedArgs, cb, toolRem, signal);
+      if (toolRes.aborted) return { exitCode: 130, output: "Run cancelled by user.", aborted: true };
+      if (toolRes.timedOut) {
+        return { exitCode: 124, output: `Timed out after ${Math.round(cfg.timeoutMs / 1000)}s.`, aborted: false };
+      }
       messages.push({
         role: "tool",
         tool_call_id: tc.id,
-        content: resultStr,
+        content: toolRes.output,
       });
     }
   }

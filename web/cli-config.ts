@@ -21,6 +21,7 @@ export interface StudioCliConfig {
   inboxDir: string;
   llmEnabled: boolean;
   llm: LlmRunnerConfig;
+  cliLlmOverrides: Partial<LlmRunnerConfig>;
   help: boolean;
 }
 
@@ -52,6 +53,7 @@ export function defaultStudioCliConfig(env: Record<string, string | undefined> =
       apiKeyEnv: env.CF_DIARY_LLM_API_KEY_ENV?.trim() || "OPENAI_API_KEY",
       timeoutMs: 300_000,
     },
+    cliLlmOverrides: {},
     help: false,
   };
 }
@@ -141,23 +143,31 @@ export function parseStudioCliArgs(
         const m = nextVal(i++, arg) as LlmMode;
         if (!VALID_LLM_MODES.has(m)) throw new Error(`Invalid --llm-mode '${m}' (expected 'pi' or 'gateway')`);
         cfg.llm.mode = m;
-        cfg.llmEnabled = true;
+        cfg.cliLlmOverrides.mode = m;
       } else if (arg === "--llm-model") {
-        cfg.llm.model = nextVal(i++, arg).trim();
+        const v = nextVal(i++, arg).trim();
+        cfg.llm.model = v;
+        cfg.cliLlmOverrides.model = v;
       } else if (arg === "--llm-thinking") {
         const t = nextVal(i++, arg) as ThinkingLevel;
         if (!VALID_THINKING.has(t)) throw new Error(`Invalid --llm-thinking '${t}' (expected off|minimal|low|medium|high)`);
         cfg.llm.thinking = t;
+        cfg.cliLlmOverrides.thinking = t;
       } else if (arg === "--llm-gateway") {
-        cfg.llm.gatewayUrl = nextVal(i++, arg).trim().replace(/\/+$/, "");
+        const g = nextVal(i++, arg).trim().replace(/\/+$/, "");
+        cfg.llm.gatewayUrl = g;
+        cfg.cliLlmOverrides.gatewayUrl = g;
       } else if (arg === "--llm-api-key-env") {
-        cfg.llm.apiKeyEnv = nextVal(i++, arg).trim();
+        const k = nextVal(i++, arg).trim();
+        cfg.llm.apiKeyEnv = k;
+        cfg.cliLlmOverrides.apiKeyEnv = k;
       } else if (arg === "--llm-timeout-ms") {
         const ms = Number(nextVal(i++, arg));
         if (!Number.isInteger(ms) || ms < 10_000 || ms > 900_000) {
           throw new Error(`Invalid --llm-timeout-ms '${ms}' (expected 10000..900000)`);
         }
         cfg.llm.timeoutMs = ms;
+        cfg.cliLlmOverrides.timeoutMs = ms;
       } else {
         throw new Error(`Unknown CLI flag: ${arg}`);
       }
@@ -185,7 +195,7 @@ Options:
   --inbox-dir <dir>          Offline request inbox dir (default: ~/.local/cf-diary)
   --enable-llm               Enable LLM Page Studio execution (OFF by default)
   --disable-llm              Explicitly disable LLM execution (save requests to inbox only)
-  --llm-mode <pi|gateway>    Runner backend (default: pi; implies --enable-llm)
+  --llm-mode <pi|gateway>    Runner backend (default: pi; requires --enable-llm to run)
   --llm-model <model>        Model ID (e.g. ai-gw-anthropic-1m/anthropic/claude-sonnet-5-5 or openai/gpt-5.4)
   --llm-thinking <level>     Thinking level for pi: off|minimal|low|medium|high (default: low)
   --llm-gateway <url>        OpenAI-compatible base URL (default: ${DEFAULT_GATEWAY_URL})

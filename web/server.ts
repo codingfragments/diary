@@ -276,6 +276,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       ...baseCli.llm,
       ...(cliOverride?.llm ?? {}),
     },
+    cliLlmOverrides: {
+      ...(cliOverride?.cliLlmOverrides ?? (cliOverride?.llm ? cliOverride.llm : {})),
+    },
   };
 
   const publicDir = path.resolve(repoRoot, "web", "public");
@@ -355,12 +358,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
   async function loadPersistedLlmConfig(): Promise<LlmRunnerConfig> {
     if (llmConfigLoaded) return activeLlmConfig;
     llmConfigLoaded = true;
-    // Explicit CLI overrides always win on startup; otherwise hydrate saved studio/llm-config.json
-    if (cliOverride?.llm) return activeLlmConfig;
     try {
       const saved = await readJsonStore<LlmRunnerConfig | null>(llmConfigPath, null);
       if (saved) {
-        const checked = validateLlmConfig(saved);
+        // Merge: persisted studio/llm-config.json underneath explicitly passed CLI flags
+        const merged = { ...saved, ...cli.cliLlmOverrides };
+        const checked = validateLlmConfig(merged);
         if (checked.ok) activeLlmConfig = checked.config;
       }
     } catch {
@@ -714,6 +717,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
         const prevPrefix = path.join(bdir, `prev-${prof}`);
         const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], repoRoot, 60_000, signal);
+        if (ppm.aborted || signal?.aborted) {
+          return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+        }
         if (ppm.exitCode === 0) {
           const prevFiles = (await readdir(bdir))
             .filter((f) => f.startsWith(`prev-${prof}-`) && f.endsWith(".png"))
@@ -728,6 +734,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               60_000,
               signal,
             );
+            await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
+            if (mont.aborted || signal?.aborted) {
+              return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            }
             if (mont.exitCode === 0) {
               const csStat = await stat(csPath);
               artifacts.push({
@@ -738,10 +748,13 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 kind: "png",
               });
             }
-            await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
           }
         }
       }
+    }
+
+    if (signal?.aborted) {
+      return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
     }
 
     onProgress?.(90, "Verifying manifest invariants & profile parity...", "Checking manifest sequence, uniqueness, and profile parity...");
@@ -1056,10 +1069,11 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             return jsonRes({ ok: true, build: res.build });
           }
 
-          // Async streaming build
+          // Async streaming build — release lock ONCE in finally, THEN emit terminal event with zero intervening await
           const run = createLiveRun("build");
           handedOff = true;
           void (async () => {
+            let terminalEvent: Omit<RunEvent, "ts"> = { type: "error", error: "Build ended unexpectedly" };
             try {
               const res = await executePdfBuild(
                 mode,
@@ -1071,19 +1085,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 },
                 run.abortController.signal,
               );
-              // Release lock BEFORE emitting terminal SSE event so immediate follow-up requests never hit 409
-              buildBusy = false;
-              if (!res.ok) {
-                emitRunEvent(run, { type: "error", error: res.error, line: res.log });
-              } else {
-                emitRunEvent(run, { type: "done", pct: 100, stage: "Build complete", payload: { build: res.build } });
-              }
+              terminalEvent = !res.ok
+                ? { type: "error", error: res.error, line: res.log }
+                : { type: "done", pct: 100, stage: "Build complete", payload: { build: res.build } };
             } catch (err) {
-              buildBusy = false;
-              emitRunEvent(run, { type: "error", error: err instanceof Error ? err.message : String(err) });
+              terminalEvent = { type: "error", error: err instanceof Error ? err.message : String(err) };
             } finally {
               buildBusy = false;
             }
+            emitRunEvent(run, terminalEvent);
           })();
 
           return jsonRes({ ok: true, runId: run.id }, 202);
@@ -1189,23 +1199,17 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         let handedOff = false;
         try {
           const body = (await req.json().catch(() => ({}))) as { followupPrompt?: string };
-          let prevStatus: PageRequest["status"] = "draft";
-          const currentReq = await withStoreLock(requestsPath, async () => {
+          // Preflight: inspect request, capture snapshot, and check conflicts BEFORE marking status = "running"
+          const existingReq = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
             const found = list.find((r) => r.id === reqId);
-            if (!found) return null;
-            prevStatus = found.status;
-            found.status = "running";
-            found.updatedAt = new Date().toISOString();
-            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-            return structuredClone(found);
+            return found ? structuredClone(found) : null;
           });
-          if (!currentReq) return jsonRes({ error: "Request not found" }, 404);
+          if (!existingReq) return jsonRes({ error: "Request not found" }, 404);
 
           await ensureStudioDirs();
-          const { snap, iterPreHashes } = await capturePreIterationState(currentReq.id);
+          const { snap, iterPreHashes } = await capturePreIterationState(existingReq.id);
 
-          // Pre-run conflict guard before launching async LLM run
           const preConflicts: string[] = [];
           for (const rel of snap.touchedFiles) {
             const curH = iterPreHashes[rel] ?? null;
@@ -1213,15 +1217,6 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             if (curH !== prevAfter) preConflicts.push(rel);
           }
           if (preConflicts.length > 0) {
-            await withStoreLock(requestsPath, async () => {
-              const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-              const target = list.find((r) => r.id === reqId);
-              if (target) {
-                target.status = prevStatus;
-                target.updatedAt = new Date().toISOString();
-                await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-              }
-            });
             return jsonRes(
               {
                 error: `Refusing follow-up run: previously touched file(s) changed externally (${preConflicts.join(", ")})`,
@@ -1231,13 +1226,29 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             );
           }
 
-          const iterPrompt = (body.followupPrompt ?? "").trim() || currentReq.prompt;
+          const iterPrompt = (body.followupPrompt ?? "").trim() || existingReq.prompt;
           const llmCfg = await loadPersistedLlmConfig();
+
+          // Preflight passed — now mark running and hand off to async runner
+          const currentReq = await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            const found = list.find((r) => r.id === reqId);
+            if (!found) return null;
+            found.status = "running";
+            found.updatedAt = new Date().toISOString();
+            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+            return structuredClone(found);
+          });
+          if (!currentReq) return jsonRes({ error: "Request not found" }, 404);
+
           const run = createLiveRun("llm");
           handedOff = true;
 
           void (async () => {
             const iterPreBackupDir = path.join(tmpDir, `pre-${currentReq.id}-${Date.now()}`);
+            let preBackedUp = false;
+            let changesRecorded = false;
+            let terminalEvent: Omit<RunEvent, "ts"> = { type: "error", error: "LLM run ended unexpectedly" };
             try {
               emitRunEvent(run, { type: "progress", pct: 8, stage: "Capturing pre-run snapshot..." });
               emitRunEvent(run, { type: "log", line: `Request ${currentReq.id} (${currentReq.targetPage}) using ${llmCfg.mode} runner` });
@@ -1247,6 +1258,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 await mkdir(path.dirname(dst), { recursive: true });
                 await copyFile(path.join(repoRoot, rel), dst);
               }
+              preBackedUp = true;
 
               let beforePreviewUrl = currentReq.beforePreviewUrl;
               const cfgBefore = await loadConfig();
@@ -1268,7 +1280,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 "- Fonts: Poppins and Noto Sans Mono only. Never Inter, Roboto, or Arial.",
                 "- Tap targets >= 20 pt (7 mm); keep left 40-42.5 pt, top-right 15x15 mm, and bottom 30 pt clear of tap targets.",
                 "- Links must always use semantic Typst labels from lib/nav.typ, never page numbers.",
-                "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, planner.typ) or config/2027.yaml.",
+                "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, profiles/, planner.typ, config/2027.yaml).",
                 "- Do NOT render PNG previews yourself (Diary Studio compiles and renders Before/After PNGs automatically after you finish). Only verify `typst compile --input profile=rmpro --input mode=sampler planner.typ studio/tmp/llm-check.pdf` once and summarize concisely.",
                 "",
                 `Request kind: ${currentReq.kind}`,
@@ -1291,63 +1303,70 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
               emitRunEvent(run, { type: "progress", pct: 82, stage: "Recording changed files & verifying Typst..." });
               await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir);
+              changesRecorded = true;
 
-              const compCheck = await runCmd(
-                ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
-                repoRoot,
-                60_000,
-              );
-              await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
-              await rm(path.join(tmpDir, "llm-check.pdf"), { force: true });
-              emitRunEvent(run, {
-                type: "log",
-                line: compCheck.exitCode === 0 ? "Typst verification compile: OK" : `Typst verification failed: ${compCheck.stderr.slice(0, 400)}`,
-              });
-
-              const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
-
-              const iterNum = currentReq.iterations.length + 1;
+              const cancelled = llmRes.aborted || run.abortController.signal.aborted;
+              let compOk = false;
               let afterPreviewUrl: string | null = null;
               let previewRendered = false;
-              const cfgAfter = await loadConfig().catch(() => cfgBefore);
 
-              const targetToRender =
-                currentReq.kind === "new_page"
-                  ? (() => {
-                      const exact = currentReq.targetPage.startsWith("custom:")
-                        ? currentReq.targetPage
-                        : `custom:${currentReq.targetPage}`;
-                      return isValidPageType(exact, cfgAfter) ? exact : null;
-                    })()
-                  : isValidPageType(currentReq.targetPage, cfgAfter)
-                    ? currentReq.targetPage
-                    : null;
+              if (!cancelled) {
+                const compCheck = await runCmd(
+                  ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
+                  repoRoot,
+                  60_000,
+                  run.abortController.signal,
+                );
+                await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
+                await rm(path.join(tmpDir, "llm-check.pdf"), { force: true });
+                compOk = !compCheck.aborted && !run.abortController.signal.aborted && compCheck.exitCode === 0;
+                emitRunEvent(run, {
+                  type: "log",
+                  line: compOk ? "Typst verification compile: OK" : `Typst verification failed: ${compCheck.stderr.slice(0, 400)}`,
+                });
 
-              if (compCheck.exitCode === 0 && targetToRender && !llmRes.aborted) {
-                emitRunEvent(run, { type: "progress", pct: 92, stage: "Rendering After preview PNG..." });
-                const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender);
-                if (afterPng.ok) {
-                  const afterName = `${currentReq.id}-iter${iterNum}.png`;
-                  await writeFile(path.join(previewsDir, afterName), afterPng.pngBytes);
-                  afterPreviewUrl = `/api/previews/${afterName}`;
-                  previewRendered = true;
+                const cfgAfter = await loadConfig().catch(() => cfgBefore);
+                const targetToRender =
+                  currentReq.kind === "new_page"
+                    ? (() => {
+                        const exact = currentReq.targetPage.startsWith("custom:")
+                          ? currentReq.targetPage
+                          : `custom:${currentReq.targetPage}`;
+                        return isValidPageType(exact, cfgAfter) ? exact : null;
+                      })()
+                    : isValidPageType(currentReq.targetPage, cfgAfter)
+                      ? currentReq.targetPage
+                      : null;
+
+                if (compOk && targetToRender && !run.abortController.signal.aborted) {
+                  emitRunEvent(run, { type: "progress", pct: 92, stage: "Rendering After preview PNG..." });
+                  const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender);
+                  if (afterPng.ok && !run.abortController.signal.aborted) {
+                    const afterName = `${currentReq.id}-iter${currentReq.iterations.length + 1}.png`;
+                    await writeFile(path.join(previewsDir, afterName), afterPng.pngBytes);
+                    afterPreviewUrl = `/api/previews/${afterName}`;
+                    previewRendered = true;
+                  }
                 }
               }
 
+              const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
+              const isCancelledFinal = cancelled || run.abortController.signal.aborted;
+
               const iteration: LlmIteration = {
-                iter: iterNum,
+                iter: currentReq.iterations.length + 1,
                 timestamp: new Date().toISOString(),
                 prompt: iterPrompt,
-                exitCode: llmRes.exitCode,
-                compileOk: compCheck.exitCode === 0,
-                output: llmRes.output.slice(0, 6000),
+                exitCode: isCancelledFinal ? 130 : llmRes.exitCode,
+                compileOk: compOk,
+                output: (isCancelledFinal ? "Run cancelled by user." : llmRes.output).slice(0, 6000),
                 diffStat: diffStatRes.stdout.trim() || "(no tracked file changes)",
-                afterPreviewUrl,
+                afterPreviewUrl: isCancelledFinal ? null : afterPreviewUrl,
               };
 
-              const finalStatus: PageRequest["status"] = llmRes.aborted
+              const finalStatus: PageRequest["status"] = isCancelledFinal
                 ? "cancelled"
-                : llmRes.exitCode === 0 && compCheck.exitCode === 0 && previewRendered
+                : llmRes.exitCode === 0 && compOk && previewRendered
                   ? "preview_ready"
                   : "failed";
 
@@ -1364,17 +1383,18 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               });
 
               if (updated) await saveRequestToInbox(updated).catch(() => undefined);
-              await rm(iterPreBackupDir, { recursive: true, force: true });
-              // Release lock BEFORE emitting terminal SSE event so immediate Revert/Accept never hits 409
-              workspaceBusy = false;
-              emitRunEvent(run, {
+              terminalEvent = {
                 type: "done",
                 pct: 100,
                 stage: finalStatus === "preview_ready" ? "Preview ready" : `Finished (${finalStatus})`,
                 payload: { request: updated },
-              });
+              };
             } catch (err) {
               const msg = err instanceof Error ? err.message : String(err);
+              // Always record any partial edits made before an exceptional failure so Revert can still restore them!
+              if (preBackedUp && !changesRecorded) {
+                await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir).catch(() => undefined);
+              }
               await withStoreLock(requestsPath, async () => {
                 const list = await readJsonStore<PageRequest[]>(requestsPath, []);
                 const target = list.find((r) => r.id === reqId);
@@ -1394,13 +1414,13 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
                 }
               }).catch(() => undefined);
-              await rm(iterPreBackupDir, { recursive: true, force: true });
-              workspaceBusy = false;
-              emitRunEvent(run, { type: "error", error: msg });
+              terminalEvent = { type: "error", error: msg };
             } finally {
-              await rm(iterPreBackupDir, { recursive: true, force: true });
+              await rm(iterPreBackupDir, { recursive: true, force: true }).catch(() => undefined);
+              // Single lock release AFTER all async cleanup, BEFORE terminal SSE event
               workspaceBusy = false;
             }
+            emitRunEvent(run, terminalEvent);
           })();
 
           return jsonRes({ ok: true, runId: run.id, request: currentReq }, 202);

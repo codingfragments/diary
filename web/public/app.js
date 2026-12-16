@@ -975,10 +975,15 @@ function streamRunEvents(runId, ui, onFinished) {
 
   es.onerror = () => {
     if (finished) return;
-    finished = true;
-    barEl.className = "progress-fill error";
-    cleanup();
-    onFinished(new Error("Live event stream disconnected"), null);
+    // Allow EventSource to auto-reconnect on transient network glitches and keep Cancel available
+    if (es.readyState === EventSource.CLOSED) {
+      finished = true;
+      barEl.className = "progress-fill error";
+      cleanup();
+      onFinished(new Error("Live event stream closed unexpectedly"), null);
+    } else {
+      stageEl.textContent = "Reconnecting live stream...";
+    }
   };
 }
 
