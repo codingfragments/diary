@@ -104,5 +104,5 @@ Agreed architectural decisions:
 
 ### M4: Vision LLM Loop & Explicit Template Versioning
 
-- [ ] Feed both `annotated.png` (multimodal vision input) and exact `pt`-coordinate `annotations.json` into both bare `pi` headless and Direct AI Gateway HTTP (`image_url`) runners
-- [ ] Save each generated revision as an explicit versioned private template (`v1`, `v2`, `v3`) in `~/.local/cf-diary/templates/` with version metadata, side-by-side comparison, active version switcher, and rollback to earlier versions or built-in default
+- [x] Feed both `annotated.png` (multimodal vision input) and exact `pt`-coordinate `annotations.json` into both bare `pi` headless and Direct AI Gateway HTTP (`image_url`) runners
+- [x] Save each generated revision as an explicit versioned private template (`v1`, `v2`, `v3`) in `~/.local/cf-diary/templates/` with version metadata, side-by-side comparison, active version switcher, and rollback to earlier versions or built-in default

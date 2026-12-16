@@ -50,12 +50,20 @@ import {
 } from "./cli-config.ts";
 import { listAvailablePiModels, runLlmRequest } from "./llm-runner.ts";
 import { renderTypstContactSheet } from "./contact-sheet.ts";
-import { annotationsToPromptText, validateAnnotationSession } from "./annotations.ts";
+import { annotationsToPromptText, validateAnnotationSession, type AnnotationSession } from "./annotations.ts";
+import {
+  compareTemplateVersions,
+  listVersionedTemplates,
+  readTemplateVersionContent,
+  saveTemplateVersion,
+  switchTemplateVersion,
+} from "./template-versions.ts";
 import {
   SAFE_NAME_RE,
   deleteNamedConfig,
   deleteOrResetProfile,
   ensureDataHomeInitialized,
+  isValidTemplateRelPath,
   listAllProfiles,
   listConfigNames,
   listPrivateTemplateOverrides,
@@ -1090,7 +1098,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       // ---------- API: STATE ----------
       if (req.method === "GET" && pathname === "/api/state") {
         await ensureStudioDirs();
-        const [activeCfg, configNames, profileList, builds, requests, feedback, templateOverrides] = await Promise.all([
+        const [activeCfg, configNames, profileList, builds, requests, feedback, templateOverrides, tplVersions] = await Promise.all([
           resolveActiveConfigName(),
           listConfigNames(dataPaths),
           listAllProfiles(dataPaths),
@@ -1098,6 +1106,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           readJsonStore<PageRequest[]>(requestsPath, []),
           readJsonStore<FeedbackItem[]>(feedbackPath, []),
           listPrivateTemplateOverrides(dataPaths),
+          listVersionedTemplates(dataPaths),
         ]);
         const config = await loadNamedConfig(dataPaths, activeCfg);
         const profilesMap: Record<string, Record<string, any>> = {};
@@ -1110,6 +1119,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           profiles: profilesMap,
           profileList,
           templateOverrides,
+          templateVersions: tplVersions,
           breakdown: computePageBreakdown(config),
           pageCatalog: PAGE_CATALOG,
           templateCatalog: TEMPLATE_CATALOG,
@@ -1339,6 +1349,48 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           },
           201,
         );
+      }
+
+      // ---------- API: TEMPLATE VERSIONS (M4) ----------
+      if (req.method === "GET" && pathname === "/api/template-versions") {
+        const list = await listVersionedTemplates(dataPaths);
+        return jsonRes({ templates: list });
+      }
+
+      const tvSwitch = pathname.match(/^\/api\/template-versions\/switch$/);
+      if (req.method === "PUT" && tvSwitch) {
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const body = (await req.json()) as { templatePath?: string; version?: number };
+          const rel = String(body.templatePath ?? "").replace(/\\/g, "/");
+          if (!isValidTemplateRelPath(rel)) return jsonRes({ error: `Invalid template path '${rel}'` }, 400);
+          const version = Number(body.version);
+          if (!Number.isInteger(version) || version < 0) {
+            return jsonRes({ error: "version must be 0 (default) or a positive integer" }, 400);
+          }
+          const meta = await switchTemplateVersion(dataPaths, rel, version);
+          return jsonRes({ ok: true, meta });
+        } catch (err) {
+          return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      const tvRead = pathname.match(/^\/api\/template-versions\/content$/);
+      if (req.method === "POST" && tvRead) {
+        const body = (await req.json()) as { templatePath?: string; version?: number };
+        const rel = String(body.templatePath ?? "").replace(/\\/g, "/");
+        if (!isValidTemplateRelPath(rel)) return jsonRes({ error: `Invalid template path '${rel}'` }, 400);
+        const version = Number(body.version ?? 0);
+        if (!Number.isInteger(version) || version < 0) return jsonRes({ error: "version must be >= 0" }, 400);
+        try {
+          const content = await readTemplateVersionContent(dataPaths, rel, version);
+          return jsonRes({ ok: true, content });
+        } catch (err) {
+          return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 404);
+        }
       }
 
       // ---------- API: LIVE RUN SSE EVENTS & CANCEL ----------
@@ -1754,12 +1806,24 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           );
         }
         if (!dataPaths.isRepoDataDir) {
-          return jsonRes(
-            {
-              error: `Live LLM editing in separated user-home mode (${dataPaths.dataDir}) arrives in M4 (versioned private template edits). Start with '--data-dir .' to edit repo templates directly, or use offline inbox requests.`,
-            },
-            409,
-          );
+          // M4: annotation-sourced requests CAN run in separated mode — they edit via
+          // withTypstOverlay + saveTemplateVersion, producing versioned private templates!
+          // Only manual (non-annotation) requests are blocked in separated mode.
+          const reqMeta = await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            const found = list.find((r) => r.id === reqId);
+            return found ? { id: found.id, prompt: found.prompt, targetPage: found.targetPage, title: found.title, status: found.status } : null;
+          });
+          if (!reqMeta) return jsonRes({ error: "Request not found" }, 404);
+          const isAnnotationRequest = reqMeta.id.startsWith("req-ann-") || reqMeta.prompt.includes("Annotated page:");
+          if (!isAnnotationRequest) {
+            return jsonRes(
+              {
+                error: `Live LLM editing of non-annotation requests in separated user-home mode (${dataPaths.dataDir}) is not supported. Use annotation-based requests (Annotate & Adjust) or start with '--data-dir .'.`,
+              },
+              409,
+            );
+          }
         }
         if (workspaceBusy || buildBusy) {
           return jsonRes({ error: "Workspace or build is already busy" }, 409);
@@ -1860,8 +1924,17 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 iterPrompt,
               ].join("\n");
 
+              const isAnnotationRequest = currentReq.id.startsWith("req-ann-") || currentReq.prompt.includes("Annotated page:");
+
+              // For annotation requests in separated mode, run the LLM inside the OVERLAY workspace
+              // so template edits become versioned private templates afterward.
+              const annotationWorkRoot = isAnnotationRequest && !dataPaths.isRepoDataDir
+                ? await withTypstOverlay(dataPaths, (wsRoot) => Promise.resolve(wsRoot))
+                : null;
+              const effectiveRoot = annotationWorkRoot ?? repoRoot;
+
               const llmRes = await runLlmRequest(
-                repoRoot,
+                effectiveRoot,
                 scopedPrompt,
                 llmCfg,
                 {
@@ -1870,6 +1943,48 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 },
                 run.abortController.signal,
               );
+
+              // For annotation requests in separated mode: diff workspace templates against built-ins
+              // and save each changed file as a NEW VERSIONED private template
+              let versionedCount = 0;
+              if (annotationWorkRoot && llmRes.exitCode === 0 && !llmRes.aborted) {
+                emitRunEvent(run, { type: "progress", pct: 78, stage: "Saving versioned private templates..." });
+                for (const root of ["pages", "lib"]) {
+                  const wsDir = path.join(annotationWorkRoot, root);
+                  const entries = await listRelativeFiles(wsDir, root);
+                  for (const rel of entries) {
+                    if (!rel.endsWith(".typ")) continue;
+                    const wsContent = await readFile(path.join(annotationWorkRoot, rel), "utf8");
+                    let builtinContent: string;
+                    try {
+                      builtinContent = await readFile(path.join(repoRoot, rel), "utf8");
+                    } catch {
+                      builtinContent = "";
+                    }
+                    if (wsContent !== builtinContent) {
+                      await saveTemplateVersion(
+                        dataPaths,
+                        rel,
+                        wsContent,
+                        currentReq.id,
+                        currentReq.id.startsWith("req-ann-") ? currentReq.id.replace("req-", "") : null,
+                        currentReq.title,
+                      );
+                      versionedCount += 1;
+                      emitRunEvent(run, { type: "log", line: `Saved versioned template: ${rel}` });
+                    }
+                  }
+                }
+                if (versionedCount > 0) {
+                  // Activate the new versions so subsequent overlay renders reflect them
+                  const versioned = await listVersionedTemplates(dataPaths);
+                  for (const meta of versioned) {
+                    if (meta.versions.length > 0 && meta.activeVersion === 0) {
+                      await switchTemplateVersion(dataPaths, meta.templatePath, meta.versions[meta.versions.length - 1].version);
+                    }
+                  }
+                }
+              }
 
               emitRunEvent(run, { type: "progress", pct: 82, stage: "Recording changed files & verifying Typst..." });
               await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir);
