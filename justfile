@@ -35,8 +35,8 @@ sampler:
     @echo "Sampler manifest parity OK (manta == rmpro)"
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-manta.pdf {{out_dir}}/prev-sampler-manta
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-rmpro.pdf {{out_dir}}/prev-sampler-rmpro
-    montage {{out_dir}}/prev-sampler-manta-*.png -tile 4x3 -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-manta.png
-    montage {{out_dir}}/prev-sampler-rmpro-*.png -tile 4x3 -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-rmpro.png
+    montage {{out_dir}}/prev-sampler-manta-*.png -tile 4x -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-manta.png
+    montage {{out_dir}}/prev-sampler-rmpro-*.png -tile 4x -geometry 380x+12+12 -border 1 -bordercolor '#cccccc' -background '#f5f5f5' {{out_dir}}/contact-sheet-rmpro.png
     @ls -lh {{out_dir}}/planner-2027-sampler-*.pdf {{out_dir}}/contact-sheet-*.png
 
 # Watch planner.typ sampler mode for a profile (default: rmpro)
@@ -44,16 +44,16 @@ watch-sampler profile="rmpro":
     @mkdir -p {{out_dir}}
     typst watch --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
 
-# Build full 524-page 2027 planner for both profiles with strict link checks and manifest parity
-build:
+# Build full 2027 planner for both profiles with strict link checks and manifest parity
+build config="config/2027.yaml":
     @mkdir -p {{out_dir}}
-    typst compile --input profile=manta --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
-    typst compile --input profile=rmpro --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=full > {{out_dir}}/manifest-manta.json
-    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=full > {{out_dir}}/manifest-rmpro.json
+    typst compile --input profile=manta --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
+    typst compile --input profile=rmpro --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full > {{out_dir}}/manifest-manta.json
+    typst eval 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input config={{config}} --input mode=full > {{out_dir}}/manifest-rmpro.json
     @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
     @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
-    @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); assert len(m) == 524, f"Expected 524 pages, got {len(m)}"; assert [x["page"] for x in m] == list(range(1, 525)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == 524, "Duplicate page label detected!"; print("Full manifest OK: 524 unique labels, exact 1..524 page sequence, manta == rmpro")'
+    @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro")'
     @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json
 
 # Render PNG previews for any PDF (usage: just preview out/calibration.pdf out/cal)
@@ -85,11 +85,19 @@ check-docs:
 check-links file=(out_dir + "/planner-2027-sampler-rmpro.pdf"):
     @python3 -c 'import re, sys; data = open(sys.argv[1], "rb").read(); n = len(re.findall(rb"/Subtype\s*/Link", data)); print(f"Links OK ({n} annotations) in {sys.argv[1]}") if n > 0 else (print(f"No links found in {sys.argv[1]}"), sys.exit(1))' "{{file}}"
 
-# Run all checks, calibration build, and dual-profile sampler + contact sheets
-check: check-fonts check-docs calibration sampler
+# Run all checks, calibration build, dual-profile sampler + contact sheets, and web tests
+check: check-fonts check-docs calibration sampler test-web
     @just check-links {{out_dir}}/calibration.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-manta.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-rmpro.pdf
+
+# Start Diary 2027 Studio web app on http://127.0.0.1:4270
+studio port="4270":
+    PORT={{port}} bun run web/server.ts
+
+# Run Diary Studio web server & config validation tests
+test-web:
+    bun test web/server.test.ts
 
 # Remove generated build artifacts in out/
 clean:

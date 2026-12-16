@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Diary 2027 Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-year">2027</span>
+        <div>
+          <h1>Diary Studio</h1>
+          <p class="subtitle">Supernote Manta · reMarkable Paper Pro</p>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="pages" role="tab">Pages &amp; Preview</button>
+        <button class="tab" data-tab="content" role="tab">Projects, Areas &amp; Config</button>
+        <button class="tab" data-tab="profiles" role="tab">Device Profiles</button>
+        <button class="tab" data-tab="studio" role="tab">LLM Page Studio</button>
+        <button class="tab" data-tab="feedback" role="tab">Feedback</button>
+      </nav>
+    </div>
+    <div class="topbar-right">
+      <span id="page-count-pill" class="pill mono">524 pages</span>
+      <span id="dirty-badge" class="badge hidden">Unsaved</span>
+      <button id="btn-save-config" class="btn secondary">Save Config</button>
+      <button id="btn-open-build" class="btn primary">Build &amp; Download PDFs</button>
+    </div>
+  </header>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <main class="main">
+    <!-- TAB 1: PAGES & PREVIEW -->
+    <section id="tab-pages" class="tab-panel active">
+      <div class="split-layout">
+        <div class="left-col">
+          <!-- GROUP 1: CALENDAR -->
+          <div class="card group-card">
+            <div class="card-head">
+              <h2>1. Calendar</h2>
+              <div class="seg-control" id="week-start-switch" aria-label="Start of week">
+                <button class="seg active" data-week-start="monday">Mon start</button>
+                <button class="seg" data-week-start="sunday">Sun start</button>
+              </div>
+            </div>
+            <div id="group-calendar-toggles" class="sections-grid"></div>
+            <div class="preview-strip" id="group-calendar-previews"></div>
+          </div>
+
+          <!-- GROUP 2: DAILY WORKDAY (4 ALTERNATIVES + OPTIONAL NOTES PAGE) -->
+          <div class="card group-card">
+            <div class="card-head">
+              <h2>2. Daily Workday (Mon–Fri)</h2>
+              <span class="mono muted small" id="workday-count-badge">261p</span>
+            </div>
+            <div id="group-days-toggle" class="stack-sm"></div>
+            <div class="variant-label mono muted small">WORKDAY LAYOUT (4 OPTIONS — CLICK TO SWITCH &amp; PREVIEW)</div>
+            <div id="workday-variant-picker" class="variant-grid"></div>
+            <label class="toggle-row highlight" style="margin-top:10px;margin-bottom:0">
+              <div>
+                <strong>Notes page after each weekday</strong>
+                <div class="muted small">Same weekday header + full 5 mm dotted notes area with reciprocal Day / Notes links (+261p).</div>
+              </div>
+              <input type="checkbox" id="opt-weekday-notes" />
+            </label>
+            <div class="preview-strip" id="group-workday-previews"></div>
+          </div>
+
+          <!-- GROUP 3: DAILY WEEKEND (3 ALTERNATIVES) -->
+          <div class="card group-card">
+            <div class="card-head">
+              <h2>3. Daily Weekend (Sat–Sun)</h2>
+              <span class="mono muted small" id="weekend-count-badge">104p</span>
+            </div>
+            <div class="variant-label mono muted small">WEEKEND LAYOUT (3 OPTIONS — CLICK TO SWITCH &amp; PREVIEW)</div>
+            <div id="weekend-variant-picker" class="variant-grid three-col"></div>
+          </div>
+
+          <!-- GROUP 4: PROJECTS & AREAS (WITH DIRECT COUNTS) -->
+          <div class="card group-card">
+            <div class="card-head">
+              <h2>4. Projects &amp; Areas</h2>
+              <span class="mono muted small" id="proj-area-count-badge">62p</span>
+            </div>
+            <div class="sub-group">
+              <div class="sub-group-head">
+                <label class="check-inline"><input type="checkbox" id="inc-projects" /> <strong>Projects</strong></label>
+                <span class="mono muted small" id="projects-pages-badge">37p</span>
+              </div>
+              <div class="count-row">
+                <label class="mini-field">Count <input type="number" id="quick-projects-count" min="0" max="20" /></label>
+                <label class="mini-field">Spares <input type="number" id="quick-projects-spares" min="0" max="20" /></label>
+                <label class="mini-field">Notes/ea <input type="number" id="quick-projects-notes" min="0" max="4" /></label>
+              </div>
+              <div class="preview-strip" id="group-projects-previews"></div>
+            </div>
+            <hr class="divider" />
+            <div class="sub-group">
+              <div class="sub-group-head">
+                <label class="check-inline"><input type="checkbox" id="inc-areas" /> <strong>Areas</strong></label>
+                <span class="mono muted small" id="areas-pages-badge">25p</span>
+              </div>
+              <div class="count-row">
+                <label class="mini-field">Count <input type="number" id="quick-areas-count" min="0" max="20" /></label>
+                <label class="mini-field">Spares <input type="number" id="quick-areas-spares" min="0" max="16" /></label>
+                <label class="mini-field">Notes/ea <input type="number" id="quick-areas-notes" min="0" max="4" /></label>
+              </div>
+              <div class="preview-strip" id="group-areas-previews"></div>
+            </div>
+          </div>
+
+          <!-- GROUP 5: NOTES POOL & CUSTOM OPTIONAL PAGES -->
+          <div class="card group-card">
+            <div class="card-head">
+              <h2>5. Notes &amp; Custom Pages</h2>
+              <span class="mono muted small" id="notes-count-badge">31p</span>
+            </div>
+            <div class="sub-group">
+              <div class="sub-group-head">
+                <label class="check-inline"><input type="checkbox" id="inc-notes-pool" /> <strong>Notes Pool</strong></label>
+                <span class="mono muted small">Max 54 pages</span>
+              </div>
+              <div class="count-row">
+                <label class="mini-field">Dotted <input type="number" id="quick-pool-dotted" min="0" max="54" /></label>
+                <label class="mini-field">Lined <input type="number" id="quick-pool-lined" min="0" max="54" /></label>
+                <label class="mini-field">Blank <input type="number" id="quick-pool-blank" min="0" max="54" /></label>
+              </div>
+              <div class="preview-strip" id="group-notes-previews"></div>
+            </div>
+            <hr class="divider" />
+            <div class="variant-label mono muted small">CUSTOM OPTIONAL PAGES</div>
+            <div id="custom-pages-list" class="stack-sm"></div>
+            <div class="inline-form">
+              <input type="text" id="new-custom-title" placeholder="Page title (e.g. Books to Read)" />
+              <select id="new-custom-style">
+                <option value="dotted">Dotted</option>
+                <option value="lined">Lined</option>
+                <option value="blank">Blank</option>
+              </select>
+              <button id="btn-add-custom" class="btn secondary small">Add Page</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="right-col">
+          <div class="card preview-card">
+            <div class="preview-toolbar">
+              <div>
+                <div class="mono muted small">LIVE TYPST PREVIEW</div>
+                <strong id="preview-title">Weekday (Fri 15 Jan)</strong>
+              </div>
+              <div class="seg-control">
+                <button class="seg active" data-profile="rmpro">Paper Pro</button>
+                <button class="seg" data-profile="manta">Manta</button>
+              </div>
+            </div>
+            <div class="preview-stage">
+              <div id="preview-loading" class="preview-loading hidden">Rendering with Typst...</div>
+              <img id="preview-img" alt="Live page preview" />
+              <div id="preview-error" class="preview-error hidden"></div>
+            </div>
+            <div class="preview-footer">
+              <button id="btn-refresh-preview" class="btn secondary small">Re-render</button>
+              <button id="btn-request-this-page" class="btn secondary small">Request LLM Change on This Page →</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: PROJECTS, AREAS & CONFIG -->
+    <section id="tab-content" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <h2>Areas</h2>
+            <div class="inline-meta">
+              <label class="mini-field">Spares <input type="number" id="areas-spares" min="0" max="16" /></label>
+              <label class="mini-field">Notes/Area <input type="number" id="areas-notes" min="0" max="4" /></label>
+            </div>
+          </div>
+          <div id="areas-editor" class="stack-sm"></div>
+          <div class="inline-form">
+            <input type="text" id="new-area-title" placeholder="New area name (e.g. Health)" />
+            <button id="btn-add-area" class="btn secondary small">Add Area</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Projects</h2>
+            <div class="inline-meta">
+              <label class="mini-field">Spares <input type="number" id="projects-spares" min="0" max="20" /></label>
+              <label class="mini-field">Notes/Proj <input type="number" id="projects-notes" min="0" max="4" /></label>
+            </div>
+          </div>
+          <div id="projects-editor" class="stack-sm"></div>
+          <div class="inline-form">
+            <input type="text" id="new-proj-title" placeholder="New project name (e.g. Home Office)" />
+            <select id="new-proj-area"></select>
+            <button id="btn-add-proj" class="btn secondary small">Add Project</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Notes Pool &amp; Page Blocks</h2>
+            <span class="mono muted">Max 54 pool pages</span>
+          </div>
+          <div class="form-grid">
+            <label class="field">Dotted pages <input type="number" id="pool-dotted" min="0" max="54" /></label>
+            <label class="field">Lined pages <input type="number" id="pool-lined" min="0" max="54" /></label>
+            <label class="field">Blank pages <input type="number" id="pool-blank" min="0" max="54" /></label>
+            <label class="field checkbox-field"><input type="checkbox" id="pool-index" /> Include Notes Index</label>
+          </div>
+          <hr class="divider" />
+          <div class="form-grid">
+            <label class="field">Schedule start hr <input type="number" id="tmpl-sched-start" min="4" max="12" /></label>
+            <label class="field">Schedule end hr <input type="number" id="tmpl-sched-end" min="16" max="23" /></label>
+            <label class="field">Top priorities <input type="number" id="tmpl-top-count" min="1" max="5" /></label>
+            <label class="field">Weekday tasks <input type="number" id="tmpl-day-tasks" min="1" max="10" /></label>
+            <label class="field">Weekend tasks <input type="number" id="tmpl-we-tasks" min="1" max="8" /></label>
+            <label class="field">Week habit rows <input type="number" id="tmpl-habit-rows" min="1" max="6" /></label>
+            <label class="field">Month goal lines <input type="number" id="tmpl-month-goals" min="2" max="6" /></label>
+            <label class="field checkbox-field"><input type="checkbox" id="tmpl-half-hour" /> Half-hour dotted ticks</label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Holidays &amp; Personal Fixed Dates</h2>
+            <span class="mono muted">Printed on Year, Month, Week &amp; Day</span>
+          </div>
+          <div class="holiday-toggles">
+            <label class="check-chip"><input type="checkbox" id="hol-de-nrw" /> Germany (NRW)</label>
+            <label class="check-chip"><input type="checkbox" id="hol-us" /> US Federal (incl. observed)</label>
+          </div>
+          <hr class="divider" />
+          <div id="fixed-dates-list" class="stack-sm"></div>
+          <div class="inline-form">
+            <input type="date" id="new-fixed-date" min="2027-01-01" max="2027-12-31" value="2027-01-01" />
+            <input type="text" id="new-fixed-name" placeholder="Birthday, anniversary, deadline..." />
+            <button id="btn-add-fixed" class="btn secondary small">Add Date</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: DEVICE PROFILES -->
+    <section id="tab-profiles" class="tab-panel">
+      <div class="two-col">
+        <div class="card" id="profile-card-manta">
+          <div class="card-head">
+            <h2>Supernote Manta (Mono, 300 PPI)</h2>
+            <button class="btn primary small" data-save-profile="manta">Save Manta Profile</button>
+          </div>
+          <div id="profile-form-manta" class="stack-md"></div>
+        </div>
+        <div class="card" id="profile-card-rmpro">
+          <div class="card-head">
+            <h2>reMarkable Paper Pro (Color, 229 PPI)</h2>
+            <button class="btn primary small" data-save-profile="rmpro">Save Paper Pro Profile</button>
+          </div>
+          <div id="profile-form-rmpro" class="stack-md"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: LLM PAGE STUDIO -->
+    <section id="tab-studio" class="tab-panel">
+      <div class="two-col studio-layout">
+        <div class="card">
+          <div class="card-head">
+            <h2>Request New Page or Change Existing</h2>
+            <span class="mono muted">Iterative local LLM loop (`pi`)</span>
+          </div>
+          <form id="form-new-request" class="stack-md">
+            <div class="form-grid">
+              <label class="field">Request kind
+                <select id="req-kind">
+                  <option value="change">Change Existing Page</option>
+                  <option value="new_page">Request New Page Type</option>
+                </select>
+              </label>
+              <label class="field" id="req-target-wrap">Target page
+                <select id="req-target"></select>
+              </label>
+              <label class="field hidden" id="req-new-slug-wrap">New page slug
+                <input type="text" id="req-new-slug" placeholder="e.g. quarterly-review" />
+              </label>
+              <label class="field">Preview profile
+                <select id="req-profile">
+                  <option value="rmpro">reMarkable Paper Pro</option>
+                  <option value="manta">Supernote Manta</option>
+                </select>
+              </label>
+            </div>
+            <label class="field">Short title
+              <input type="text" id="req-title" required placeholder="e.g. Add water tracker to Weekday page" />
+            </label>
+            <label class="field">Instructions for the LLM
+              <textarea id="req-prompt" rows="4" required placeholder="Describe the exact layout change, blocks, spacing, or new page template you want..."></textarea>
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn primary">Create Request</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Requests &amp; Iterations</h2>
+            <span class="mono muted">Auto-snapshots before edits; Revert anytime</span>
+          </div>
+          <div id="requests-list" class="stack-md"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: PROJECT FEEDBACK -->
+    <section id="tab-feedback" class="tab-panel">
+      <div class="two-col">
+        <div class="card">
+          <div class="card-head">
+            <h2>Log Project Feedback</h2>
+            <span class="mono muted">Saved to studio/feedback.json</span>
+          </div>
+          <form id="form-feedback" class="stack-md">
+            <div class="form-grid">
+              <label class="field">Category
+                <select id="fb-category">
+                  <option value="layout">Layout</option>
+                  <option value="navigation">Navigation</option>
+                  <option value="device">Device</option>
+                  <option value="feature">Feature</option>
+                  <option value="bug">Bug</option>
+                  <option value="general" selected>General</option>
+                </select>
+              </label>
+              <label class="field">Device
+                <select id="fb-device">
+                  <option value="all">All devices</option>
+                  <option value="manta">Supernote Manta</option>
+                  <option value="rmpro">reMarkable Paper Pro</option>
+                  <option value="nomad">Supernote Nomad</option>
+                </select>
+              </label>
+              <label class="field">Priority
+                <select id="fb-priority">
+                  <option value="low">Low</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="high">High</option>
+                </select>
+              </label>
+              <label class="field">Page reference (optional)
+                <input type="text" id="fb-page" placeholder="e.g. day-weekday, month" />
+              </label>
+            </div>
+            <label class="field">Summary
+              <input type="text" id="fb-title" required placeholder="Short summary of the observation or idea" />
+            </label>
+            <label class="field">Details
+              <textarea id="fb-details" rows="4" placeholder="What felt off, what worked well, or what should change..."></textarea>
+            </label>
+            <button type="submit" class="btn primary">Save Feedback</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Feedback Backlog</h2>
+            <div class="inline-meta">
+              <select id="fb-filter" class="compact-select">
+                <option value="all">All</option>
+                <option value="open">Open</option>
+                <option value="resolved">Resolved</option>
+              </select>
+              <a href="/api/feedback/export" class="btn secondary small">Export Markdown</a>
+            </div>
+          </div>
+          <div id="feedback-list" class="stack-sm"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- BUILD & DOWNLOAD MODAL -->
+  <div id="build-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="build-modal-title">
+    <div class="modal-backdrop" id="build-backdrop"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <h2 id="build-modal-title">Build &amp; Download Individual Diary</h2>
+          <p class="muted small">Compiles your configured pages with Typst and checks Manta == Paper Pro manifest parity.</p>
+        </div>
+        <button id="btn-close-build" class="btn ghost small">Close</button>
+      </div>
+      <div class="modal-body stack-md">
+        <div class="form-grid">
+          <label class="field">Build mode
+            <select id="build-mode">
+              <option value="full">Individual Full Diary (all configured pages)</option>
+              <option value="sampler">Sampler (1 page per active type + contact sheets)</option>
+            </select>
+          </label>
+          <div class="field">
+            <span>Target devices</span>
+            <div class="holiday-toggles">
+              <label class="check-chip"><input type="checkbox" id="build-prof-manta" checked /> Supernote Manta</label>
+              <label class="check-chip"><input type="checkbox" id="build-prof-rmpro" checked /> reMarkable Paper Pro</label>
+            </div>
+          </div>
+        </div>
+        <div class="build-action-row">
+          <span class="mono muted" id="build-estimate"></span>
+          <button id="btn-run-build" class="btn primary">Create PDFs</button>
+        </div>
+        <div id="build-status" class="build-status hidden"></div>
+        <div id="builds-history" class="stack-sm"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,565 @@
+// Pure validation, normalization, and page-count math mirroring planner.typ.
+
+export interface ProjectItem {
+  slug: string;
+  title: string;
+  area?: string | null;
+}
+
+export interface AreaItem {
+  slug: string;
+  title: string;
+}
+
+export interface CustomPageItem {
+  slug: string;
+  title: string;
+  style: "dotted" | "lined" | "blank";
+  enabled?: boolean;
+}
+
+export interface HolidayItem {
+  date: string;
+  name: string;
+  short?: string;
+  region: string;
+}
+
+export interface FixedDateItem {
+  date: string;
+  name: string;
+  short?: string;
+}
+
+export type WorkdayVariant = "classic" | "deep-work" | "cornell" | "reflection";
+export type WeekendVariant = "plans-diary" | "open-journal" | "same-as-workday";
+
+export interface PlannerConfig {
+  year: number;
+  week_start: "monday" | "sunday";
+  include_2026_w53: boolean;
+  options: {
+    weekday_notes_page: boolean;
+    weekend_lighter: boolean;
+    workday_variant: WorkdayVariant;
+    weekend_variant: WeekendVariant;
+    holiday_regions: string[];
+    include: {
+      year: boolean;
+      projects: boolean;
+      areas: boolean;
+      months: boolean;
+      weeks: boolean;
+      days: boolean;
+      notes_pool: boolean;
+    };
+    custom_pages: CustomPageItem[];
+  };
+  holidays: HolidayItem[];
+  fixed_dates: FixedDateItem[];
+  projects: {
+    notes_per_item: number;
+    spares: number;
+    items: ProjectItem[];
+  };
+  areas: {
+    notes_per_item: number;
+    spares: number;
+    items: AreaItem[];
+  };
+  notes_pool: {
+    index: boolean;
+    dotted: number;
+    lined: number;
+    blank: number;
+  };
+  templates: Record<string, any>;
+}
+
+export interface PageBreakdown {
+  year: number;
+  projects: number;
+  areas: number;
+  months: number;
+  weeks: number;
+  days_weekday: number;
+  days_weekend: number;
+  weekday_notes: number;
+  notes_pool: number;
+  custom_pages: number;
+  total: number;
+}
+
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const VALID_STYLES = new Set(["dotted", "lined", "blank"]);
+const VALID_WEEK_STARTS = new Set(["monday", "sunday"]);
+const VALID_WORKDAY_VARIANTS = new Set(["classic", "deep-work", "cornell", "reflection"]);
+const VALID_WEEKEND_VARIANTS = new Set(["plans-diary", "open-journal", "same-as-workday"]);
+const FORBIDDEN_FONTS = new Set(["inter", "roboto", "arial"]);
+
+export function isValidSlug(s: unknown): s is string {
+  return typeof s === "string" && SLUG_RE.test(s);
+}
+
+export function slugify(input: string): string {
+  const cleaned = input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return cleaned || "item";
+}
+
+// Normalize a parsed YAML config using exact Typst-compatible defaults (omitted include flags default to true).
+export function normalizeConfig(raw: unknown): PlannerConfig {
+  const src = raw && typeof raw === "object" ? (raw as Record<string, any>) : {};
+  const opts = src.options && typeof src.options === "object" ? src.options : {};
+  const inc = opts.include && typeof opts.include === "object" ? opts.include : {};
+  const projs = src.projects && typeof src.projects === "object" ? src.projects : {};
+  const areas = src.areas && typeof src.areas === "object" ? src.areas : {};
+  const np = src.notes_pool && typeof src.notes_pool === "object" ? src.notes_pool : {};
+
+  const weekendLighter = opts.weekend_lighter ?? true;
+  const weekendVariant = opts.weekend_variant ?? (weekendLighter ? "plans-diary" : "same-as-workday");
+
+  return {
+    ...src,
+    year: src.year ?? 2027,
+    week_start: src.week_start ?? "monday",
+    include_2026_w53: src.include_2026_w53 ?? true,
+    options: {
+      weekday_notes_page: opts.weekday_notes_page ?? false,
+      weekend_lighter: weekendVariant !== "same-as-workday",
+      workday_variant: opts.workday_variant ?? "classic",
+      weekend_variant: weekendVariant,
+      holiday_regions: Array.isArray(opts.holiday_regions) ? [...opts.holiday_regions] : ["DE-NRW", "US"],
+      include: {
+        year: inc.year ?? true,
+        projects: inc.projects ?? true,
+        areas: inc.areas ?? true,
+        months: inc.months ?? true,
+        weeks: inc.weeks ?? true,
+        days: inc.days ?? true,
+        notes_pool: inc.notes_pool ?? true,
+      },
+      custom_pages: Array.isArray(opts.custom_pages)
+        ? opts.custom_pages.map((c: any) => ({
+            slug: c?.slug,
+            title: c?.title,
+            style: c?.style ?? "dotted",
+            enabled: c?.enabled ?? true,
+          }))
+        : [],
+    },
+    holidays: Array.isArray(src.holidays) ? src.holidays : [],
+    fixed_dates: Array.isArray(src.fixed_dates) ? src.fixed_dates : [],
+    projects: {
+      notes_per_item: projs.notes_per_item ?? 0,
+      spares: projs.spares ?? 0,
+      items: Array.isArray(projs.items) ? projs.items : [],
+    },
+    areas: {
+      notes_per_item: areas.notes_per_item ?? 0,
+      spares: areas.spares ?? 0,
+      items: Array.isArray(areas.items) ? areas.items : [],
+    },
+    notes_pool: {
+      index: np.index ?? true,
+      dotted: np.dotted ?? 0,
+      lined: np.lined ?? 0,
+      blank: np.blank ?? 0,
+    },
+    templates: src.templates && typeof src.templates === "object" ? src.templates : {},
+  } as PlannerConfig;
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function countWeekdaysAndWeekends(year: number, weekStart: "monday" | "sunday"): { weekdays: number; weekends: number; weeks: number } {
+  const totalDays = isLeapYear(year) ? 366 : 365;
+  let weekdays = 0;
+  let weekends = 0;
+  for (let i = 0; i < totalDays; i++) {
+    const d = new Date(Date.UTC(year, 0, 1 + i));
+    const wd = d.getUTCDay();
+    if (wd === 0 || wd === 6) weekends++;
+    else weekdays++;
+  }
+  const jan1 = new Date(Date.UTC(year, 0, 1));
+  const jan1Offset = weekStart === "sunday" ? jan1.getUTCDay() : (jan1.getUTCDay() + 6) % 7;
+  const firstStart = Date.UTC(year, 0, 1 - jan1Offset);
+  const dec31 = Date.UTC(year, 11, 31);
+  let weeks = 0;
+  for (let cur = firstStart; cur <= dec31; cur += 7 * 86400 * 1000) {
+    weeks++;
+  }
+  return { weekdays, weekends, weeks };
+}
+
+export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
+  const cfg = normalizeConfig(rawCfg);
+  const inc = cfg.options.include;
+  const ws = cfg.week_start === "sunday" ? "sunday" : "monday";
+  const { weekdays, weekends, weeks } = countWeekdaysAndWeekends(cfg.year, ws);
+
+  const yearPages = inc.year ? 1 : 0;
+
+  const projItems = cfg.projects.items.length;
+  const projSpares = Math.max(0, cfg.projects.spares);
+  const projNotes = Math.max(0, cfg.projects.notes_per_item);
+  const projTotalSlots = projItems + projSpares;
+  const projectPages = inc.projects && projTotalSlots > 0 ? 1 + projTotalSlots * (1 + projNotes) : 0;
+
+  const areaItems = cfg.areas.items.length;
+  const areaSpares = Math.max(0, cfg.areas.spares);
+  const areaNotes = Math.max(0, cfg.areas.notes_per_item);
+  const areaTotalSlots = areaItems + areaSpares;
+  const areaPages = inc.areas && areaTotalSlots > 0 ? 1 + areaTotalSlots * (1 + areaNotes) : 0;
+
+  const monthPages = inc.months ? 12 : 0;
+  const weekPages = inc.weeks ? weeks : 0;
+  const daysWeekday = inc.days ? weekdays : 0;
+  const daysWeekend = inc.days ? weekends : 0;
+  const weekdayNotes = inc.days && cfg.options.weekday_notes_page ? weekdays : 0;
+
+  const poolCount =
+    Math.max(0, cfg.notes_pool.dotted) +
+    Math.max(0, cfg.notes_pool.lined) +
+    Math.max(0, cfg.notes_pool.blank);
+  const notesIndex = cfg.notes_pool.index !== false ? 1 : 0;
+  const notesPoolPages = inc.notes_pool && poolCount > 0 ? notesIndex + poolCount : 0;
+
+  const customPages = cfg.options.custom_pages.filter((c) => c.enabled !== false).length;
+
+  const total =
+    yearPages +
+    projectPages +
+    areaPages +
+    monthPages +
+    weekPages +
+    daysWeekday +
+    daysWeekend +
+    weekdayNotes +
+    notesPoolPages +
+    customPages;
+
+  return {
+    year: yearPages,
+    projects: projectPages,
+    areas: areaPages,
+    months: monthPages,
+    weeks: weekPages,
+    days_weekday: daysWeekday,
+    days_weekend: daysWeekend,
+    weekday_notes: weekdayNotes,
+    notes_pool: notesPoolPages,
+    custom_pages: customPages,
+    total,
+  };
+}
+
+export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, errors: ["Config must be an object"] };
+  }
+  const c = normalizeConfig(raw);
+
+  if (!Number.isInteger(c.year) || c.year < 2020 || c.year > 2100) {
+    errors.push("year must be an integer between 2020 and 2100");
+  }
+  if (!VALID_WEEK_STARTS.has(c.week_start)) {
+    errors.push("week_start must be 'monday' or 'sunday'");
+  }
+  if (!VALID_WORKDAY_VARIANTS.has(c.options.workday_variant)) {
+    errors.push("options.workday_variant must be classic, deep-work, cornell, or reflection");
+  }
+  if (!VALID_WEEKEND_VARIANTS.has(c.options.weekend_variant)) {
+    errors.push("options.weekend_variant must be plans-diary, open-journal, or same-as-workday");
+  }
+
+  // Validate required templates structure so saved configs always render cleanly in Typst
+  const tmpl = c.templates;
+  if (!tmpl || typeof tmpl !== "object") {
+    errors.push("templates section is required");
+  } else {
+    if (!tmpl.day_weekday || !Array.isArray(tmpl.day_weekday.left) || !Array.isArray(tmpl.day_weekday.right)) {
+      errors.push("templates.day_weekday must define left and right block arrays");
+    } else {
+      const sched = tmpl.day_weekday.left.find((b: any) => b?.type === "schedule");
+      if (sched) {
+        if (
+          !Number.isInteger(sched.start_hour) ||
+          !Number.isInteger(sched.end_hour) ||
+          sched.start_hour < 0 ||
+          sched.end_hour > 23 ||
+          sched.start_hour >= sched.end_hour
+        ) {
+          errors.push("templates.day_weekday schedule start_hour/end_hour must be integers satisfying 0 <= start_hour < end_hour <= 23");
+        }
+      }
+      const top = tmpl.day_weekday.right.find((b: any) => b?.type === "top_priorities");
+      if (top && (!Number.isInteger(top.count) || top.count < 1 || top.count > 5)) {
+        errors.push("templates.day_weekday top_priorities.count must be 1..5");
+      }
+      const tasks = tmpl.day_weekday.right.find((b: any) => b?.type === "task_list");
+      if (tasks && (!Number.isInteger(tasks.count) || tasks.count < 1 || tasks.count > 10)) {
+        errors.push("templates.day_weekday task_list.count must be 1..10");
+      }
+    }
+    if (!tmpl.day_weekend || !Array.isArray(tmpl.day_weekend.top) || !Array.isArray(tmpl.day_weekend.bottom)) {
+      errors.push("templates.day_weekend must define top and bottom block arrays");
+    } else {
+      const wt = tmpl.day_weekend.top.find((b: any) => b?.type === "task_list");
+      if (wt && (!Number.isInteger(wt.count) || wt.count < 1 || wt.count > 8)) {
+        errors.push("templates.day_weekend task_list.count must be 1..8");
+      }
+    }
+    if (!tmpl.week || !Array.isArray(tmpl.week.blocks)) {
+      errors.push("templates.week.blocks must be an array");
+    } else {
+      const hb = tmpl.week.blocks.find((b: any) => b?.type === "habit_tracker");
+      if (hb && (!Number.isInteger(hb.rows) || hb.rows < 1 || hb.rows > 6)) {
+        errors.push("templates.week habit_tracker.rows must be 1..6");
+      }
+    }
+    if (!tmpl.month || !Array.isArray(tmpl.month.blocks)) {
+      errors.push("templates.month.blocks must be an array");
+    } else {
+      const mg = tmpl.month.blocks.find((b: any) => b?.type === "month_goals");
+      if (mg && (!Number.isInteger(mg.lines) || mg.lines < 1 || mg.lines > 6)) {
+        errors.push("templates.month month_goals.lines must be 1..6");
+      }
+    }
+    if (!tmpl.project || !Array.isArray(tmpl.project.blocks)) {
+      errors.push("templates.project.blocks must be an array");
+    } else {
+      for (const [i, blk] of tmpl.project.blocks.entries()) {
+        if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim() || typeof blk.label !== "string" || !blk.label.trim()) {
+          errors.push(`templates.project.blocks[${i}] must define non-empty string type and label`);
+        }
+      }
+    }
+    if (!tmpl.area || !Array.isArray(tmpl.area.blocks)) {
+      errors.push("templates.area.blocks must be an array");
+    } else {
+      for (const [i, blk] of tmpl.area.blocks.entries()) {
+        if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim() || typeof blk.label !== "string" || !blk.label.trim()) {
+          errors.push(`templates.area.blocks[${i}] must define non-empty string type and label`);
+        }
+      }
+    }
+    for (const [name, arr] of [
+      ["day_weekday.left", tmpl.day_weekday?.left],
+      ["day_weekday.right", tmpl.day_weekday?.right],
+      ["day_weekend.top", tmpl.day_weekend?.top],
+      ["day_weekend.bottom", tmpl.day_weekend?.bottom],
+      ["week.blocks", tmpl.week?.blocks],
+      ["month.blocks", tmpl.month?.blocks],
+    ] as const) {
+      if (Array.isArray(arr)) {
+        for (const [i, blk] of arr.entries()) {
+          if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim()) {
+            errors.push(`templates.${name}[${i}] must be an object with non-empty string type`);
+          }
+        }
+      }
+    }
+  }
+
+  // Validate areas
+  const areaSlugs = new Set<string>();
+  for (const [i, a] of c.areas.items.entries()) {
+    if (!isValidSlug(a.slug)) errors.push(`areas.items[${i}].slug '${a.slug}' must match [a-z0-9-]`);
+    if (a.slug?.startsWith("spare-")) errors.push(`areas.items[${i}].slug cannot start with reserved prefix 'spare-'`);
+    if (areaSlugs.has(a.slug)) errors.push(`Duplicate area slug: '${a.slug}'`);
+    areaSlugs.add(a.slug);
+    if (!a.title || typeof a.title !== "string" || !a.title.trim()) {
+      errors.push(`areas.items[${i}].title must be non-empty`);
+    }
+  }
+  if (!Number.isInteger(c.areas.spares) || c.areas.spares < 0 || c.areas.spares > 16) {
+    errors.push("areas.spares must be an integer 0..16");
+  }
+  if (!Number.isInteger(c.areas.notes_per_item) || c.areas.notes_per_item < 0 || c.areas.notes_per_item > 4) {
+    errors.push("areas.notes_per_item must be an integer 0..4");
+  }
+  if (c.areas.items.length + c.areas.spares > 20) {
+    errors.push("Total areas (active + spares) must be <= 20 to preserve 7 mm index tap targets");
+  }
+
+  // Validate projects
+  const projSlugs = new Set<string>();
+  for (const [i, p] of c.projects.items.entries()) {
+    if (!isValidSlug(p.slug)) errors.push(`projects.items[${i}].slug '${p.slug}' must match [a-z0-9-]`);
+    if (p.slug?.startsWith("spare-")) errors.push(`projects.items[${i}].slug cannot start with reserved prefix 'spare-'`);
+    if (projSlugs.has(p.slug)) errors.push(`Duplicate project slug: '${p.slug}'`);
+    projSlugs.add(p.slug);
+    if (!p.title || typeof p.title !== "string" || !p.title.trim()) {
+      errors.push(`projects.items[${i}].title must be non-empty`);
+    }
+    if (p.area && !areaSlugs.has(p.area)) {
+      errors.push(`projects.items[${i}].area '${p.area}' does not match any active area slug`);
+    }
+  }
+  if (!Number.isInteger(c.projects.spares) || c.projects.spares < 0 || c.projects.spares > 20) {
+    errors.push("projects.spares must be an integer 0..20");
+  }
+  if (!Number.isInteger(c.projects.notes_per_item) || c.projects.notes_per_item < 0 || c.projects.notes_per_item > 4) {
+    errors.push("projects.notes_per_item must be an integer 0..4");
+  }
+  if (c.projects.items.length + c.projects.spares > 20) {
+    errors.push("Total projects (active + spares) must be <= 20 to preserve 7 mm index tap targets");
+  }
+
+  // Validate notes pool
+  for (const [k, v] of [
+    ["notes_pool.dotted", c.notes_pool.dotted],
+    ["notes_pool.lined", c.notes_pool.lined],
+    ["notes_pool.blank", c.notes_pool.blank],
+  ] as const) {
+    if (!Number.isInteger(v) || v < 0 || v > 54) errors.push(`${k} must be an integer 0..54`);
+  }
+  if (c.notes_pool.dotted + c.notes_pool.lined + c.notes_pool.blank > 54) {
+    errors.push("Total notes_pool pages (dotted + lined + blank) must be <= 54 to preserve 7 mm index tap targets");
+  }
+
+  // Validate custom pages
+  const customSlugs = new Set<string>();
+  for (const [i, cp] of c.options.custom_pages.entries()) {
+    if (!isValidSlug(cp.slug)) errors.push(`options.custom_pages[${i}].slug '${cp.slug}' must match [a-z0-9-]`);
+    if (customSlugs.has(cp.slug)) errors.push(`Duplicate custom page slug: '${cp.slug}'`);
+    customSlugs.add(cp.slug);
+    if (!cp.title || typeof cp.title !== "string" || !cp.title.trim()) {
+      errors.push(`options.custom_pages[${i}].title must be non-empty`);
+    }
+    if (!VALID_STYLES.has(cp.style)) {
+      errors.push(`options.custom_pages[${i}].style must be dotted, lined, or blank`);
+    }
+  }
+
+  // Validate fixed dates
+  for (const [i, fd] of c.fixed_dates.entries()) {
+    if (!ISO_DATE_RE.test(fd.date)) errors.push(`fixed_dates[${i}].date must be YYYY-MM-DD`);
+    if (!fd.name || !fd.name.trim()) errors.push(`fixed_dates[${i}].name must be non-empty`);
+  }
+
+  if (errors.length === 0) {
+    const bd = computePageBreakdown(c);
+    if (bd.total === 0) {
+      errors.push("At least one page section must be enabled (total pages cannot be 0)");
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, config: c };
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+export function validateProfile(prof: unknown): { ok: true; profile: Record<string, unknown> } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+  if (!prof || typeof prof !== "object" || Array.isArray(prof)) {
+    return { ok: false, errors: ["Profile must be an object"] };
+  }
+  const p = prof as Record<string, any>;
+  if (!["manta", "rmpro"].includes(p.name)) {
+    errors.push("profile.name must be 'manta' or 'rmpro'");
+  }
+  if (!p.device || typeof p.device !== "string") {
+    errors.push("profile.device must be a non-empty string");
+  }
+  if (!p.page || !isFiniteNum(p.page.width_pt) || !isFiniteNum(p.page.height_pt) || p.page.width_pt <= 0 || p.page.height_pt <= 0) {
+    errors.push("profile.page.width_pt and height_pt must be positive numbers");
+  }
+  if (!p.nav_inset_pt || !isFiniteNum(p.nav_inset_pt.left) || !isFiniteNum(p.nav_inset_pt.right)) {
+    errors.push("profile.nav_inset_pt.left and right are required numbers");
+  }
+  if (!p.zones_pt || typeof p.zones_pt !== "object") {
+    errors.push("profile.zones_pt is required");
+  } else {
+    for (const k of ["nav_top", "nav_bottom", "header_top", "header_bottom", "body_top", "body_bottom", "footer_top", "footer_bottom"]) {
+      if (!isFiniteNum(p.zones_pt[k])) errors.push(`profile.zones_pt.${k} must be a finite number`);
+    }
+  }
+  if (!p.grid || typeof p.grid !== "object") {
+    errors.push("profile.grid is required");
+  } else {
+    for (const k of ["dot_spacing_mm", "min_tap_mm", "tap_gap_mm", "hour_height_mm"]) {
+      if (!isFiniteNum(p.grid[k]) || p.grid[k] <= 0) errors.push(`profile.grid.${k} must be a positive number`);
+    }
+  }
+  if (!p.fonts || typeof p.fonts.sans !== "string" || typeof p.fonts.mono !== "string" || !p.fonts.sans.trim() || !p.fonts.mono.trim()) {
+    errors.push("profile.fonts.sans and mono are required strings");
+  } else {
+    if (FORBIDDEN_FONTS.has(p.fonts.sans.toLowerCase().trim()) || FORBIDDEN_FONTS.has(p.fonts.mono.toLowerCase().trim())) {
+      errors.push("Fonts must not be Inter, Roboto, or Arial (per AGENTS.md)");
+    }
+  }
+  if (!p.colors || typeof p.colors !== "object") {
+    errors.push("profile.colors is required");
+  } else {
+    for (const key of ["base", "ink", "mid", "line", "faint", "accent", "dot"]) {
+      if (!HEX_COLOR_RE.test(String(p.colors[key] ?? ""))) {
+        errors.push(`profile.colors.${key} must be a 6-digit hex color like #1e66f5`);
+      }
+    }
+  }
+  if (!p.strokes_pt || typeof p.strokes_pt !== "object") {
+    errors.push("profile.strokes_pt is required");
+  } else {
+    for (const key of ["hairline", "rule", "heavy", "dot_radius"]) {
+      const v = p.strokes_pt[key];
+      if (!isFiniteNum(v) || v <= 0 || v > 5) {
+        errors.push(`profile.strokes_pt.${key} must be a number in (0, 5]`);
+      }
+    }
+  }
+  if (!p.margins_pt || typeof p.margins_pt !== "object") {
+    errors.push("profile.margins_pt is required");
+  } else {
+    for (const key of ["top", "bottom", "left", "right"]) {
+      const v = p.margins_pt[key];
+      if (!isFiniteNum(v) || v < 0 || v > 100) {
+        errors.push(`profile.margins_pt.${key} must be a number in [0, 100]`);
+      }
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, profile: p };
+}
+
+export const PAGE_CATALOG = [
+  { id: "year", label: "Year Index", group: "Calendar", file: "pages/year.typ" },
+  { id: "month-jan", label: "Month (January)", group: "Calendar", file: "pages/month.typ" },
+  { id: "month-may", label: "Month (May · 5 holidays)", group: "Calendar", file: "pages/month.typ" },
+  { id: "week", label: "Week (W02)", group: "Calendar", file: "pages/week.typ" },
+  { id: "day-weekday", label: "Workday (Active Variant)", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-classic", label: "Workday · Classic", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-deep-work", label: "Workday · Deep Work", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-cornell", label: "Workday · Cornell", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-reflection", label: "Workday · Reflection", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-notes", label: "Weekday Notes (Paired)", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-weekend", label: "Weekend (Active Variant)", group: "Daily Weekend", file: "pages/day.typ" },
+  { id: "day-weekend-plans-diary", label: "Weekend · Plans & Diary", group: "Daily Weekend", file: "pages/day.typ" },
+  { id: "day-weekend-open-journal", label: "Weekend · Open Journal", group: "Daily Weekend", file: "pages/day.typ" },
+  { id: "projects-index", label: "Projects Index", group: "Projects & Areas", file: "pages/projects.typ" },
+  { id: "project", label: "Project Overview", group: "Projects & Areas", file: "pages/projects.typ" },
+  { id: "project-note", label: "Project Notes", group: "Projects & Areas", file: "pages/notes.typ" },
+  { id: "areas-index", label: "Areas Index", group: "Projects & Areas", file: "pages/areas.typ" },
+  { id: "area", label: "Area Overview", group: "Projects & Areas", file: "pages/areas.typ" },
+  { id: "area-note", label: "Area Notes", group: "Projects & Areas", file: "pages/notes.typ" },
+  { id: "notes-index", label: "Notes Pool Index", group: "Notes", file: "pages/notes.typ" },
+  { id: "notes-dotted", label: "Notes (Dotted)", group: "Notes", file: "pages/notes.typ" },
+  { id: "notes-lined", label: "Notes (Lined)", group: "Notes", file: "pages/notes.typ" },
+  { id: "notes-blank", label: "Notes (Blank)", group: "Notes", file: "pages/notes.typ" },
+] as const;
+
+export const ALLOWED_PAGE_IDS = new Set<string>(PAGE_CATALOG.map((p) => p.id));

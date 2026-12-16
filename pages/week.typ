@@ -1,8 +1,8 @@
 // Week page template driven by config/2027.yaml -> templates.week.
 
 #import "../lib/calendar.typ": (
-  MONTH_NAMES, MONTH_SHORT, WEEKDAY_SHORT, pad2,
-  iso-date, iso-week-info, quarter-of,
+  MONTH_NAMES, MONTH_SHORT, weekday-shorts, pad2,
+  iso-date, quarter-of,
 )
 #import "../lib/nav.typ": (
   lbl-year, lbl-month, lbl-week, lbl-day, page-anchor, safe-link,
@@ -30,9 +30,11 @@
   let body-bot = p-pt(prof.zones_pt.body_bottom)
 
   let year = cfg.year
+  let ws = cfg.at("week_start", default: "monday")
+  let wd-shorts = weekday-shorts(week-start: ws)
   let wlbl = lbl-week(week.iso_year, week.iso_week)
-  let a = week.monday
-  let b = week.sunday
+  let a = week.at("start", default: week.monday)
+  let b = week.at("end", default: week.sunday)
   let owner-month = week.at("owner_month", default: if a.year() < year { 1 } else { a.month() })
 
   // Date range title (en dash allowed in ranges per AGENTS.md)
@@ -81,7 +83,7 @@
   )
 
   // Mini month (header right)
-  mini-month(prof, year, owner-month, highlight-monday: week.monday, available: available)
+  mini-month(prof, year, owner-month, highlight-monday: a, week-start: ws, available: available)
 
   // Heavy header divider
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
@@ -106,10 +108,11 @@
   let habit-w = body-w - intent-w - top-gap
 
   lined-block(prof, ml, body-top, intent-w, label-text: "Intentions", lines: intent-lines, spacing: 19pt)
-  habit-tracker-block(prof, habit-x, body-top, habit-w, rows: habit-rows, days: habit-days)
+  habit-tracker-block(prof, habit-x, body-top, habit-w, rows: habit-rows, days: habit-days, week-start: ws)
 
   // ---------- BODY MAIN: 2 x 4 DAY CARD GRID ----------
-  let gtop = body-top + 78pt
+  let top-block-h = calc.max(20pt + intent-lines * 19pt, 13pt + habit-rows * 14pt + 10pt)
+  let gtop = body-top + calc.max(78pt, top-block-h + 8pt)
   let gbot = body-bot
   let gap = 8pt
   let cwid = (body-w - gap) / 2
@@ -145,7 +148,7 @@
           columns: (auto, auto, 1fr, auto),
           column-gutter: 5pt,
           align: (left + horizon, left + horizon, left + horizon, right + horizon),
-          mono(prof, size: 6.5pt, weight: "bold", color: header-col, tracking: 0.8pt)[#upper(WEEKDAY_SHORT.at(k))],
+          mono(prof, size: 6.5pt, weight: "bold", color: header-col, tracking: 0.8pt)[#upper(wd-shorts.at(k))],
           sans(prof, size: 9.5pt, weight: "medium", color: header-col)[#d.day()],
           if ev-short != none and in-year {
             mono(prof, size: 5.5pt, color: "accent")[#ev-short]

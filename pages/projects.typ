@@ -12,8 +12,11 @@
 
 // Ordered list of all project slots (active + reserved spares) from config/2027.yaml.
 #let project-slots(cfg) = {
+  let p = cfg.at("projects", default: (:))
+  let items = p.at("items", default: ())
+  let spares = p.at("spares", default: 0)
   let out = ()
-  for (i, item) in cfg.projects.items.enumerate() {
+  for (i, item) in items.enumerate() {
     out.push((
       num: i + 1,
       slug: item.slug,
@@ -23,7 +26,7 @@
     ))
   }
   let base = out.len()
-  for s in range(1, cfg.projects.spares + 1) {
+  for s in range(1, spares + 1) {
     out.push((
       num: base + s,
       slug: "spare-" + pad2(s),
@@ -37,10 +40,11 @@
 
 #let area-title-by-slug(cfg, slug) = {
   if slug == none { return none }
-  for a in cfg.areas.items {
-    if a.slug == slug { return a.title }
+  let a = cfg.at("areas", default: (:))
+  for item in a.at("items", default: ()) {
+    if item.slug == slug { return item.title }
   }
-  slug
+  none
 }
 
 // ---------- PROJECTS INDEX PAGE ----------
@@ -54,7 +58,8 @@
 
   let year = cfg.year
   let slots = project-slots(cfg)
-  let notes-n = cfg.projects.notes_per_item
+  let pcfg = cfg.at("projects", default: (:))
+  let notes-n = pcfg.at("notes_per_item", default: 0)
 
   page-anchor(lbl-projects())
   top-nav(
@@ -72,16 +77,16 @@
     sans(prof, size: 32pt, weight: "light", color: "ink")[Projects]
   )
   place(top + left, dx: ml, dy: 105pt,
-    mono(prof, size: 6.8pt, color: "mid")[#cfg.projects.items.len() ACTIVE · #cfg.projects.spares SPARES · #notes-n NOTES PAGES EACH]
+    mono(prof, size: 6.8pt, color: "mid")[#pcfg.at("items", default: ()).len() ACTIVE · #pcfg.at("spares", default: 0) SPARES · #notes-n NOTES PAGES EACH]
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
   // Table header
   let hdr-h = 16pt
   let col-num = 24pt
-  let col-notes = 56pt
-  let col-status = 68pt
-  let col-area = 76pt
+  let col-notes = calc.max(56pt, notes-n * 26pt)
+  let col-status = 54pt
+  let col-area = 70pt
   let col-proj = body-w - col-num - col-area - col-status - col-notes
 
   place(top + left, dx: ml, dy: body-top,
@@ -96,13 +101,13 @@
   hrule(prof, ml, pw - mr, body-top + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
 
   let list-top = body-top + hdr-h + 2pt
-  let row-h = (body-bot - list-top) / slots.len()
+  let row-h = if slots.len() > 0 { calc.min(38pt, (body-bot - list-top) / slots.len()) } else { 32pt }
 
   for (idx, sl) in slots.enumerate() {
     let ry = list-top + idx * row-h
     let plbl = lbl-project(sl.slug)
-    let albl = if sl.area != none { lbl-area(sl.area) } else { none }
     let atitle = area-title-by-slug(cfg, sl.area)
+    let albl = if atitle != none { lbl-area(sl.area) } else { none }
 
     place(top + left, dx: ml, dy: ry,
       stack(dir: ltr,
@@ -178,9 +183,9 @@
 
   let year = cfg.year
   let plbl = lbl-project(slot.slug)
-  let albl = if slot.area != none { lbl-area(slot.area) } else { none }
   let atitle = area-title-by-slug(cfg, slot.area)
-  let notes-n = cfg.projects.notes_per_item
+  let albl = if atitle != none { lbl-area(slot.area) } else { none }
+  let notes-n = cfg.at("projects", default: (:)).at("notes_per_item", default: 0)
 
   page-anchor(plbl)
   top-nav(
@@ -220,22 +225,26 @@
     )
   )
 
-  // Right header: linked Notes 1 / Notes 2 pills (20 pt tall = 7 mm)
-  place(top + right, dx: -mr, dy: 96pt,
-    stack(dir: ltr, spacing: 6pt,
-      ..range(1, notes-n + 1).map(n =>
-        safe-link(lbl-project-note(slot.slug, n), available,
-          box(
-            height: 20pt,
-            inset: (x: 8pt),
-            radius: 4.5pt,
-            stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-            align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[Notes #n ›])
+  // Right header: linked Notes pills (20 pt tall = 7 mm; compact N1..N4 when > 2 so they never overlap Area link)
+  if notes-n > 0 {
+    let compact = notes-n > 2
+    place(top + right, dx: -mr, dy: 96pt,
+      stack(dir: ltr, spacing: if compact { 4pt } else { 6pt },
+        ..range(1, notes-n + 1).map(n =>
+          safe-link(lbl-project-note(slot.slug, n), available,
+            box(
+              width: if compact { 24pt } else { auto },
+              height: 20pt,
+              inset: (x: if compact { 0pt } else { 8pt }),
+              radius: 4.5pt,
+              stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
+              align(center + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "ink")[#(if compact { "N" + str(n) } else { "Notes " + str(n) + " ›" })])
+            )
           )
         )
       )
     )
-  )
+  }
 
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
@@ -244,9 +253,10 @@
   let actions-cnt = 7
   let log-lines = 5
   for blk in cfg.templates.project.blocks {
-    if blk.label == "Goal & Outcome" { goal-lines = blk.at("lines", default: 3) }
-    else if blk.type == "task_list" { actions-cnt = blk.at("count", default: 7) }
-    else if blk.label == "Progress Log" { log-lines = blk.at("lines", default: 5) }
+    let lbl = blk.at("label", default: "")
+    if lbl == "Goal & Outcome" { goal-lines = blk.at("lines", default: 3) }
+    else if blk.at("type", default: "") == "task_list" { actions-cnt = blk.at("count", default: 7) }
+    else if lbl == "Progress Log" { log-lines = blk.at("lines", default: 5) }
   }
 
   // Top: Goal & Outcome

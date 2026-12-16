@@ -1,7 +1,7 @@
 // Shared profile-aware chrome and reusable page components for Diary 2027.
 // All measurements respect calibrated margins & exclusion zones from profiles/*.yaml.
 
-#import "calendar.typ": MONTH_NAMES, MONTH_LETTERS, WEEKDAY_LETTERS, pad2, month-calendar-rows, iso-week-info
+#import "calendar.typ": MONTH_NAMES, MONTH_LETTERS, weekday-letters, pad2, month-calendar-rows, week-info
 #import "nav.typ": lbl-year, lbl-month, lbl-week, lbl-day, lbl-projects, lbl-areas, safe-link
 
 // Profile accessors
@@ -125,45 +125,48 @@
   // Subtle top rule above footer
   hrule(prof, ml, pw - mr, ft - 4pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
 
-  // Breadcrumbs left
+  // Breadcrumbs left (20 pt tall = 7 mm tap height, ending at footer_bottom = 584 pt)
+  let tap-h = 20pt
+  let tap-top = p-pt(prof.zones_pt.footer_bottom) - tap-h
   let crumb-nodes = ()
   for (idx, item) in crumbs.enumerate() {
     let (label-text, dest) = item
     let is-last = idx == crumbs.len() - 1
     let piece = box(
-      height: fh,
-      inset: (x: 1.5pt),
+      height: tap-h,
+      inset: (left: if idx == 0 { 0pt } else { 3pt }, right: if idx == 0 { 6pt } else { 3pt }),
       align(left + horizon,
         mono(prof, size: 7pt, weight: if is-last { "bold" } else { "regular" }, color: if is-last { "ink" } else { "mid" })[#label-text]
       )
     )
     crumb-nodes.push(safe-link(dest, available, piece))
     if not is-last {
-      crumb-nodes.push(box(height: fh, align(center + horizon, mono(prof, size: 7pt, color: "faint", " / "))))
+      crumb-nodes.push(box(height: tap-h, align(center + horizon, mono(prof, size: 7pt, color: "faint", " / "))))
     }
   }
-  place(top + left, dx: ml, dy: ft, stack(dir: ltr, ..crumb-nodes))
+  place(top + left, dx: ml, dy: tap-top, stack(dir: ltr, ..crumb-nodes))
 
   // Position counter right
-  place(top + right, dx: -mr, dy: ft,
-    box(height: fh, align(right + horizon, mono(prof, size: 7pt, color: "mid")[#right-text]))
+  place(top + right, dx: -mr, dy: tap-top,
+    box(height: tap-h, align(right + horizon, mono(prof, size: 7pt, color: "mid")[#right-text]))
   )
 }
 
 // ---------- HEADER LOCAL NAVIGATOR: WEEK STRIP (for Day pages) ----------
-#let week-strip(prof, week-days, current-day, iso-week, week-lbl, year: 2027, available: none) = {
+#let week-strip(prof, week-days, current-day, iso-week, week-lbl, year: 2027, week-start: "monday", available: none) = {
   let pw = p-pt(prof.page.width_pt)
   let mr = p-pt(prof.margins_pt.right)
+  let letters = weekday-letters(week-start: week-start)
   let cw = 21.5pt
   let ch = 36pt
   let total-w = 7 * cw
   let sx = pw - mr - total-w
   let stop = 68pt
 
-  // "WEEK NN >" link above the strip
-  place(top + left, dx: sx + total-w - 64pt, dy: stop - 16pt,
+  // "WEEK NN >" link above the strip (20 pt = 7 mm tap height)
+  place(top + left, dx: sx + total-w - 64pt, dy: stop - 21pt,
     safe-link(week-lbl, available,
-      box(width: 64pt, height: 14pt, align(right + horizon,
+      box(width: 64pt, height: 20pt, align(right + horizon,
         mono(prof, size: 6.5pt, color: "mid", tracking: 0.4pt)[WEEK #pad2(iso-week) ›]
       ))
     )
@@ -182,7 +185,7 @@
       radius: 5.5pt,
       fill: if on { p-col(prof, "accent") } else { none },
       align(center + horizon, stack(spacing: 4pt,
-        mono(prof, size: 6.2pt, weight: if on { "bold" } else { "regular" }, color: wd-col)[#WEEKDAY_LETTERS.at(i)],
+        mono(prof, size: 6.2pt, weight: if on { "bold" } else { "regular" }, color: wd-col)[#letters.at(i)],
         sans(prof, size: 10.5pt, weight: if on { "medium" } else { "regular" }, color: day-col)[#d.day()],
       ))
     )
@@ -191,10 +194,11 @@
 }
 
 // ---------- HEADER LOCAL NAVIGATOR: MINI MONTH (for Week pages) ----------
-#let mini-month(prof, year, month, highlight-monday: none, available: none) = {
+#let mini-month(prof, year, month, highlight-monday: none, week-start: "monday", available: none) = {
   let pw = p-pt(prof.page.width_pt)
   let mr = p-pt(prof.margins_pt.right)
-  let rows = month-calendar-rows(year, month)
+  let rows = month-calendar-rows(year, month, week-start: week-start)
+  let letters = weekday-letters(week-start: week-start)
   let cw = 14pt
   let rh = 11pt
   let total-w = 7 * cw
@@ -214,7 +218,7 @@
   for i in range(7) {
     place(top + left, dx: mx + i * cw, dy: mtop + 11pt,
       box(width: cw, height: 9pt, align(center + horizon,
-        mono(prof, size: 5.4pt, color: "line")[#WEEKDAY_LETTERS.at(i)]
+        mono(prof, size: 5.4pt, color: "line")[#letters.at(i)]
       ))
     )
   }
@@ -222,7 +226,7 @@
   // Week rows (each row links to its week page)
   for (r, row) in rows.enumerate() {
     let rt = mtop + 21pt + r * rh
-    let winfo = iso-week-info(row.at(0))
+    let winfo = week-info(row.at(0), year: year, week-start: week-start)
     let wlbl = lbl-week(winfo.iso_year, winfo.iso_week)
     let is-this = highlight-monday != none and row.at(0) == highlight-monday
     let row-box = box(
@@ -357,7 +361,8 @@
 }
 
 // Habit tracker (rows x 7 days of circles + label lines)
-#let habit-tracker-block(prof, x, y, width, rows: 4, days: 7) = {
+#let habit-tracker-block(prof, x, y, width, rows: 4, days: 7, week-start: "monday") = {
+  let letters = weekday-letters(week-start: week-start)
   place(top + left, dx: x, dy: y, section-label(prof, "Habits"))
   let col-step = 12.5pt
   let grid-w = days * col-step
@@ -365,7 +370,7 @@
 
   for i in range(days) {
     place(top + left, dx: gx + i * col-step, dy: y,
-      box(width: col-step, align(center, mono(prof, size: 5.5pt, color: "line")[#WEEKDAY_LETTERS.at(i)]))
+      box(width: col-step, align(center, mono(prof, size: 5.5pt, color: "line")[#letters.at(i)]))
     )
   }
 
