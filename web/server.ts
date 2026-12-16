@@ -1233,22 +1233,43 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         if (!check.ok) return jsonRes({ error: "Invalid annotation session", errors: check.errors }, 400);
         const session = check.session;
 
-        const now = new Date().toISOString();
-        const annId = `ann-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
-        const annDir = path.join(dataPaths.annotationsDir, annId);
-        await mkdir(annDir, { recursive: true });
-        await atomicWrite(path.join(annDir, "annotations.json"), JSON.stringify(session, null, 2));
+        // Validate profile and pageType against the SAME rules as preview/requests before persisting anything
+        if (!(await isKnownProfile(session.profile))) {
+          return jsonRes({ error: `Unknown profile '${session.profile}'` }, 400);
+        }
+        const curCfg = await loadConfig();
+        if (!isValidPageType(session.pageType, curCfg)) {
+          return jsonRes({ error: `Invalid pageType '${session.pageType}'` }, 400);
+        }
 
+        // Validate the composite PNG completely BEFORE writing anything to disk
+        let pngBytes: Buffer | null = null;
         if (typeof body.annotatedPngBase64 === "string" && body.annotatedPngBase64.length > 0) {
           const PNG_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
           if (!PNG_RE.test(body.annotatedPngBase64) || body.annotatedPngBase64.length > 12_000_000) {
             return jsonRes({ error: "annotatedPngBase64 must be a data:image/png base64 string under 12 MB" }, 400);
           }
-          const bytes = Buffer.from(body.annotatedPngBase64.slice("data:image/png;base64,".length), "base64");
-          if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
-            return jsonRes({ error: "annotatedPngBase64 does not decode to a PNG" }, 400);
+          pngBytes = Buffer.from(body.annotatedPngBase64.slice("data:image/png;base64,".length), "base64");
+          // Full 8-byte PNG signature check
+          const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+          if (pngBytes.length < 8 || !pngBytes.subarray(0, 8).equals(PNG_SIG)) {
+            return jsonRes({ error: "annotatedPngBase64 does not decode to a PNG (invalid signature)" }, 400);
           }
-          await writeFile(path.join(annDir, "annotated.png"), bytes);
+        }
+
+        const now = new Date().toISOString();
+        const annId = `ann-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
+        const annDir = path.join(dataPaths.annotationsDir, annId);
+        await mkdir(annDir, { recursive: true });
+        try {
+          await atomicWrite(path.join(annDir, "annotations.json"), JSON.stringify(session, null, 2));
+          if (pngBytes) {
+            await writeFile(path.join(annDir, "annotated.png"), pngBytes);
+          }
+        } catch (writeErr) {
+          // Clean up the partially-written annotation dir on failure
+          await rm(annDir, { recursive: true, force: true }).catch(() => undefined);
+          throw writeErr;
         }
 
         // Build the ready-to-run prompt text from exact pt coordinates
@@ -1267,12 +1288,18 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           beforePreviewUrl: null,
           iterations: [],
         };
-        annRequest.savedPath = await saveRequestToInbox(annRequest);
-        await withStoreLock(requestsPath, async () => {
-          const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-          list.unshift(annRequest);
-          await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-        });
+        try {
+          annRequest.savedPath = await saveRequestToInbox(annRequest);
+          await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            list.unshift(annRequest);
+            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+          });
+        } catch (persistErr) {
+          // Roll back the annotation dir if request persistence fails
+          await rm(annDir, { recursive: true, force: true }).catch(() => undefined);
+          throw persistErr;
+        }
         return jsonRes(
           {
             ok: true,

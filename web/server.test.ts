@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -1122,6 +1122,30 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       body: JSON.stringify({ session, annotatedPngBase64: "data:image/png;base64,AAAA" }),
     });
     expect(badPng.status).toBe(400);
+
+    // Unknown profile / invalid pageType rejected without persisting
+    const badProf = await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: { ...session, profile: "nonexistent" } }),
+    });
+    expect(badProf.status).toBe(400);
+    const badPage = await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: { ...session, pageType: "not-a-page" } }),
+    });
+    expect(badPage.status).toBe(400);
+
+    // Failed PNG must not leave an orphaned annotation dir ("QUJDRA==" decodes to ABCD — not a PNG signature)
+    const beforeCount = (await readdir(path.join(fixtureRoot, "studio", "annotations"))).length;
+    await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, annotatedPngBase64: "data:image/png;base64,QUJDRA==" }),
+    });
+    const afterCount = (await readdir(path.join(fixtureRoot, "studio", "annotations"))).length;
+    expect(afterCount).toBe(beforeCount);
   });
 
   test("Phase 6 freeze_check.py passes on identical/appended manifests and fails on removed, inserted, or reordered pages", async () => {
