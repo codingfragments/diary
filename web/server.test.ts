@@ -33,6 +33,11 @@ beforeAll(async () => {
     await cp(path.join(SRC_REPO, dir), path.join(fixtureRoot, dir), { recursive: true });
   }
   await cp(path.join(SRC_REPO, "planner.typ"), path.join(fixtureRoot, "planner.typ"));
+  // Seed fixture config from committed HEAD baseline so user edits to live config/2027.yaml never break baseline assertions
+  const headCfg = Bun.spawnSync(["git", "show", "HEAD:config/2027.yaml"], { cwd: SRC_REPO });
+  if (headCfg.exitCode === 0 && headCfg.stdout.byteLength > 0) {
+    await writeFile(path.join(fixtureRoot, "config", "2027.yaml"), headCfg.stdout);
+  }
 
   // Main test server has llmEnabled: true so conflict/run tests work cleanly; offline mode tested separately below
   const app = createApp(fixtureRoot, { llmEnabled: true, inboxDir: fixtureInbox });
