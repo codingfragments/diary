@@ -6,7 +6,8 @@
 )
 #import "../lib/nav.typ": (
   lbl-year, lbl-month, lbl-week, lbl-day,
-  lbl-projects, lbl-areas, lbl-notes-index,
+  lbl-year-goals, lbl-reading-log, lbl-tv-log,
+  lbl-projects, lbl-areas, lbl-notes-index, lbl-templates-index,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
@@ -52,22 +53,29 @@
     mono(prof, size: 6.8pt, color: "mid")[#wk-meta · #day-cnt DAYS · #total-pages PAGES]
   )
 
-  // Quick-jump index pills (Projects, Areas, Notes — each 20 pt = 7 mm tall)
-  let pill-items = (
-    ("Projects", lbl-projects()),
-    ("Areas", lbl-areas()),
-    ("Notes", lbl-notes-index()),
-  )
+  // Quick-jump index pills (only show enabled sections; Templates pill ONLY when >= 1 template selected!)
+  let opts = cfg.at("options", default: (:))
+  let inc = opts.at("include", default: (:))
+  let enabled-tpls = opts.at("enabled_templates", default: ())
+  let pill-items = ()
+  if inc.at("year_goals", default: true) { pill-items.push(("Goals", lbl-year-goals(year))) }
+  if inc.at("reading_log", default: true) { pill-items.push(("Books", lbl-reading-log(year))) }
+  if inc.at("tv_log", default: true) { pill-items.push(("TV", lbl-tv-log(year))) }
+  if inc.at("projects", default: true) { pill-items.push(("Projects", lbl-projects())) }
+  if inc.at("areas", default: true) { pill-items.push(("Areas", lbl-areas())) }
+  if inc.at("notes_pool", default: true) { pill-items.push(("Notes", lbl-notes-index())) }
+  if enabled-tpls.len() > 0 { pill-items.push(("Templates", lbl-templates-index())) }
+
   place(top + right, dx: -mr, dy: 103pt,
-    stack(dir: ltr, spacing: 6pt,
+    stack(dir: ltr, spacing: 4pt,
       ..pill-items.map(((lbl, dest)) =>
         safe-link(dest, available,
           box(
             height: 20pt,
-            inset: (x: 8pt),
+            inset: (x: 6pt),
             radius: 4.5pt,
             stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-            align(center + horizon, mono(prof, size: 6.8pt, weight: "bold", color: "ink")[#lbl ›])
+            align(center + horizon, mono(prof, size: 6.2pt, weight: "bold", color: "ink")[#lbl])
           )
         )
       )

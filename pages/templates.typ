@@ -1,0 +1,576 @@
+// Dedicated Templates Section (18 opt-in templates, ALL disabled by default):
+//   11 Structured: meeting-notes, one-on-one, future-log, brain-dump, eisenhower,
+//                  finance, mood-sleep, travel, kanban, decision-journal, home-maintenance
+//    7 Simple Paper: paper-dotted, paper-lined, paper-blank, paper-hexagonal,
+//                    paper-storybook, paper-slides, paper-isometric
+//
+// Two render modes:
+//   headerless: false -> Diary Templates section (top header nav ONLY, no footer)
+//   headerless: true  -> Standalone Template Export (NO header nav, NO footer, pure full-page canvas)
+
+#import "../lib/calendar.typ": pad2
+#import "../lib/nav.typ": lbl-week, lbl-templates-index, lbl-template, page-anchor, safe-link
+#import "../lib/components.typ": (
+  p-pt, p-mm, p-col, sans, mono, hrule, vrule, section-label, top-nav,
+  lined-block, task-list-block, dot-grid-box, dot-notes-block,
+)
+
+#let TEMPLATE_CATALOG = (
+  (slug: "meeting-notes", title: "Meeting Notes", group: "Structured"),
+  (slug: "one-on-one", title: "1:1 / Stakeholder Notes", group: "Structured"),
+  (slug: "future-log", title: "Future Log (6 Months)", group: "Structured"),
+  (slug: "brain-dump", title: "Brain Dump & Inbox", group: "Structured"),
+  (slug: "eisenhower", title: "Eisenhower Priority Matrix", group: "Structured"),
+  (slug: "finance", title: "Finance & Budget Tracker", group: "Structured"),
+  (slug: "mood-sleep", title: "Mood & Sleep Tracker", group: "Structured"),
+  (slug: "travel", title: "Travel & Trip Planner", group: "Structured"),
+  (slug: "kanban", title: "Kanban / Sprint Board", group: "Structured"),
+  (slug: "decision-journal", title: "Decision Journal", group: "Structured"),
+  (slug: "home-maintenance", title: "Home Maintenance & Cleaning", group: "Structured"),
+  (slug: "paper-dotted", title: "Simple Notes · Dotted (5 mm)", group: "Paper"),
+  (slug: "paper-lined", title: "Simple Notes · Lined", group: "Paper"),
+  (slug: "paper-blank", title: "Simple Notes · Blank", group: "Paper"),
+  (slug: "paper-hexagonal", title: "Simple Notes · Hexagonal", group: "Paper"),
+  (slug: "paper-storybook", title: "Simple Notes · Storybook", group: "Paper"),
+  (slug: "paper-slides", title: "Simple Notes · Slides / Storyboard", group: "Paper"),
+  (slug: "paper-isometric", title: "Simple Notes · Isometric", group: "Paper"),
+)
+
+#let template-meta(slug) = {
+  for t in TEMPLATE_CATALOG {
+    if t.slug == slug { return t }
+  }
+  none
+}
+
+// Pure geometry for template pages:
+//   - Diary section (headerless: false): top-nav ONLY (y = 14..34 pt), body y = 48..582 pt, left margin ml
+//   - Standalone export (headerless: true): NO header nav, NO footer, body y = 20..594 pt, balanced margins
+#let tpl-geom(prof, headerless: false) = {
+  let pw = p-pt(prof.page.width_pt)
+  let ph = p-pt(prof.page.height_pt)
+  let ml = if headerless { 24pt } else { p-pt(prof.margins_pt.left) }
+  let mr = p-pt(prof.margins_pt.right)
+  let top-y = if headerless { 20pt } else { 48pt }
+  let bot-y = if headerless { ph - 20pt } else { 582pt }
+  (pw: pw, ph: ph, ml: ml, mr: mr, w: pw - ml - mr, top: top-y, bot: bot-y, h: bot-y - top-y)
+}
+
+#let tpl-chrome(prof, cfg, page-id, headerless: false, available: none) = {
+  if page-id != none {
+    page-anchor(page-id)
+  }
+  if not headerless {
+    top-nav(
+      prof,
+      year: cfg.year,
+      active: "templates",
+      active-week-lbl: lbl-week(cfg.year, 1),
+      active-week-num: 1,
+      available: available,
+    )
+  }
+}
+
+#let tpl-title-bar(prof, f, title, subtitle: none) = {
+  place(top + left, dx: f.ml, dy: f.top,
+    sans(prof, size: 15pt, weight: "medium", color: "ink")[#title]
+  )
+  if subtitle != none {
+    place(top + right, dx: -f.mr, dy: f.top + 5pt,
+      mono(prof, size: 6pt, color: "mid")[#subtitle]
+    )
+  }
+  hrule(prof, f.ml, f.pw - f.mr, f.top + 23pt, color: "ink", width: p-pt(prof.strokes_pt.heavy))
+}
+
+// ---------- TEMPLATES SECTION INDEX (header nav ONLY, no footer) ----------
+#let templates-index-page(prof, cfg, enabled-slugs, available: none) = {
+  let f = tpl-geom(prof, headerless: false)
+  tpl-chrome(prof, cfg, lbl-templates-index(), headerless: false, available: available)
+  tpl-title-bar(prof, f, "Templates", subtitle: str(enabled-slugs.len()) + " ENABLED")
+  let body-y = f.top + 32pt
+
+  let cols = 2
+  let gap = 12pt
+  let cw = (f.w - gap) / cols
+  let rows = calc.max(1, calc.ceil(enabled-slugs.len() / cols))
+  let rh = calc.min(48pt, (f.bot - body-y) / rows)
+
+  for (idx, slug) in enabled-slugs.enumerate() {
+    let meta = template-meta(slug)
+    let title = if meta != none { meta.title } else { slug }
+    let grp = if meta != none { meta.group } else { "Template" }
+    let col = calc.rem(idx, cols)
+    let r = calc.quo(idx, cols)
+    let cx = f.ml + col * (cw + gap)
+    let cy = body-y + r * rh
+
+    place(top + left, dx: cx, dy: cy,
+      safe-link(lbl-template(slug), available,
+        box(
+          width: cw,
+          height: rh - 6pt,
+          inset: (x: 10pt),
+          radius: 5pt,
+          stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
+          grid(
+            columns: (auto, 1fr, auto),
+            column-gutter: 7pt,
+            align: (left + horizon, left + horizon, right + horizon),
+            mono(prof, size: 7pt, weight: "bold", color: "accent")[#pad2(idx + 1)],
+            sans(prof, size: 8.5pt, weight: "medium", color: "ink")[#title],
+            mono(prof, size: 5.5pt, color: "line")[#upper(grp) ›],
+          )
+        )
+      )
+    )
+  }
+}
+
+// ---------- STRUCTURED TEMPLATES (11) ----------
+
+#let render-meeting-notes(prof, f) = {
+  tpl-title-bar(prof, f, "Meeting Notes", subtitle: "DATE / TOPIC / ACTIONS")
+  let y = f.top + 32pt
+  // Meta fields row
+  let gap = 12pt
+  let cw = (f.w - gap) / 2
+  lined-block(prof, f.ml, y, cw, label-text: "Date & Meeting Title", lines: 2, spacing: 19pt)
+  lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Attendees", lines: 2, spacing: 19pt)
+
+  let mid-y = y + 66pt
+  let notes-h = (f.bot - mid-y) * 0.56
+  dot-notes-block(prof, f.ml, mid-y, f.w, notes-h, label-text: "Agenda & Discussion Notes")
+
+  let bot-y = mid-y + notes-h + 10pt
+  hrule(prof, f.ml, f.pw - f.mr, bot-y - 4pt, color: "line", width: p-pt(prof.strokes_pt.rule))
+  lined-block(prof, f.ml, bot-y + 2pt, cw, label-text: "Decisions Made", lines: 5, spacing: 19pt, color: "faint")
+  task-list-block(prof, f.ml + cw + gap, bot-y + 2pt, cw, label-text: "Action Items (Owner · Due)", count: 6, spacing: 18pt)
+}
+
+#let render-one-on-one(prof, f) = {
+  tpl-title-bar(prof, f, "1:1 / Stakeholder Notes", subtitle: "CHECK-IN · AGENDA · FOLLOW-UPS")
+  let y = f.top + 32pt
+  let gap = 12pt
+  let cw = (f.w - gap) / 2
+  lined-block(prof, f.ml, y, cw, label-text: "Person & Role", lines: 1, spacing: 18pt)
+  lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Date", lines: 1, spacing: 18pt)
+
+  let y2 = y + 46pt
+  lined-block(prof, f.ml, y2, cw, label-text: "Their Topics / Agenda", lines: 5, spacing: 19pt, color: "faint")
+  lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "My Topics / Updates", lines: 5, spacing: 19pt, color: "faint")
+
+  let y3 = y2 + 122pt
+  let notes-h = 152pt
+  dot-notes-block(prof, f.ml, y3, f.w, notes-h, label-text: "Discussion, Feedback & Context")
+
+  let y4 = y3 + notes-h + 12pt
+  task-list-block(prof, f.ml, y4, cw, label-text: "My Follow-Ups", count: 5, spacing: 18pt)
+  task-list-block(prof, f.ml + cw + gap, y4, cw, label-text: "Their Follow-Ups", count: 5, spacing: 18pt)
+}
+
+#let render-future-log(prof, f) = {
+  tpl-title-bar(prof, f, "Future Log", subtitle: "6-MONTH HORIZON")
+  let y = f.top + 32pt
+  let gap = 10pt
+  let cw = (f.w - gap) / 2
+  let ch = (f.bot - y - 2 * gap) / 3
+  for i in range(6) {
+    let r = calc.quo(i, 2)
+    let c = calc.rem(i, 2)
+    let cx = f.ml + c * (cw + gap)
+    let cy = y + r * (ch + gap)
+    place(top + left, dx: cx, dy: cy,
+      rect(width: cw, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    )
+    place(top + left, dx: cx + 8pt, dy: cy + 7pt,
+      mono(prof, size: 6.2pt, weight: "bold", color: "mid")[MONTH #pad2(i + 1)]
+    )
+    hrule(prof, cx + 8pt, cx + cw - 8pt, cy + 22pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
+    let ly = cy + 38pt
+    while ly < cy + ch - 6pt {
+      hrule(prof, cx + 8pt, cx + cw - 8pt, ly, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      ly += 17pt
+    }
+  }
+}
+
+#let render-brain-dump(prof, f) = {
+  tpl-title-bar(prof, f, "Brain Dump & Inbox", subtitle: "CAPTURE THEN TRIAGE")
+  let y = f.top + 32pt
+  let top-h = (f.bot - y) * 0.56
+  dot-notes-block(prof, f.ml, y, f.w, top-h, label-text: "Free Capture")
+
+  let bot-y = y + top-h + 12pt
+  hrule(prof, f.ml, f.pw - f.mr, bot-y - 5pt, color: "line", width: p-pt(prof.strokes_pt.rule))
+  let gap = 10pt
+  let cw = (f.w - 2 * gap) / 3
+  task-list-block(prof, f.ml, bot-y + 2pt, cw, label-text: "Do Soon", count: 8, spacing: 19pt)
+  task-list-block(prof, f.ml + cw + gap, bot-y + 2pt, cw, label-text: "Waiting For", count: 8, spacing: 19pt)
+  task-list-block(prof, f.ml + 2 * (cw + gap), bot-y + 2pt, cw, label-text: "Someday", count: 8, spacing: 19pt)
+}
+
+#let render-eisenhower(prof, f) = {
+  tpl-title-bar(prof, f, "Eisenhower Matrix", subtitle: "URGENT VS IMPORTANT")
+  let y = f.top + 32pt
+  let gap = 10pt
+  let cw = (f.w - gap) / 2
+  let ch = (f.bot - y - gap) / 2
+  let quads = (
+    ("Q1 · DO NOW", "Urgent & Important"),
+    ("Q2 · SCHEDULE", "Not Urgent & Important"),
+    ("Q3 · DELEGATE", "Urgent & Less Important"),
+    ("Q4 · ELIMINATE / LATER", "Not Urgent & Less Important"),
+  )
+  for (i, (title, sub)) in quads.enumerate() {
+    let r = calc.quo(i, 2)
+    let c = calc.rem(i, 2)
+    let cx = f.ml + c * (cw + gap)
+    let cy = y + r * (ch + gap)
+    place(top + left, dx: cx, dy: cy,
+      rect(width: cw, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+    )
+    place(top + left, dx: cx + 9pt, dy: cy + 8pt, mono(prof, size: 6.4pt, weight: "bold", color: if i == 0 { "accent" } else { "ink" })[#title])
+    place(top + left, dx: cx + 9pt, dy: cy + 19pt, mono(prof, size: 5.4pt, color: "mid")[#sub])
+    hrule(prof, cx + 9pt, cx + cw - 9pt, cy + 29pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    let cnt = calc.floor((ch - 38pt) / 19pt)
+    for k in range(cnt) {
+      let ty = cy + 36pt + k * 19pt
+      place(top + left, dx: cx + 10pt, dy: ty,
+        rect(width: 8pt, height: 8pt, radius: 2pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+      )
+      hrule(prof, cx + 23pt, cx + cw - 9pt, ty + 8pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    }
+  }
+}
+
+#let render-finance(prof, f) = {
+  tpl-title-bar(prof, f, "Finance & Budget", subtitle: "BILLS · EXPENSES · SAVINGS")
+  let y = f.top + 32pt
+  let gap = 14pt
+  let cw = (f.w - gap) / 2
+  // Top: Recurring Bills (left) + Savings & Goals (right)
+  task-list-block(prof, f.ml, y, cw, label-text: "Recurring Bills / Subscriptions", count: 6, spacing: 18pt)
+  lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Budget Targets & Savings", lines: 6, spacing: 18pt, color: "faint")
+
+  // Bottom: Expense Log Table
+  let tbl-y = y + 136pt
+  let hdr-h = 15pt
+  let c-date = 44pt
+  let c-item = 160pt
+  let c-cat = 72pt
+  let c-amt = f.w - c-date - c-item - c-cat
+
+  place(top + left, dx: f.ml, dy: tbl-y,
+    stack(dir: ltr,
+      box(width: c-date, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DATE])),
+      box(width: c-item, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DESCRIPTION])),
+      box(width: c-cat, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[CATEGORY])),
+      box(width: c-amt, height: hdr-h, align(right + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[AMOUNT])),
+    )
+  )
+  hrule(prof, f.ml, f.pw - f.mr, tbl-y + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
+  let rows = 15
+  let list-top = tbl-y + hdr-h + 2pt
+  let rh = (f.bot - list-top) / rows
+  for i in range(rows) {
+    let ry = list-top + i * rh
+    if i < rows - 1 {
+      hrule(prof, f.ml, f.pw - f.mr, ry + rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    }
+  }
+  vrule(prof, f.ml + c-date - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+  vrule(prof, f.ml + c-date + c-item - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+  vrule(prof, f.ml + c-date + c-item + c-cat - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+}
+
+#let render-mood-sleep(prof, f) = {
+  tpl-title-bar(prof, f, "Mood & Sleep Tracker", subtitle: "31-DAY GRAPH")
+  let y = f.top + 32pt
+  // Sleep Hours Graph (4h..10h across 31 days)
+  place(top + left, dx: f.ml, dy: y, section-label(prof, "Sleep Hours (4 to 10 h)"))
+  let g-top = y + 16pt
+  let g-h = 154pt
+  let lbl-w = 24pt
+  let col-w = (f.w - lbl-w) / 31
+  let hours = (10, 9, 8, 7, 6, 5, 4)
+  let row-h = g-h / (hours.len() - 1)
+
+  for (i, hr) in hours.enumerate() {
+    let hy = g-top + i * row-h
+    place(top + left, dx: f.ml, dy: hy - 3.5pt, mono(prof, size: 5.5pt, color: "mid")[#pad2(hr)h])
+    hrule(prof, f.ml + lbl-w, f.pw - f.mr, hy, color: if hr == 7 or hr == 8 { "line" } else { "faint" }, width: p-pt(prof.strokes_pt.hairline))
+  }
+  for d in range(1, 32) {
+    let dx = f.ml + lbl-w + (d - 1) * col-w + col-w / 2
+    vrule(prof, dx, g-top, g-top + g-h, color: "faint", width: 0.25pt)
+    if calc.rem(d, 2) == 1 or d == 31 {
+      place(top + left, dx: dx - 4pt, dy: g-top + g-h + 3pt,
+        box(width: 8pt, align(center, mono(prof, size: 4.8pt, color: "mid")[#d]))
+      )
+    }
+  }
+
+  // Mood & Energy 5-level matrix across 31 days
+  let m-top = g-top + g-h + 24pt
+  place(top + left, dx: f.ml, dy: m-top, section-label(prof, "Mood & Energy (5 = High · 1 = Low)"))
+  let mg-top = m-top + 16pt
+  let levels = ("5 · Great", "4 · Good", "3 · Steady", "2 · Low", "1 · Rough")
+  let m-rh = 20pt
+  let m-lbl-w = 48pt
+  let m-col-w = (f.w - m-lbl-w) / 31
+  for (i, lv) in levels.enumerate() {
+    let ly = mg-top + i * m-rh
+    place(top + left, dx: f.ml, dy: ly + 6pt, mono(prof, size: 5.2pt, color: "mid")[#lv])
+    for d in range(1, 32) {
+      let cx = f.ml + m-lbl-w + (d - 1) * m-col-w + m-col-w / 2
+      place(top + left, dx: cx - 2.3pt, dy: ly + 8pt,
+        circle(radius: 2.3pt, stroke: p-pt(prof.strokes_pt.hairline) + p-col(prof, "line"), fill: none)
+      )
+    }
+    hrule(prof, f.ml, f.pw - f.mr, ly + m-rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+  }
+
+  let notes-y = mg-top + levels.len() * m-rh + 14pt
+  dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Patterns & Triggers")
+}
+
+#let render-travel(prof, f) = {
+  tpl-title-bar(prof, f, "Travel & Trip Planner", subtitle: "ITINERARY · LOGISTICS · PACKING")
+  let y = f.top + 32pt
+  let gap = 12pt
+  let cw = (f.w - gap) / 2
+  lined-block(prof, f.ml, y, cw, label-text: "Destination & Dates", lines: 2, spacing: 18pt)
+  lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Flights / Rail / Confirmations", lines: 2, spacing: 18pt)
+
+  let y2 = y + 66pt
+  lined-block(prof, f.ml, y2, cw, label-text: "Hotel / Lodging & Address", lines: 3, spacing: 18pt, color: "faint")
+  lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "Contacts & Notes", lines: 3, spacing: 18pt, color: "faint")
+
+  let y3 = y2 + 86pt
+  let left-w = f.w * 0.60
+  let right-w = f.w - left-w - gap
+  lined-block(prof, f.ml, y3, left-w, label-text: "Day-by-Day Itinerary", lines: 14, spacing: 21pt, color: "faint")
+  task-list-block(prof, f.ml + left-w + gap, y3, right-w, label-text: "Packing List", count: 15, spacing: 19pt)
+}
+
+#let render-kanban(prof, f) = {
+  tpl-title-bar(prof, f, "Kanban Board", subtitle: "BACKLOG · DOING · WAITING · DONE")
+  let y = f.top + 32pt
+  let gap = 8pt
+  let cw = (f.w - 3 * gap) / 4
+  let ch = f.bot - y
+  let cols = ("BACKLOG", "DOING", "WAITING", "DONE")
+  for (i, name) in cols.enumerate() {
+    let cx = f.ml + i * (cw + gap)
+    place(top + left, dx: cx, dy: y,
+      rect(width: cw, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    )
+    place(top + left, dx: cx, dy: y,
+      box(width: cw, height: 20pt, align(center + horizon,
+        mono(prof, size: 6.2pt, weight: "bold", color: if i == 1 { "accent" } else { "mid" }, tracking: 0.7pt)[#name]
+      ))
+    )
+    hrule(prof, cx + 6pt, cx + cw - 6pt, y + 20pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
+    let cards = 7
+    let card-h = (ch - 26pt) / cards
+    for k in range(1, cards) {
+      hrule(prof, cx + 6pt, cx + cw - 6pt, y + 22pt + k * card-h, color: "faint", width: p-pt(prof.strokes_pt.hairline), dash: (2pt, 2pt))
+    }
+  }
+}
+
+#let render-decision-journal(prof, f) = {
+  tpl-title-bar(prof, f, "Decision Journal", subtitle: "CONTEXT · OPTIONS · REVIEW")
+  let y = f.top + 32pt
+  let gap = 14pt
+  let cw = (f.w - gap) / 2
+  lined-block(prof, f.ml, y, f.w, label-text: "Decision & Context (What & Why Now)", lines: 4, spacing: 19pt)
+  let y2 = y + 106pt
+  lined-block(prof, f.ml, y2, cw, label-text: "Options Considered", lines: 5, spacing: 19pt, color: "faint")
+  lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "Key Assumptions & Unknowns", lines: 5, spacing: 19pt, color: "faint")
+  let y3 = y2 + 124pt
+  lined-block(prof, f.ml, y3, cw, label-text: "Upside / Best Case", lines: 4, spacing: 19pt, color: "faint")
+  lined-block(prof, f.ml + cw + gap, y3, cw, label-text: "Downside / Mitigation", lines: 4, spacing: 19pt, color: "faint")
+  let y4 = y3 + 106pt
+  lined-block(prof, f.ml, y4, f.w, label-text: "Choice Made & Expected Outcome", lines: 3, spacing: 19pt)
+  let y5 = y4 + 84pt
+  lined-block(prof, f.ml, y5, f.w, label-text: "6-Month Review Date & Actual Result", lines: 3, spacing: 19pt, color: "faint")
+}
+
+#let render-home-maintenance(prof, f) = {
+  tpl-title-bar(prof, f, "Home & Admin Maintenance", subtitle: "WEEKLY · MONTHLY · SEASONAL · ANNUAL")
+  let y = f.top + 32pt
+  let gap = 10pt
+  let cw = (f.w - gap) / 2
+  let ch = (f.bot - y - gap) / 2
+  let sections = ("WEEKLY ROUTINES", "MONTHLY CHECKS", "SEASONAL / HOME & CAR", "ANNUAL / TAXES & RENEWALS")
+  for (i, title) in sections.enumerate() {
+    let r = calc.quo(i, 2)
+    let c = calc.rem(i, 2)
+    let cx = f.ml + c * (cw + gap)
+    let cy = y + r * (ch + gap)
+    place(top + left, dx: cx, dy: cy,
+      rect(width: cw, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    )
+    place(top + left, dx: cx + 9pt, dy: cy + 8pt, mono(prof, size: 6.2pt, weight: "bold", color: "mid", tracking: 0.6pt)[#title])
+    let cnt = calc.floor((ch - 26pt) / 19pt)
+    for k in range(cnt) {
+      let ty = cy + 25pt + k * 19pt
+      place(top + left, dx: cx + 9pt, dy: ty,
+        rect(width: 8pt, height: 8pt, radius: 2pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+      )
+      hrule(prof, cx + 22pt, cx + cw - 9pt, ty + 8pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    }
+  }
+}
+
+// ---------- SIMPLE NOTES / PAPER TEMPLATES (7) ----------
+
+#let render-paper-dotted(prof, f) = {
+  place(top + left, dx: f.ml, dy: f.top, dot-grid-box(prof, f.w, f.h))
+}
+
+#let render-paper-lined(prof, f) = {
+  let step = 21pt
+  let y = f.top + step
+  while y <= f.bot - 4pt {
+    hrule(prof, f.ml, f.pw - f.mr, y, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    y += step
+  }
+}
+
+#let render-paper-blank(prof, f) = {
+  // Pure blank canvas (nude paper)
+}
+
+// Regular pointy-top hexagonal grid clipped cleanly inside [f.ml..f.pw-f.mr, f.top..f.bot]
+#let render-paper-hexagonal(prof, f) = {
+  let r = 11pt // circumradius (~3.9 mm, ~7.8 mm across flats)
+  let dx = r * calc.sqrt(3)
+  let dy = r * 1.5
+  let cols = calc.ceil(f.w / dx) + 2
+  let rows = calc.ceil(f.h / dy) + 2
+  let st = p-pt(prof.strokes_pt.hairline) + p-col(prof, "faint")
+
+  place(top + left, dx: f.ml, dy: f.top,
+    box(width: f.w, height: f.h, clip: true, {
+      for row in range(rows) {
+        let cy = row * dy
+        let x-off = if calc.rem(row, 2) == 1 { dx / 2 } else { 0pt }
+        for col in range(cols) {
+          let cx = col * dx + x-off
+          // Draw 3 edges per hex (top-left, top-right, left-vertical) to avoid double-stroking shared edges!
+          let p0 = (cx, cy - r)
+          let p1 = (cx + dx / 2, cy - r / 2)
+          let p5 = (cx - dx / 2, cy - r / 2)
+          let p4 = (cx - dx / 2, cy + r / 2)
+          place(top + left, line(start: p5, end: p0, stroke: st))
+          place(top + left, line(start: p0, end: p1, stroke: st))
+          place(top + left, line(start: p5, end: p4, stroke: st))
+        }
+      }
+    })
+  )
+}
+
+// Storybook: top ~54% clean framed sketch canvas + bottom ~46% ruled lines
+#let render-paper-storybook(prof, f) = {
+  let sketch-h = f.h * 0.54
+  place(top + left, dx: f.ml, dy: f.top,
+    rect(width: f.w, height: sketch-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+  )
+  let step = 22pt
+  let y = f.top + sketch-h + 24pt
+  while y <= f.bot - 4pt {
+    hrule(prof, f.ml, f.pw - f.mr, y, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    y += step
+  }
+}
+
+// Slides / Storyboard: 6 crisp 16:9 slide wireframes (2 cols x 3 rows) with speaker-notes lines under each
+#let render-paper-slides(prof, f) = {
+  let cgap = 14pt
+  let rgap = 12pt
+  let cw = (f.w - cgap) / 2
+  let slot-h = (f.h - 2 * rgap) / 3
+  let slide-h = cw * 9 / 16 // exact 16:9 ratio
+
+  for i in range(6) {
+    let r = calc.quo(i, 2)
+    let c = calc.rem(i, 2)
+    let cx = f.ml + c * (cw + cgap)
+    let cy = f.top + r * (slot-h + rgap)
+    place(top + left, dx: cx, dy: cy,
+      rect(width: cw, height: slide-h, radius: 4pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+    )
+    place(top + left, dx: cx + 6pt, dy: cy + 5pt,
+      mono(prof, size: 5.5pt, color: "line")[#pad2(i + 1)]
+    )
+    let ly = cy + slide-h + 15pt
+    while ly <= cy + slot-h - 2pt {
+      hrule(prof, cx, cx + cw, ly, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      ly += 15pt
+    }
+  }
+}
+
+// Isometric triangular grid (vertical + 30 deg + 150 deg lines) clipped cleanly inside canvas
+#let render-paper-isometric(prof, f) = {
+  let s = 14.17pt // 5 mm grid step along vertical
+  let dx = s * calc.sqrt(3) / 2
+  let st = p-pt(prof.strokes_pt.hairline) + p-col(prof, "faint")
+  let tan30 = 1 / calc.sqrt(3)
+  let drop = f.w * tan30
+
+  place(top + left, dx: f.ml, dy: f.top,
+    box(width: f.w, height: f.h, clip: true, {
+      // Vertical lines
+      let x = 0pt
+      while x <= f.w + 1pt {
+        place(top + left, line(start: (x, 0pt), end: (x, f.h), stroke: st))
+        x += dx
+      }
+      // +30 deg diagonals (going down-right)
+      let y = -drop
+      while y <= f.h + s {
+        place(top + left, line(start: (0pt, y), end: (f.w, y + drop), stroke: st))
+        y += s
+      }
+      // -30 deg diagonals (going up-right)
+      let y2 = 0pt
+      while y2 <= f.h + drop + s {
+        place(top + left, line(start: (0pt, y2), end: (f.w, y2 - drop), stroke: st))
+        y2 += s
+      }
+    })
+  )
+}
+
+// ---------- DISPATCHER ----------
+#let template-page(prof, cfg, slug, headerless: false, available: none) = {
+  let pid = if headerless { none } else { lbl-template(slug) }
+  let f = tpl-geom(prof, headerless: headerless)
+  tpl-chrome(prof, cfg, pid, headerless: headerless, available: available)
+
+  if slug == "meeting-notes" { render-meeting-notes(prof, f) }
+  else if slug == "one-on-one" { render-one-on-one(prof, f) }
+  else if slug == "future-log" { render-future-log(prof, f) }
+  else if slug == "brain-dump" { render-brain-dump(prof, f) }
+  else if slug == "eisenhower" { render-eisenhower(prof, f) }
+  else if slug == "finance" { render-finance(prof, f) }
+  else if slug == "mood-sleep" { render-mood-sleep(prof, f) }
+  else if slug == "travel" { render-travel(prof, f) }
+  else if slug == "kanban" { render-kanban(prof, f) }
+  else if slug == "decision-journal" { render-decision-journal(prof, f) }
+  else if slug == "home-maintenance" { render-home-maintenance(prof, f) }
+  else if slug == "paper-dotted" { render-paper-dotted(prof, f) }
+  else if slug == "paper-lined" { render-paper-lined(prof, f) }
+  else if slug == "paper-blank" { render-paper-blank(prof, f) }
+  else if slug == "paper-hexagonal" { render-paper-hexagonal(prof, f) }
+  else if slug == "paper-storybook" { render-paper-storybook(prof, f) }
+  else if slug == "paper-slides" { render-paper-slides(prof, f) }
+  else if slug == "paper-isometric" { render-paper-isometric(prof, f) }
+  else { panic("Unknown template slug: " + str(slug)) }
+}

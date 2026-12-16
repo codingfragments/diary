@@ -21,6 +21,18 @@
 #let lbl-notes-index() = "notes-index"
 #let lbl-notes-pool(n) = "notes-pool-" + pad2(n)
 
+#let lbl-year-goals(year) = "year-goals-" + str(year)
+#let lbl-reading-log(year) = "reading-log-" + str(year)
+#let lbl-tv-log(year) = "tv-log-" + str(year)
+#let lbl-quarter(year, q) = "quarter-" + str(year) + "-Q" + str(q)
+#let lbl-month-habits(year, month) = "month-habits-" + str(year) + "-" + pad2(month)
+#let lbl-month-fitness(year, month) = "month-fitness-" + str(year) + "-" + pad2(month)
+#let lbl-month-gratitude(year, month) = "month-gratitude-" + str(year) + "-" + pad2(month)
+#let lbl-month-review(year, month) = "month-review-" + str(year) + "-" + pad2(month)
+
+#let lbl-templates-index() = "templates"
+#let lbl-template(slug) = "template-" + slug
+
 // Stamp a page's semantic label and emit a queryable manifest marker.
 // Extract manifest with: typst query planner.typ "<planner-page>"
 #let page-anchor(id) = {

@@ -126,8 +126,9 @@
         left-w,
         body-h,
         start-hour: blk.at("start_hour", default: 7),
-        end-hour: blk.at("end_hour", default: 21),
+        end-hour: blk.at("end_hour", default: 24),
         half-hour-ticks: blk.at("half_hour_ticks", default: true),
+        working-hours: blk.at("working_hours", default: ()),
       )
     }
   }
@@ -232,10 +233,20 @@
   let right-x = ml + left-w + gap
   let right-w = body-w - left-w - gap
 
-  // Left: compact 07-20 schedule
+  // Left: configured daily schedule with working hours & exclusion shading
   let sched-list = cfg.templates.day_weekday.left.filter(b => b.type == "schedule")
-  let half-ticks = if sched-list.len() > 0 { sched-list.at(0).at("half_hour_ticks", default: true) } else { true }
-  schedule-block(prof, ml, body-top, left-w, body-h, start-hour: 7, end-hour: 20, half-hour-ticks: half-ticks)
+  let sched-cfg = if sched-list.len() > 0 { sched-list.at(0) } else { (:) }
+  schedule-block(
+    prof,
+    ml,
+    body-top,
+    left-w,
+    body-h,
+    start-hour: sched-cfg.at("start_hour", default: 7),
+    end-hour: sched-cfg.at("end_hour", default: 24),
+    half-hour-ticks: sched-cfg.at("half_hour_ticks", default: true),
+    working-hours: sched-cfg.at("working_hours", default: ()),
+  )
 
   // Right: Top 3 + 5 Tasks + Evening Reflection (3 lines) + Dotted Notes
   let cy = body-top

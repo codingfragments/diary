@@ -6,7 +6,9 @@
   enabled-holidays,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, page-anchor, safe-link,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-quarter,
+  lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
+  page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, vrule, section-label,
@@ -64,17 +66,44 @@
     )
   )
 
-  // Right header: holiday list for this month (max 5 items)
+  // Right header: holiday list for this month (max 4 items so companion pills fit cleanly at y = 103 pt)
   if month-hols.len() > 0 {
-    let shown = month-hols.slice(0, calc.min(month-hols.len(), 5))
-    place(top + right, dx: -mr, dy: 54pt,
-      box(width: 150pt,
-        stack(spacing: 3.5pt,
-          align(right, mono(prof, size: 5.6pt, weight: "bold", color: "mid", tracking: 0.8pt)[HOLIDAYS]),
+    let shown = month-hols.slice(0, calc.min(month-hols.len(), 4))
+    place(top + right, dx: -mr, dy: 48pt,
+      box(width: 170pt,
+        stack(spacing: 2.8pt,
+          align(right, mono(prof, size: 5.4pt, weight: "bold", color: "mid", tracking: 0.8pt)[HOLIDAYS]),
           ..shown.map(h => {
             let day-str = h.date.slice(8, 10)
-            align(right, mono(prof, size: 5.8pt, color: "accent")[#day-str · #h.short (#h.region)])
+            align(right, mono(prof, size: 5.5pt, color: "accent")[#day-str · #h.short (#h.region)])
           })
+        )
+      )
+    )
+  }
+
+  // Monthly companion pills (Habits, Fitness, Gratitude, Review, Quarter — only for enabled sections)
+  let opts = cfg.at("options", default: (:))
+  let inc = opts.at("include", default: (:))
+  let m-pills = ()
+  if inc.at("quarters", default: true) { m-pills.push(("Q" + str(quarter-of(month)), lbl-quarter(year, quarter-of(month)))) }
+  if inc.at("month_habits", default: true) { m-pills.push(("Habits", lbl-month-habits(year, month))) }
+  if inc.at("month_fitness", default: true) { m-pills.push(("Fitness", lbl-month-fitness(year, month))) }
+  if inc.at("month_gratitude", default: true) { m-pills.push(("Gratitude", lbl-month-gratitude(year, month))) }
+  if inc.at("month_review", default: true) { m-pills.push(("Review", lbl-month-review(year, month))) }
+  if m-pills.len() > 0 {
+    place(top + right, dx: -mr, dy: 103pt,
+      stack(dir: ltr, spacing: 3.5pt,
+        ..m-pills.map(((lbl, dest)) =>
+          safe-link(dest, available,
+            box(
+              height: 20pt,
+              inset: (x: 5.5pt),
+              radius: 4.5pt,
+              stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
+              align(center + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "ink")[#lbl])
+            )
+          )
         )
       )
     )

@@ -56,6 +56,23 @@ build config="config/2027.yaml":
     @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro")'
     @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json
 
+# Export enabled templates as standalone headerless PDFs (combined + ZIP of individual PDFs)
+templates config="config/2027.yaml":
+    @mkdir -p {{out_dir}}
+    typst compile --input profile=manta --input config={{config}} --input mode=templates planner.typ {{out_dir}}/templates-2027-manta-no-header.pdf
+    typst compile --input profile=rmpro --input config={{config}} --input mode=templates planner.typ {{out_dir}}/templates-2027-rmpro-no-header.pdf
+    @python3 -c 'import os, subprocess, tempfile, zipfile; \
+    slugs = subprocess.check_output(["typst", "eval", "yaml(\"{{config}}\").at(\"options\", default: (:)).at(\"enabled_templates\", default: ())"]).decode(); \
+    import json; slugs = json.loads(slugs); \
+    [ ( \
+      d := tempfile.mkdtemp(), \
+      [subprocess.check_call(["typst", "compile", "--input", f"profile={p}", "--input", "config={{config}}", "--input", "mode=page", "--input", f"page_type=tpl-bare:{s}", "planner.typ", os.path.join(d, f"{s}-{p}.pdf")]) for s in slugs], \
+      (z := zipfile.ZipFile(f"{{out_dir}}/templates-2027-{p}-individual.zip", "w", zipfile.ZIP_DEFLATED)), \
+      [z.write(os.path.join(d, f"{s}-{p}.pdf"), arcname=f"{s}-{p}.pdf") for s in slugs], \
+      z.close() \
+    ) for p in ("manta", "rmpro") ]'
+    @ls -lh {{out_dir}}/templates-2027-*-no-header.pdf {{out_dir}}/templates-2027-*-individual.zip
+
 # Render PNG previews for any PDF (usage: just preview out/calibration.pdf out/cal)
 preview pdf prefix dpi=preview_dpi:
     pdftoppm -r {{dpi}} -png "{{pdf}}" "{{prefix}}"

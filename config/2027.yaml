@@ -13,12 +13,21 @@ options:
     - US
   include:
     year: true
+    year_goals: true
+    reading_log: true
+    tv_log: true
+    quarters: true
     projects: true
     areas: true
     months: true
+    month_habits: true
+    month_fitness: true
+    month_gratitude: true
+    month_review: true
     weeks: true
     days: true
     notes_pool: true
+  enabled_templates: []
   custom_pages: []
 holidays:
   - date: 2027-01-01
@@ -197,8 +206,13 @@ templates:
     left:
       - type: schedule
         start_hour: 7
-        end_hour: 21
+        end_hour: 24
         half_hour_ticks: true
+        working_hours:
+          - start: "08:00"
+            end: "18:30"
+          - start: "22:30"
+            end: "24:00"
     right:
       - type: top_priorities
         label: Top 3

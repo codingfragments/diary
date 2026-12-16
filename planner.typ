@@ -2,15 +2,18 @@
 // Inputs:
 //   --input profile=manta|rmpro
 //   --input config=config/2027.yaml
-//   --input mode=sampler|full|page
-//   --input page_type=year|month-jan|month-may|week|day-weekday|day-notes|day-weekend|...
+//   --input mode=sampler|full|page|templates
+//   --input page_type=year|year-goals|reading-log|tv-log|quarter-1|month-jan|month-habits|...|tpl:<slug>|tpl-bare:<slug>
 
 #import "lib/calendar.typ": pad2, week-info, year-weeks, holidays-map
 #import "lib/nav.typ": (
   lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-custom,
+  lbl-year-goals, lbl-reading-log, lbl-tv-log, lbl-quarter,
+  lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
   lbl-projects, lbl-project, lbl-project-note,
   lbl-areas, lbl-area, lbl-area-note,
   lbl-notes-index, lbl-notes-pool,
+  lbl-templates-index, lbl-template,
 )
 #import "pages/year.typ": year-page
 #import "pages/month.typ": month-page
@@ -19,6 +22,11 @@
 #import "pages/projects.typ": project-slots, projects-index-page, project-page
 #import "pages/areas.typ": area-slots, areas-index-page, area-page
 #import "pages/notes.typ": notes-pool-slots, notes-index-page, notes-page
+#import "pages/extras.typ": (
+  year-goals-page, reading-log-page, tv-log-page, quarter-page,
+  month-habits-page, month-fitness-page, month-gratitude-page, month-review-page,
+)
+#import "pages/templates.typ": TEMPLATE_CATALOG, template-meta, templates-index-page, template-page
 
 #let profile-name = sys.inputs.at("profile", default: "rmpro")
 #let config-path = sys.inputs.at("config", default: "config/2027.yaml")
@@ -42,14 +50,28 @@
 
 #let inc = opts.at("include", default: (:))
 #let inc-year = inc.at("year", default: true)
+#let inc-year-goals = inc.at("year_goals", default: true)
+#let inc-reading-log = inc.at("reading_log", default: true)
+#let inc-tv-log = inc.at("tv_log", default: true)
+#let inc-quarters = inc.at("quarters", default: true)
 #let inc-projects = inc.at("projects", default: true)
 #let inc-areas = inc.at("areas", default: true)
 #let inc-months = inc.at("months", default: true)
+#let inc-month-habits = inc.at("month_habits", default: true)
+#let inc-month-fitness = inc.at("month_fitness", default: true)
+#let inc-month-gratitude = inc.at("month_gratitude", default: true)
+#let inc-month-review = inc.at("month_review", default: true)
 #let inc-weeks = inc.at("weeks", default: true)
 #let inc-days = inc.at("days", default: true)
 #let inc-notes-pool = inc.at("notes_pool", default: true)
 #let weekday-notes-on = opts.at("weekday_notes_page", default: false)
 #let custom-pages = opts.at("custom_pages", default: ()).filter(c => c.at("enabled", default: true))
+#let enabled-templates = opts.at("enabled_templates", default: ())
+
+// Validate enabled_templates slugs eagerly
+#for slug in enabled-templates {
+  assert(template-meta(slug) != none, message: "Unknown template slug in options.enabled_templates: '" + str(slug) + "'")
+}
 
 #let proj-list = project-slots(cfg)
 #let area-list = area-slots(cfg)
@@ -74,6 +96,9 @@
 #let full-labels = {
   let out = ()
   if inc-year { out.push(lbl-year(year)) }
+  if inc-year-goals { out.push(lbl-year-goals(year)) }
+  if inc-reading-log { out.push(lbl-reading-log(year)) }
+  if inc-tv-log { out.push(lbl-tv-log(year)) }
   if inc-projects and proj-list.len() > 0 {
     out.push(lbl-projects())
     for sl in proj-list {
@@ -93,7 +118,13 @@
     }
   }
   for m in range(1, 13) {
+    if inc-quarters and calc.rem(m - 1, 3) == 0 {
+      out.push(lbl-quarter(year, calc.quo(m - 1, 3) + 1))
+    }
     if inc-months { out.push(lbl-month(year, m)) }
+    if inc-month-habits { out.push(lbl-month-habits(year, m)) }
+    if inc-month-fitness { out.push(lbl-month-fitness(year, m)) }
+    if inc-month-gratitude { out.push(lbl-month-gratitude(year, m)) }
     for wk in all-weeks {
       if wk.owner_month == m {
         if inc-weeks { out.push(lbl-week(wk.iso_year, wk.iso_week)) }
@@ -107,6 +138,7 @@
         }
       }
     }
+    if inc-month-review { out.push(lbl-month-review(year, m)) }
   }
   if inc-notes-pool and pool-list.len() > 0 {
     if notes-has-index { out.push(lbl-notes-index()) }
@@ -115,10 +147,17 @@
   for cp in custom-pages {
     out.push(lbl-custom(cp.slug))
   }
+  // Dedicated Templates section: ONLY rendered when >= 1 template is selected!
+  if enabled-templates.len() > 0 {
+    out.push(lbl-templates-index())
+    for slug in enabled-templates {
+      out.push(lbl-template(slug))
+    }
+  }
   out
 }
 
-// Assert label uniqueness across all generated pages (catches duplicate project/area/custom slugs)
+// Assert label uniqueness across all generated pages
 #let _check-unique = {
   let seen = (:)
   for lbl in full-labels {
@@ -256,7 +295,7 @@
   )
 }
 
-// Render a sequence of content pages separated cleanly by pagebreak() (never leading/trailing blanks)
+// Render a sequence of content pages separated cleanly by pagebreak()
 #let join-pages(pages) = {
   for (i, pg) in pages.enumerate() {
     if i > 0 { pagebreak() }
@@ -264,7 +303,7 @@
   }
 }
 
-// Derive a real Friday & Saturday in January of `year` (for 2027: Fri 15 Jan / Sat 16 Jan; works for any year).
+// Derive a real Friday & Saturday in January of `year`.
 #let sample-weekend-pair(year) = {
   let jan10 = datetime(year: year, month: 1, day: 10)
   let to-fri = calc.rem(5 - jan10.weekday() + 7, 7)
@@ -272,7 +311,11 @@
   (fri: d-fri, sat: d-fri + duration(days: 1))
 }
 
-#if build-mode == "page" {
+#if build-mode == "templates" {
+  // Standalone headerless export of all enabled templates (NO header nav, NO footer)
+  assert(enabled-templates.len() > 0, message: "No templates are enabled in options.enabled_templates for headerless template export.")
+  join-pages(enabled-templates.map(slug => template-page(prof, cfg, slug, headerless: true, available: ())))
+} else if build-mode == "page" {
   // Single-page fast preview for Diary Studio web app
   let pair = sample-weekend-pair(year)
   let d-fri = pair.fri
@@ -284,10 +327,26 @@
 
   if single-page-type == "year" {
     year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: empty-avail)
+  } else if single-page-type == "year-goals" {
+    year-goals-page(prof, cfg, available: empty-avail)
+  } else if single-page-type == "reading-log" {
+    reading-log-page(prof, cfg, available: empty-avail)
+  } else if single-page-type == "tv-log" {
+    tv-log-page(prof, cfg, available: empty-avail)
+  } else if single-page-type == "quarter-1" {
+    quarter-page(prof, cfg, 1, available: empty-avail)
   } else if single-page-type == "month-jan" {
     month-page(prof, cfg, 1, holidays-by-date: hols, available: empty-avail)
   } else if single-page-type == "month-may" {
     month-page(prof, cfg, 5, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "month-habits" {
+    month-habits-page(prof, cfg, 1, available: empty-avail)
+  } else if single-page-type == "month-fitness" {
+    month-fitness-page(prof, cfg, 1, available: empty-avail)
+  } else if single-page-type == "month-gratitude" {
+    month-gratitude-page(prof, cfg, 1, available: empty-avail)
+  } else if single-page-type == "month-review" {
+    month-review-page(prof, cfg, 1, available: empty-avail)
   } else if single-page-type == "week" {
     week-page(prof, cfg, w02, holidays-by-date: hols, available: empty-avail)
   } else if single-page-type == "day-weekday" {
@@ -340,6 +399,17 @@
     let hit = pool-list.filter(x => x.style == "blank")
     let item = if hit.len() > 0 { hit.at(0) } else { (num: 1, style: "blank", tag: "BLK") }
     emit-pool-note(item, empty-avail, total-override: if pool-list.len() > 0 { pool-list.len() } else { 1 })
+  } else if single-page-type == "templates-index" {
+    let preview-slugs = if enabled-templates.len() > 0 { enabled-templates } else { TEMPLATE_CATALOG.map(t => t.slug) }
+    templates-index-page(prof, cfg, preview-slugs, available: empty-avail)
+  } else if single-page-type.starts-with("tpl-bare:") {
+    let slug = single-page-type.slice(9)
+    assert(template-meta(slug) != none, message: "Unknown template slug: " + slug)
+    template-page(prof, cfg, slug, headerless: true, available: empty-avail)
+  } else if single-page-type.starts-with("tpl:") {
+    let slug = single-page-type.slice(4)
+    assert(template-meta(slug) != none, message: "Unknown template slug: " + slug)
+    template-page(prof, cfg, slug, headerless: false, available: empty-avail)
   } else if single-page-type.starts-with("custom:") {
     let slug = single-page-type.slice(7)
     let matched = custom-pages.filter(c => c.slug == slug)
@@ -363,6 +433,10 @@
 
   let avail = ()
   if inc-year { avail.push(lbl-year(year)) }
+  if inc-year-goals { avail.push(lbl-year-goals(year)) }
+  if inc-reading-log { avail.push(lbl-reading-log(year)) }
+  if inc-tv-log { avail.push(lbl-tv-log(year)) }
+  if inc-quarters { avail.push(lbl-quarter(year, 1)) }
   if inc-projects and p1 != none {
     avail.push(lbl-projects())
     avail.push(lbl-project(p1.slug))
@@ -373,6 +447,10 @@
     avail.push(lbl-area(a1.slug))
   }
   if inc-months { avail.push(lbl-month(year, 1)) }
+  if inc-month-habits { avail.push(lbl-month-habits(year, 1)) }
+  if inc-month-fitness { avail.push(lbl-month-fitness(year, 1)) }
+  if inc-month-gratitude { avail.push(lbl-month-gratitude(year, 1)) }
+  if inc-month-review { avail.push(lbl-month-review(year, 1)) }
   if inc-weeks { avail.push(lbl-week(w02.iso_year, w02.iso_week)) }
   if inc-days {
     avail.push(lbl-day(d-fri))
@@ -384,9 +462,17 @@
     avail.push(lbl-notes-pool(lined-pool.num))
   }
   for cp in custom-pages { avail.push(lbl-custom(cp.slug)) }
+  if enabled-templates.len() > 0 {
+    avail.push(lbl-templates-index())
+    for slug in enabled-templates { avail.push(lbl-template(slug)) }
+  }
 
   let pages = ()
   if inc-year { pages.push(year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: avail)) }
+  if inc-year-goals { pages.push(year-goals-page(prof, cfg, available: avail)) }
+  if inc-reading-log { pages.push(reading-log-page(prof, cfg, available: avail)) }
+  if inc-tv-log { pages.push(tv-log-page(prof, cfg, available: avail)) }
+  if inc-quarters { pages.push(quarter-page(prof, cfg, 1, available: avail)) }
   if inc-projects and p1 != none {
     pages.push(projects-index-page(prof, cfg, available: avail))
     pages.push(project-page(prof, cfg, p1, available: avail))
@@ -397,6 +483,9 @@
     pages.push(area-page(prof, cfg, a1, available: avail))
   }
   if inc-months { pages.push(month-page(prof, cfg, 1, holidays-by-date: hols, available: avail)) }
+  if inc-month-habits { pages.push(month-habits-page(prof, cfg, 1, available: avail)) }
+  if inc-month-fitness { pages.push(month-fitness-page(prof, cfg, 1, available: avail)) }
+  if inc-month-gratitude { pages.push(month-gratitude-page(prof, cfg, 1, available: avail)) }
   if inc-weeks { pages.push(week-page(prof, cfg, w02, holidays-by-date: hols, available: avail)) }
   if inc-days {
     pages.push(day-page(prof, cfg, d-fri, holidays-by-date: hols, available: avail))
@@ -405,6 +494,7 @@
     }
     pages.push(day-page(prof, cfg, d-sat, holidays-by-date: hols, available: avail))
   }
+  if inc-month-review { pages.push(month-review-page(prof, cfg, 1, available: avail)) }
   if inc-notes-pool and lined-pool != none {
     if notes-has-index { pages.push(notes-index-page(prof, cfg, available: avail)) }
     pages.push(emit-pool-note(lined-pool, avail))
@@ -412,17 +502,31 @@
   for cp in custom-pages {
     pages.push(emit-custom-page(cp, avail))
   }
+  if enabled-templates.len() > 0 {
+    pages.push(templates-index-page(prof, cfg, enabled-templates, available: avail))
+    for slug in enabled-templates {
+      pages.push(template-page(prof, cfg, slug, headerless: false, available: avail))
+    }
+  }
   join-pages(pages)
 } else if build-mode == "full" {
   // Full individual diary build.
-  // When all standard sections are enabled, use strict available: none so Typst rejects any broken link at compile time.
-  let all-sections-on = inc-year and inc-projects and inc-areas and inc-months and inc-weeks and inc-days and inc-notes-pool and proj-list.len() > 0 and area-list.len() > 0 and pool-list.len() > 0 and notes-has-index
+  let all-sections-on = (
+    inc-year and inc-year-goals and inc-reading-log and inc-tv-log and inc-quarters
+    and inc-projects and inc-areas and inc-months
+    and inc-month-habits and inc-month-fitness and inc-month-gratitude and inc-month-review
+    and inc-weeks and inc-days and inc-notes-pool
+    and proj-list.len() > 0 and area-list.len() > 0 and pool-list.len() > 0 and notes-has-index
+  )
   let link-avail = if all-sections-on { none } else { full-labels }
 
   let pages = ()
   if inc-year {
     pages.push(year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: link-avail))
   }
+  if inc-year-goals { pages.push(year-goals-page(prof, cfg, available: link-avail)) }
+  if inc-reading-log { pages.push(reading-log-page(prof, cfg, available: link-avail)) }
+  if inc-tv-log { pages.push(tv-log-page(prof, cfg, available: link-avail)) }
   if inc-projects and proj-list.len() > 0 {
     pages.push(projects-index-page(prof, cfg, available: link-avail))
     for sl in proj-list {
@@ -442,9 +546,15 @@
     }
   }
   for m in range(1, 13) {
+    if inc-quarters and calc.rem(m - 1, 3) == 0 {
+      pages.push(quarter-page(prof, cfg, calc.quo(m - 1, 3) + 1, available: link-avail))
+    }
     if inc-months {
       pages.push(month-page(prof, cfg, m, holidays-by-date: hols, available: link-avail))
     }
+    if inc-month-habits { pages.push(month-habits-page(prof, cfg, m, available: link-avail)) }
+    if inc-month-fitness { pages.push(month-fitness-page(prof, cfg, m, available: link-avail)) }
+    if inc-month-gratitude { pages.push(month-gratitude-page(prof, cfg, m, available: link-avail)) }
     for (wi, wk) in all-weeks.enumerate() {
       if wk.owner_month == m {
         if inc-weeks {
@@ -468,6 +578,7 @@
         }
       }
     }
+    if inc-month-review { pages.push(month-review-page(prof, cfg, m, available: link-avail)) }
   }
   if inc-notes-pool and pool-list.len() > 0 {
     if notes-has-index {
@@ -480,7 +591,14 @@
   for cp in custom-pages {
     pages.push(emit-custom-page(cp, link-avail))
   }
+  // Dedicated Templates section: ONLY rendered when >= 1 template is selected!
+  if enabled-templates.len() > 0 {
+    pages.push(templates-index-page(prof, cfg, enabled-templates, available: link-avail))
+    for slug in enabled-templates {
+      pages.push(template-page(prof, cfg, slug, headerless: false, available: link-avail))
+    }
+  }
   join-pages(pages)
 } else {
-  panic("Unknown build mode: " + build-mode + " (expected 'sampler', 'full', or 'page')")
+  panic("Unknown build mode: " + build-mode + " (expected 'sampler', 'full', 'page', or 'templates')")
 }
