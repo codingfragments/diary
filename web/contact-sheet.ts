@@ -30,6 +30,7 @@ export async function renderTypstContactSheet(
     const runWithAbort = async (argv: string[]) => {
       const proc = Bun.spawn(argv, { cwd: tmpDir, stdout: "pipe", stderr: "pipe" });
       let aborted = false;
+      let timedOut = false;
       const onAbort = () => {
         aborted = true;
         try {
@@ -38,16 +39,18 @@ export async function renderTypstContactSheet(
       };
       if (signal?.aborted) onAbort();
       else signal?.addEventListener("abort", onAbort, { once: true });
-      // Restore bounded execution (60 s) matching the former montage timeout
+      // One SHARED 60-second deadline across typst + pdftoppm (matching the former single montage timeout)
+      const deadline = Date.now() + 60_000;
       const timer = setTimeout(() => {
+        timedOut = true;
         try {
           proc.kill("SIGTERM");
         } catch {}
-      }, 60_000);
+      }, Math.max(1000, deadline - Date.now()));
       const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
-      return { exitCode, stderr, aborted };
+      return { exitCode, stderr, aborted: aborted || timedOut };
     };
 
     const comp = await runWithAbort([

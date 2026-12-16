@@ -149,7 +149,8 @@ async function main() {
   }
 
   const archivePath = path.join(outDir, archiveName);
-  const tar = Bun.spawnSync(["tar", "-czf", archivePath, "-C", stageDir, "bin", "share"], {
+  const tarEntries = existsSync(path.join(stageDir, "LICENSE")) ? ["bin", "share", "LICENSE"] : ["bin", "share"];
+  const tar = Bun.spawnSync(["tar", "-czf", archivePath, "-C", stageDir, ...tarEntries], {
     stdout: "inherit",
     stderr: "inherit",
   });

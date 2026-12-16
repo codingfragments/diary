@@ -99,7 +99,7 @@ templates config="config/2027.yaml":
     import json; slugs = json.loads(slugs); \
     [ ( \
       d := tempfile.mkdtemp(), \
-      [subprocess.check_call(["typst", "compile", "--input", f"profile={p}", "--input", "config={{config}}", "--input", "mode=page", "--input", f"page_type=tpl-bare:{s}", "planner.typ", os.path.join(d, f"{s}-{p}.pdf")]) for s in slugs], \
+      [subprocess.check_call(["typst", "compile", "--font-path", "assets/fonts", "--input", f"profile={p}", "--input", "config={{config}}", "--input", "mode=page", "--input", f"page_type=tpl-bare:{s}", "planner.typ", os.path.join(d, f"{s}-{p}.pdf")]) for s in slugs], \
       (z := zipfile.ZipFile(f"{{out_dir}}/templates-2027-{p}-individual.zip", "w", zipfile.ZIP_DEFLATED)), \
       [z.write(os.path.join(d, f"{s}-{p}.pdf"), arcname=f"{s}-{p}.pdf") for s in slugs], \
       z.close() \
@@ -115,7 +115,7 @@ templates-all config="config/2027.yaml":
     slugs = json.loads(subprocess.check_output(["typst", "eval", "import \"pages/templates.typ\": TEMPLATE_CATALOG; TEMPLATE_CATALOG.map(t => t.slug)"]).decode()); \
     [ ( \
       d := tempfile.mkdtemp(), \
-      [subprocess.check_call(["typst", "compile", "--input", f"profile={p}", "--input", "config={{config}}", "--input", "mode=page", "--input", f"page_type=tpl-bare:{s}", "planner.typ", os.path.join(d, f"{s}-{p}.pdf")]) for s in slugs], \
+      [subprocess.check_call(["typst", "compile", "--font-path", "assets/fonts", "--input", f"profile={p}", "--input", "config={{config}}", "--input", "mode=page", "--input", f"page_type=tpl-bare:{s}", "planner.typ", os.path.join(d, f"{s}-{p}.pdf")]) for s in slugs], \
       (z := zipfile.ZipFile(f"{{out_dir}}/templates-2027-all-{p}-individual.zip", "w", zipfile.ZIP_DEFLATED)), \
       [z.write(os.path.join(d, f"{s}-{p}.pdf"), arcname=f"{s}-{p}.pdf") for s in slugs], \
       z.close() \
