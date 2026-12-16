@@ -1289,15 +1289,20 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           iterations: [],
         };
         try {
-          annRequest.savedPath = await saveRequestToInbox(annRequest);
+          const inboxMd = await saveRequestToInbox(annRequest);
+          annRequest.savedPath = inboxMd;
           await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
             list.unshift(annRequest);
             await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
           });
         } catch (persistErr) {
-          // Roll back the annotation dir if request persistence fails
+          // Roll back BOTH the annotation dir AND any inbox files on request persistence failure
           await rm(annDir, { recursive: true, force: true }).catch(() => undefined);
+          if (annRequest.savedPath) {
+            await rm(annRequest.savedPath, { force: true }).catch(() => undefined);
+            await rm(annRequest.savedPath.replace(/\.md$/, ".json"), { force: true }).catch(() => undefined);
+          }
           throw persistErr;
         }
         return jsonRes(

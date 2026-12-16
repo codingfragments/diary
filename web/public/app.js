@@ -235,12 +235,19 @@ function updatePageCountBadges() {
 
 function schedulePreview() {
   clearTimeout(state.previewTimer);
-  state.previewTimer = setTimeout(() => renderPreview(), 200);
+  // Invalidate immediately: any in-flight render's result must NOT be marked as loaded
+  state.previewLoaded = false;
+  state.previewPageType = null;
+  const pageType = state.selectedPage;
+  const profile = state.previewProfile;
+  state.previewTimer = setTimeout(() => renderPreview(pageType, profile), 200);
 }
 
-async function renderPreview() {
+async function renderPreview(reqPageType, reqProfile) {
   if (!state.config) return;
   const seq = ++state.previewSeq;
+  const pageType = reqPageType ?? state.selectedPage;
+  const profile = reqProfile ?? state.previewProfile;
   if (state.previewAbort) state.previewAbort.abort();
   const controller = new AbortController();
   state.previewAbort = controller;
@@ -259,8 +266,8 @@ async function renderPreview() {
       signal: controller.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        profile: state.previewProfile,
-        pageType: state.selectedPage,
+        profile,
+        pageType,
         config: state.config,
       }),
     });
@@ -273,7 +280,7 @@ async function renderPreview() {
     if (seq !== state.previewSeq) return;
     if (state.previewObjectUrl) URL.revokeObjectURL(state.previewObjectUrl);
     state.previewObjectUrl = URL.createObjectURL(blob);
-    state.previewPageType = state.selectedPage;
+    state.previewPageType = pageType;
     state.previewLoaded = true;
     img.src = state.previewObjectUrl;
     img.classList.remove("hidden");
@@ -1339,7 +1346,8 @@ const ANN = {
   tool: "box",
   color: "#d0021b",
   marks: [],      // committed annotation objects in pt space (final shape: rect_pt/from_pt/to_pt/points_pt)
-  history: [],    // stack of marks arrays for undo (snapshots)
+  history: [],    // stack of marks snapshots for undo
+  redoStack: [],   // stack of marks snapshots for redo
   svgEl: null,
   baseImgEl: null,
   drawing: false,
@@ -1400,7 +1408,24 @@ function annPtToCss(p) {
 
 function annPushHistory() {
   ANN.history.push(ANN.marks.map((m) => structuredClone(m)));
+  ANN.redoStack = []; // new action invalidates redo
   if (ANN.history.length > 60) ANN.history.shift();
+}
+
+function annUndo() {
+  if (ANN.history.length === 0) return;
+  ANN.redoStack.push(ANN.marks.map((m) => structuredClone(m)));
+  ANN.marks = ANN.history.pop();
+  renderAnnAll();
+  renderAnnComments();
+}
+
+function annRedo() {
+  if (ANN.redoStack.length === 0) return;
+  ANN.history.push(ANN.marks.map((m) => structuredClone(m)));
+  ANN.marks = ANN.redoStack.pop();
+  renderAnnAll();
+  renderAnnComments();
 }
 
 function openAnnotator() {
@@ -1414,6 +1439,7 @@ function openAnnotator() {
   ANN.annProfile = state.previewProfile;
   ANN.marks = [];
   ANN.history = [];
+  ANN.redoStack = [];
   ANN.pinCounter = 0;
   ANN.draft = null;
   ANN.drawing = false;
@@ -1467,27 +1493,29 @@ function updateAnnGridOverlay() {
   for (let y = mmPx; y < h; y += mmPx) {
     inner += `<line x1="0" y1="${y.toFixed(1)}" x2="${w}" y2="${y.toFixed(1)}" stroke="#9bb8fa" stroke-width="0.5" stroke-dasharray="3,4" opacity="0.5"/>`;
   }
-  // pt ruler: major tick every 50 pt, minor every 10 pt along all 4 edges
+  // pt ruler: iterate integer 10-pt tick indices; every 5th (50 pt) is major with a label
   const ptPx = w / PT_W;
-  const majorPx = 50 * ptPx;
-  const minorPx = 10 * ptPx;
   const rulerCol = "#7d94d0";
-  for (let x = minorPx; x < w; x += minorPx) {
-    const isMajor = Math.abs((x / ptPx) % 50) < 0.5;
+  const nMinorX = Math.floor(PT_W / 10);
+  const nMinorY = Math.floor(PT_H / 10);
+  for (let i = 1; i <= nMinorX; i++) {
+    const x = i * 10 * ptPx;
+    const isMajor = i % 5 === 0;
     const len = isMajor ? 8 : 4;
     inner += `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${len}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
     inner += `<line x1="${x.toFixed(1)}" y1="${h}" x2="${x.toFixed(1)}" y2="${(h - len).toFixed(1)}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
     if (isMajor) {
-      inner += `<text x="${(x + 2).toFixed(1)}" y="11" fill="${rulerCol}" font-size="7" font-family="monospace">${Math.round(x / ptPx)}</text>`;
+      inner += `<text x="${(x + 2).toFixed(1)}" y="11" fill="${rulerCol}" font-size="7" font-family="monospace">${i * 10}</text>`;
     }
   }
-  for (let y = minorPx; y < h; y += minorPx) {
-    const isMajor = Math.abs((y / ptPx) % 50) < 0.5;
+  for (let i = 1; i <= nMinorY; i++) {
+    const y = i * 10 * ptPx;
+    const isMajor = i % 5 === 0;
     const len = isMajor ? 8 : 4;
     inner += `<line x1="0" y1="${y.toFixed(1)}" x2="${len}" y2="${y.toFixed(1)}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
     inner += `<line x1="${w}" y1="${y.toFixed(1)}" x2="${(w - len).toFixed(1)}" y2="${y.toFixed(1)}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
     if (isMajor) {
-      inner += `<text x="11" y="${(y - 2).toFixed(1)}" fill="${rulerCol}" font-size="7" font-family="monospace">${Math.round(y / ptPx)}</text>`;
+      inner += `<text x="11" y="${(y - 2).toFixed(1)}" fill="${rulerCol}" font-size="7" font-family="monospace">${i * 10}</text>`;
     }
   }
   grid.innerHTML = inner;
@@ -1787,23 +1815,8 @@ function wireAnnotator() {
 
   $("#ann-grid").addEventListener("change", updateAnnGridOverlay);
 
-  $("#btn-ann-undo").addEventListener("click", () => {
-    if (ANN.history.length === 0) return;
-    ANN.marks = ANN.history.pop();
-    renderAnnAll();
-    renderAnnComments();
-  });
-  $("#btn-ann-redo").addEventListener("click", () => {
-    // redo only restores after an undo; we keep a simple forward stack alongside history pops
-    // (history snapshots make redo implicit on new draws; explicit redo restores last snapshot)
-    if (ANN.redoMarks && ANN.redoMarks.length > 0) {
-      annPushHistory();
-      ANN.marks = ANN.redoMarks;
-      ANN.redoMarks = [];
-      renderAnnAll();
-      renderAnnComments();
-    }
-  });
+  $("#btn-ann-undo").addEventListener("click", annUndo);
+  $("#btn-ann-redo").addEventListener("click", annRedo);
   $("#btn-ann-clear").addEventListener("click", () => {
     if (ANN.marks.length === 0) return;
     if (!window.confirm(`Remove all ${ANN.marks.length} marks? (undoable via Undo)`)) return;
@@ -1919,12 +1932,8 @@ function wireAnnotator() {
       $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === "pin"));
     } else if ((e.metaKey || e.ctrlKey) && k === "z") {
       e.preventDefault();
-      if (e.shiftKey) $("#btn-ann-redo").click();
-      else {
-        // snapshot current marks for redo before undo pops
-        ANN.redoMarks = ANN.marks.map((m) => structuredClone(m));
-        $("#btn-ann-undo").click();
-      }
+      if (e.shiftKey) annRedo();
+      else annUndo();
     }
   });
 }
