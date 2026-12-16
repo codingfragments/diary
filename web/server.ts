@@ -1210,6 +1210,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           return jsonRes({ error: "Workspace or build is already busy" }, 409);
         }
         workspaceBusy = true;
+        activeLlmRequestId = reqId;
         let handedOff = false;
         try {
           const body = (await req.json().catch(() => ({}))) as { followupPrompt?: string };
@@ -1256,7 +1257,6 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           if (!currentReq) return jsonRes({ error: "Request not found" }, 404);
 
           const run = createLiveRun("llm");
-          activeLlmRequestId = currentReq.id;
           handedOff = true;
 
           void (async () => {
@@ -1443,7 +1443,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
           return jsonRes({ ok: true, runId: run.id, request: currentReq }, 202);
         } finally {
-          if (!handedOff) workspaceBusy = false;
+          if (!handedOff) {
+            activeLlmRequestId = null;
+            workspaceBusy = false;
+          }
         }
       }
 
@@ -1509,6 +1512,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
         if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace is busy" }, 409);
         workspaceBusy = true;
+        activeLlmRequestId = reqId;
         try {
           const exists = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
@@ -1530,6 +1534,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           });
           return jsonRes({ ok: true, request: updated, restoredFiles: resRev.restoredFiles });
         } finally {
+          activeLlmRequestId = null;
           workspaceBusy = false;
         }
       }

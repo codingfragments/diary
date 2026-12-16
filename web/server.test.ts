@@ -516,12 +516,34 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       });
       expect(cfgAttempt.status).toBe(403);
 
-      // DELETE /api/requests/:id removes request and cleans up inbox .md/.json files
+      // DELETE /api/requests/:id removes request and cleans up inbox .md and .json files
       const delOk = await fetch(`${offUrl}/api/requests/${data.request.id}`, { method: "DELETE" });
       expect(delOk.status).toBe(200);
       expect(await Bun.file(data.request.savedPath).exists()).toBe(false);
+      expect(await Bun.file(data.request.savedPath.replace(/\.md$/, ".json")).exists()).toBe(false);
       const delAgain = await fetch(`${offUrl}/api/requests/${data.request.id}`, { method: "DELETE" });
       expect(delAgain.status).toBe(404);
+
+      // Stale "running" request persisted from a crashed prior session MUST still be deletable
+      const staleReqPath = path.join(fixtureRoot, "studio", "requests.json");
+      const curReqs = JSON.parse(await readFile(staleReqPath, "utf8"));
+      curReqs.unshift({
+        id: "req-stale-crashed-1",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        kind: "change",
+        targetPage: "day-notes",
+        title: "Stale crashed run",
+        prompt: "Test",
+        profile: "rmpro",
+        status: "running",
+        savedPath: null,
+        beforePreviewUrl: null,
+        iterations: [],
+      });
+      await writeFile(staleReqPath, JSON.stringify(curReqs, null, 2), "utf8");
+      const delStale = await fetch(`${offUrl}/api/requests/req-stale-crashed-1`, { method: "DELETE" });
+      expect(delStale.status).toBe(200);
     } finally {
       offSrv.stop(true);
     }
@@ -714,6 +736,10 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
 
       const ssePromise = fetch(`${url}/api/runs/${runId}/events`).then((r) => r.text());
       await Bun.sleep(120);
+      // Attempting to delete an actively running request must return 409
+      const delActive = await fetch(`${url}/api/requests/${reqId}`, { method: "DELETE" });
+      expect(delActive.status).toBe(409);
+
       const cancelRes = await fetch(`${url}/api/runs/${runId}/cancel`, { method: "POST" });
       expect(cancelRes.status).toBe(200);
 
@@ -800,10 +826,13 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       expect(rev.status).toBe(200);
       expect(await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8")).toBe(origNotes);
 
-      // Deleting the failed/reverted request cleans up backups and previews too
+      // Deleting the failed/reverted request cleans up backups AND before-preview PNGs too
+      const beforePngPath = path.join(fixtureRoot, "studio", "previews", `${reqId}-before.png`);
+      expect(await Bun.file(beforePngPath).exists()).toBe(true);
       const del = await fetch(`${url}/api/requests/${reqId}`, { method: "DELETE" });
       expect(del.status).toBe(200);
       expect(await Bun.file(path.join(fixtureRoot, "studio", "backups", reqId, "snapshot.json")).exists()).toBe(false);
+      expect(await Bun.file(beforePngPath).exists()).toBe(false);
     } finally {
       srv.stop(true);
       failGw.stop(true);

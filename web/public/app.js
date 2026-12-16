@@ -1127,7 +1127,6 @@ function renderRequests() {
     const deleteBtn = el("button", {
       class: "btn danger small",
       text: "Delete",
-      disabled: r.status === "running",
       onclick: async () => {
         const res = await fetch(`/api/requests/${r.id}`, { method: "DELETE" });
         const data = await res.json().catch(() => ({}));
