@@ -196,6 +196,7 @@
             </div>
             <div class="preview-footer">
               <button id="btn-refresh-preview" class="btn secondary small">Re-render</button>
+              <button id="btn-annotate-page" class="btn primary small">Annotate &amp; Adjust</button>
               <button id="btn-request-this-page" class="btn secondary small">Request LLM Change on This Page →</button>
             </div>
           </div>
@@ -558,6 +559,57 @@
           </div>
         </div>
         <div id="builds-history" class="stack-sm"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GRAPHICAL ANNOTATOR POPUP (M3) -->
+  <div id="annotator-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="annotator-title">
+    <div class="modal-backdrop" id="annotator-backdrop"></div>
+    <div class="modal-box annotator-box">
+      <div class="modal-head">
+        <div>
+          <h2 id="annotator-title">Annotate &amp; Adjust</h2>
+          <p class="muted small" id="annotator-subtitle">Draw hints on the live page preview; every mark maps 1:1 to exact Typst pt coordinates.</p>
+        </div>
+        <button id="btn-close-annotator" class="btn ghost small">Close</button>
+      </div>
+      <div class="modal-body annotator-body">
+        <div class="annotator-canvas-wrap">
+          <div class="annotator-toolbar">
+            <button class="btn secondary small ann-tool active" data-ann-tool="box" title="Rectangle / Region (R)">▭ Box</button>
+            <button class="btn secondary small ann-tool" data-ann-tool="arrow" title="Arrow (A)">→ Arrow</button>
+            <button class="btn secondary small ann-tool" data-ann-tool="freehand" title="Freehand pen (P)">✎ Pen</button>
+            <button class="btn secondary small ann-tool" data-ann-tool="pin" title="Numbered comment pin (#)">📍 Pin</button>
+            <span class="ann-sep"></span>
+            <label class="mini-field">Color
+              <select id="ann-color" class="compact-select">
+                <option value="#d0021b" selected>Red</option>
+                <option value="#1259d6">Blue</option>
+                <option value="#0f8a3d">Green</option>
+              </select>
+            </label>
+            <label class="mini-field check-inline"><input type="checkbox" id="ann-grid" /> 10 mm grid</label>
+            <span class="ann-sep"></span>
+            <button id="btn-ann-undo" class="btn secondary small" title="Undo (⌘Z)">↶ Undo</button>
+            <button id="btn-ann-redo" class="btn secondary small" title="Redo (⇧⌘Z)">↷ Redo</button>
+            <button id="btn-ann-clear" class="btn danger small">Clear</button>
+          </div>
+          <div class="annotator-stage">
+            <img id="ann-base-img" alt="Page under annotation" draggable="false" />
+            <svg id="ann-grid-overlay" class="ann-overlay hidden" xmlns="http://www.w3.org/2000/svg"></svg>
+            <svg id="ann-svg" class="ann-overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+            <canvas id="ann-freehand-canvas" class="ann-overlay"></canvas>
+          </div>
+        </div>
+        <div class="annotator-sidebar">
+          <div class="sub-group-head"><strong>Comments</strong><span class="mono muted small" id="ann-count">0 marks</span></div>
+          <div id="ann-comments-list" class="stack-sm ann-comments"></div>
+          <div class="form-actions" style="margin-top:auto">
+            <button id="btn-ann-save" class="btn primary">Save Markup</button>
+          </div>
+          <div class="muted small" style="margin-top:6px">Saved to the offline inbox; run it later from the LLM Page Studio.</div>
+        </div>
       </div>
     </div>
   </div>

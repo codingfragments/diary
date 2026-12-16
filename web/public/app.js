@@ -41,6 +41,9 @@ const state = {
   previewObjectUrl: null,
   previewTimer: null,
   previewSeq: 0,
+  previewLoaded: false,
+  previewPageType: null,
+  previewProfileUsed: null,
   previewAbort: null,
   stashedProjects: [],
   stashedAreas: [],
@@ -233,12 +236,24 @@ function updatePageCountBadges() {
 
 function schedulePreview() {
   clearTimeout(state.previewTimer);
-  state.previewTimer = setTimeout(() => renderPreview(), 200);
+  // Invalidate immediately AND advance the sequence so any in-flight render's
+  // late success can never mark the stale preview as loaded
+  state.previewLoaded = false;
+  state.previewPageType = null;
+  state.previewSeq += 1;
+  if (state.previewAbort) state.previewAbort.abort();
+  const pageType = state.selectedPage;
+  const profile = state.previewProfile;
+  state.previewTimer = setTimeout(() => renderPreview(pageType, profile), 200);
 }
 
-async function renderPreview() {
+async function renderPreview(reqPageType, reqProfile) {
   if (!state.config) return;
+  // Cancel any pending debounce so an older scheduled render can never supersede this newer one
+  clearTimeout(state.previewTimer);
   const seq = ++state.previewSeq;
+  const pageType = reqPageType ?? state.selectedPage;
+  const profile = reqProfile ?? state.previewProfile;
   if (state.previewAbort) state.previewAbort.abort();
   const controller = new AbortController();
   state.previewAbort = controller;
@@ -249,6 +264,7 @@ async function renderPreview() {
 
   loading.classList.remove("hidden");
   errBox.classList.add("hidden");
+  state.previewLoaded = false; // mark stale while a new render is in flight
 
   try {
     const res = await fetch("/api/preview", {
@@ -256,8 +272,8 @@ async function renderPreview() {
       signal: controller.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        profile: state.previewProfile,
-        pageType: state.selectedPage,
+        profile,
+        pageType,
         config: state.config,
       }),
     });
@@ -270,6 +286,9 @@ async function renderPreview() {
     if (seq !== state.previewSeq) return;
     if (state.previewObjectUrl) URL.revokeObjectURL(state.previewObjectUrl);
     state.previewObjectUrl = URL.createObjectURL(blob);
+    state.previewPageType = pageType;
+    state.previewProfileUsed = profile;
+    state.previewLoaded = true;
     img.src = state.previewObjectUrl;
     img.classList.remove("hidden");
   } catch (err) {
@@ -277,6 +296,7 @@ async function renderPreview() {
     img.classList.add("hidden");
     errBox.textContent = String(err.message || err);
     errBox.classList.remove("hidden");
+    state.previewLoaded = false;
   } finally {
     if (seq === state.previewSeq) loading.classList.add("hidden");
   }
@@ -1325,6 +1345,604 @@ function renderAllProfilesTab() {
       }
     }
   }
+}
+
+// ---------- GRAPHICAL ANNOTATOR (M3) ----------
+const ANN = {
+  open: false,
+  tool: "box",
+  color: "#d0021b",
+  marks: [],      // committed annotation objects in pt space (final shape: rect_pt/from_pt/to_pt/points_pt)
+  history: [],    // stack of marks snapshots for undo
+  redoStack: [],   // stack of marks snapshots for redo
+  svgEl: null,
+  baseImgEl: null,
+  drawing: false,
+  draft: null,    // { tool, color, a: Pt, b: Pt } | { tool: freehand, color, pts: Pt[] }
+  pinCounter: 0,
+  previewUrl: null,   // URL of the successfully rendered preview (only annotate when set)
+  annPageType: null,  // metadata bound at open time to the successfully rendered preview
+  annProfile: null,
+};
+
+const ANN_NS = "http://www.w3.org/2000/svg";
+const PT_W = 460.8;
+const PT_H = 614.4;
+
+function annSvgEl(tag, attrs) {
+  const node = document.createElementNS(ANN_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    node.setAttribute(k, String(v));
+  }
+  return node;
+}
+
+// Overlay must be sized exactly to the base image, not the stage. Call after image load + resize.
+function annSizeOverlayToImage() {
+  if (!ANN.baseImgEl || !ANN.svgEl) return;
+  const ir = ANN.baseImgEl.getBoundingClientRect();
+  const stage = ANN.baseImgEl.parentElement;
+  const sr = stage.getBoundingClientRect();
+  const left = ir.left - sr.left;
+  const top = ir.top - sr.top;
+  for (const ov of [ANN.svgEl, $("#ann-grid-overlay"), $("#ann-freehand-canvas")]) {
+    if (!ov) continue;
+    ov.style.position = "absolute";
+    ov.style.left = `${left}px`;
+    ov.style.top = `${top}px`;
+    ov.style.width = `${ir.width}px`;
+    ov.style.height = `${ir.height}px`;
+    ov.style.inset = "auto";
+  }
+  ANN.svgEl.setAttribute("viewBox", `0 0 ${ir.width} ${ir.height}`);
+  const canvas = $("#ann-freehand-canvas");
+  canvas.width = Math.round(ir.width);
+  canvas.height = Math.round(ir.height);
+  $("#ann-grid-overlay").setAttribute("viewBox", `0 0 ${ir.width} ${ir.height}`);
+}
+
+function annCssToPt(cssX, cssY) {
+  const r = ANN.baseImgEl.getBoundingClientRect();
+  const x = Math.min(Math.max(cssX / r.width, 0), 1) * PT_W;
+  const y = Math.min(Math.max(cssY / r.height, 0), 1) * PT_H;
+  return { x, y };
+}
+
+function annPtToCss(p) {
+  const r = ANN.baseImgEl.getBoundingClientRect();
+  return { x: (p.x / PT_W) * r.width, y: (p.y / PT_H) * r.height };
+}
+
+function annPushHistory() {
+  ANN.history.push(ANN.marks.map((m) => structuredClone(m)));
+  ANN.redoStack = []; // new action invalidates redo
+  if (ANN.history.length > 60) ANN.history.shift();
+}
+
+function annUndo() {
+  if (ANN.history.length === 0) return;
+  ANN.redoStack.push(ANN.marks.map((m) => structuredClone(m)));
+  ANN.marks = ANN.history.pop();
+  renderAnnAll();
+  renderAnnComments();
+}
+
+function annRedo() {
+  if (ANN.redoStack.length === 0) return;
+  ANN.history.push(ANN.marks.map((m) => structuredClone(m)));
+  ANN.marks = ANN.redoStack.pop();
+  renderAnnAll();
+  renderAnnComments();
+}
+
+function openAnnotator() {
+  // Only annotate a successfully rendered preview; metadata binds to the rendered URL
+  if (!state.previewObjectUrl || !state.previewLoaded) {
+    showToast("Wait for the live preview to render first", true);
+    return;
+  }
+  ANN.previewUrl = state.previewObjectUrl;
+  ANN.annPageType = state.previewPageType || state.selectedPage;
+  ANN.annProfile = state.previewProfileUsed || state.previewProfile;
+  ANN.marks = [];
+  ANN.history = [];
+  ANN.redoStack = [];
+  ANN.pinCounter = 0;
+  ANN.draft = null;
+  ANN.drawing = false;
+  $("#annotator-modal").classList.remove("hidden");
+  ANN.open = true;
+
+  ANN.baseImgEl = $("#ann-base-img");
+  ANN.svgEl = $("#ann-svg");
+  const onImgLoad = () => {
+    annSizeOverlayToImage();
+    renderAnnAll();
+    renderAnnComments();
+    updateAnnGridOverlay();
+  };
+  if (ANN.baseImgEl.complete && ANN.baseImgEl.src === ANN.previewUrl) {
+    onImgLoad();
+  } else {
+    ANN.baseImgEl.addEventListener("load", onImgLoad, { once: true });
+    ANN.baseImgEl.src = ANN.previewUrl;
+  }
+  $("#btn-close-annotator").focus();
+}
+
+function closeAnnotator() {
+  if (ANN.marks.length > 0 && !window.confirm("Discard all annotations?")) return;
+  ANN.open = false;
+  ANN.draft = null;
+  ANN.drawing = false;
+  $("#annotator-modal").classList.add("hidden");
+}
+
+function updateAnnGridOverlay() {
+  const grid = $("#ann-grid-overlay");
+  if (!grid) return;
+  if (!$("#ann-grid").checked) {
+    grid.classList.add("hidden");
+    grid.innerHTML = "";
+    return;
+  }
+  grid.classList.remove("hidden");
+  annSizeOverlayToImage();
+  const r = ANN.baseImgEl.getBoundingClientRect();
+  const w = r.width;
+  const h = r.height;
+  const mmPx = (w / PT_W) * 28.3465; // 10 mm in pt = 28.3465
+  let inner = "";
+  // 10 mm grid
+  for (let x = mmPx; x < w; x += mmPx) {
+    inner += `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${h}" stroke="#9bb8fa" stroke-width="0.5" stroke-dasharray="3,4" opacity="0.5"/>`;
+  }
+  for (let y = mmPx; y < h; y += mmPx) {
+    inner += `<line x1="0" y1="${y.toFixed(1)}" x2="${w}" y2="${y.toFixed(1)}" stroke="#9bb8fa" stroke-width="0.5" stroke-dasharray="3,4" opacity="0.5"/>`;
+  }
+  // pt ruler: iterate integer 10-pt tick indices; every 5th (50 pt) is major with a label
+  const ptPx = w / PT_W;
+  const rulerCol = "#7d94d0";
+  const nMinorX = Math.floor(PT_W / 10);
+  const nMinorY = Math.floor(PT_H / 10);
+  for (let i = 1; i <= nMinorX; i++) {
+    const x = i * 10 * ptPx;
+    const isMajor = i % 5 === 0;
+    const len = isMajor ? 8 : 4;
+    inner += `<line x1="${x.toFixed(1)}" y1="0" x2="${x.toFixed(1)}" y2="${len}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
+    inner += `<line x1="${x.toFixed(1)}" y1="${h}" x2="${x.toFixed(1)}" y2="${(h - len).toFixed(1)}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
+    if (isMajor) {
+      inner += `<text x="${(x + 2).toFixed(1)}" y="11" fill="${rulerCol}" font-size="7" font-family="monospace">${i * 10}</text>`;
+    }
+  }
+  for (let i = 1; i <= nMinorY; i++) {
+    const y = i * 10 * ptPx;
+    const isMajor = i % 5 === 0;
+    const len = isMajor ? 8 : 4;
+    inner += `<line x1="0" y1="${y.toFixed(1)}" x2="${len}" y2="${y.toFixed(1)}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
+    inner += `<line x1="${w}" y1="${y.toFixed(1)}" x2="${(w - len).toFixed(1)}" y2="${y.toFixed(1)}" stroke="${rulerCol}" stroke-width="${isMajor ? 1 : 0.6}" opacity="0.8"/>`;
+    if (isMajor) {
+      inner += `<text x="11" y="${(y - 2).toFixed(1)}" fill="${rulerCol}" font-size="7" font-family="monospace">${i * 10}</text>`;
+    }
+  }
+  grid.innerHTML = inner;
+}
+
+// Convert a draft ({tool,a,b} or {tool,pts}) into a FINAL-shape mark (rect_pt/from_pt/to_pt/points_pt)
+function annDraftToFinal(draft) {
+  if (!draft) return null;
+  if (draft.tool === "freehand") {
+    if (!draft.pts || draft.pts.length < 2) return null;
+    return { tool: "freehand", points_pt: draft.pts, color: draft.color, comment: "" };
+  }
+  if (!draft.a || !draft.b) return null;
+  if (draft.tool === "box") {
+    const x = Math.min(draft.a.x, draft.b.x);
+    const y = Math.min(draft.a.y, draft.b.y);
+    const w = Math.abs(draft.b.x - draft.a.x);
+    const h = Math.abs(draft.b.y - draft.a.y);
+    if (w < 1 || h < 1) return null;
+    return { tool: "box", rect_pt: { x, y, w, h }, color: draft.color, comment: "" };
+  }
+  if (draft.tool === "arrow") {
+    if (Math.hypot(draft.b.x - draft.a.x, draft.b.y - draft.a.y) < 1) return null;
+    return { tool: "arrow", from_pt: draft.a, to_pt: draft.b, color: draft.color, comment: "" };
+  }
+  return null;
+}
+
+function annShapeNode(mark, isDraft = false) {
+  const opacity = isDraft ? 0.55 : 1;
+  const common = { stroke: mark.color, "stroke-width": isDraft ? 1.6 : 2, fill: "none", opacity };
+  if (mark.tool === "box") {
+    const r = mark.rect_pt;
+    const p1 = annPtToCss({ x: r.x, y: r.y });
+    const p2 = annPtToCss({ x: r.x + r.w, y: r.y + r.h });
+    return annSvgEl("rect", {
+      ...common,
+      x: Math.min(p1.x, p2.x),
+      y: Math.min(p1.y, p2.y),
+      width: Math.abs(p2.x - p1.x),
+      height: Math.abs(p2.y - p1.y),
+      rx: 3,
+      fill: mark.color,
+      "fill-opacity": isDraft ? 0.04 : 0.07,
+    });
+  }
+  if (mark.tool === "arrow") {
+    const p1 = annPtToCss(mark.from_pt);
+    const p2 = annPtToCss(mark.to_pt);
+    const g = annSvgEl("g", {});
+    g.appendChild(annSvgEl("line", { ...common, x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }));
+    const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+    const hl = 9;
+    g.appendChild(
+      annSvgEl("polyline", {
+        points: `${p2.x},${p2.y} ${p2.x - hl * Math.cos(ang - 0.45)},${p2.y - hl * Math.sin(ang - 0.45)} ${p2.x - hl * Math.cos(ang + 0.45)},${p2.y - hl * Math.sin(ang + 0.45)}`,
+        ...common,
+        fill: mark.color,
+      }),
+    );
+    return g;
+  }
+  if (mark.tool === "freehand") {
+    const pts = mark.points_pt.map((p) => annPtToCss(p));
+    const d = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    return annSvgEl("path", { ...common, d, "stroke-linejoin": "round", "stroke-linecap": "round" });
+  }
+  if (mark.tool === "pin") {
+    const p = annPtToCss(mark.at_pt);
+    const g = annSvgEl("g", {});
+    g.appendChild(annSvgEl("circle", { cx: p.x, cy: p.y, r: 11, fill: mark.color, opacity }));
+    const t = annSvgEl("text", {
+      x: p.x,
+      y: p.y + 3.5,
+      "text-anchor": "middle",
+      fill: "#fff",
+      "font-size": "10",
+      "font-weight": "700",
+      "font-family": "monospace",
+      opacity,
+    });
+    t.textContent = mark.pinNum;
+    g.appendChild(t);
+    return g;
+  }
+  return null;
+}
+
+function renderAnnAll() {
+  if (!ANN.svgEl) return;
+  ANN.svgEl.innerHTML = "";
+  for (const mark of ANN.marks) {
+    const node = annShapeNode(mark);
+    if (node) ANN.svgEl.appendChild(node);
+  }
+  if (ANN.draft) {
+    const final = annDraftToFinal(ANN.draft);
+    if (final) {
+      const node = annShapeNode(final, true);
+      if (node) ANN.svgEl.appendChild(node);
+    } else if (ANN.draft.tool === "freehand" && ANN.draft.pts && ANN.draft.pts.length >= 1) {
+      // Still show partial pen path
+      const partial = { tool: "freehand", points_pt: ANN.draft.pts, color: ANN.draft.color };
+      const node = annShapeNode(partial, true);
+      if (node) ANN.svgEl.appendChild(node);
+    }
+  }
+  const count = $("#ann-count");
+  if (count) count.textContent = `${ANN.marks.length} mark${ANN.marks.length === 1 ? "" : "s"}`;
+}
+
+function renderAnnComments() {
+  const list = $("#ann-comments-list");
+  if (!list) return;
+  list.innerHTML = "";
+  if (ANN.marks.length === 0) {
+    list.appendChild(el("div", { class: "muted small", text: "Draw a box, arrow, pen sketch, or pin; then describe each mark here." }));
+    return;
+  }
+  for (const mark of ANN.marks) {
+    const item = el("div", { class: "ann-comment-item" });
+    const head = el("div", { class: "ann-comment-head" });
+    const chipText =
+      mark.tool === "pin" ? `#${mark.pinNum}` :
+      mark.tool === "box" ? "BOX" :
+      mark.tool === "arrow" ? "ARROW" : "PEN";
+    head.appendChild(el("span", { class: "pin-chip", style: `background:${mark.color}`, text: chipText }));
+    head.appendChild(
+      el("span", {
+        class: "mono muted small",
+        text: mark.tool === "box"
+          ? `${mark.rect_pt.x.toFixed(0)},${mark.rect_pt.y.toFixed(0)} ${mark.rect_pt.w.toFixed(0)}x${mark.rect_pt.h.toFixed(0)}pt`
+          : "pt coords",
+      }),
+    );
+    const del = el("button", {
+      class: "btn danger small",
+      style: "padding:0 6px;font-size:10px",
+      text: "×",
+      onclick: () => {
+        annPushHistory();
+        ANN.marks = ANN.marks.filter((m) => m !== mark);
+        renderAnnAll();
+        renderAnnComments();
+      },
+    });
+    head.appendChild(del);
+    item.appendChild(head);
+    const ta = el("textarea", {
+      rows: 2,
+      maxlength: 300,
+      placeholder: "What should change here? (max 300 chars)",
+    });
+    ta.value = mark.comment || "";
+    ta.addEventListener("input", () => {
+      mark.comment = ta.value;
+    });
+    item.appendChild(ta);
+    list.appendChild(item);
+  }
+}
+
+async function saveAnnotations() {
+  if (ANN.marks.length === 0) {
+    showToast("Draw at least one annotation first", true);
+    return;
+  }
+  if (ANN.marks.length > 50) {
+    showToast("Too many marks (max 50); delete some first", true);
+    return;
+  }
+  const withComment = ANN.marks.some((m) => (m.comment || "").trim().length > 0);
+  if (!withComment && !window.confirm("No comments written. Save the visual markup without any textual hints?")) {
+    return;
+  }
+
+  // Composite annotated.png = base preview + marks rendered onto canvas
+  let annotatedBase64 = null;
+  let compositeFailed = false;
+  try {
+    const img = ANN.baseImgEl;
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth || Math.round(img.getBoundingClientRect().width);
+    c.height = img.naturalHeight || Math.round(img.getBoundingClientRect().height);
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    const scaleX = c.width / img.getBoundingClientRect().width;
+    const scaleY = c.height / img.getBoundingClientRect().height;
+    const hlCss = 9; // head length in CSS px (applied before canvas scaling)
+    for (const mark of ANN.marks) {
+      ctx.save();
+      ctx.strokeStyle = mark.color;
+      ctx.fillStyle = mark.color;
+      ctx.lineWidth = 2 * scaleX;
+      if (mark.tool === "box") {
+        const p1 = annPtToCss({ x: mark.rect_pt.x, y: mark.rect_pt.y });
+        const p2 = annPtToCss({ x: mark.rect_pt.x + mark.rect_pt.w, y: mark.rect_pt.y + mark.rect_pt.h });
+        ctx.globalAlpha = 0.12;
+        ctx.fillRect(p1.x * scaleX, p1.y * scaleY, (p2.x - p1.x) * scaleX, (p2.y - p1.y) * scaleY);
+        ctx.globalAlpha = 1;
+        ctx.strokeRect(p1.x * scaleX, p1.y * scaleY, (p2.x - p1.x) * scaleX, (p2.y - p1.y) * scaleY);
+      } else if (mark.tool === "arrow") {
+        const p1 = annPtToCss(mark.from_pt);
+        const p2 = annPtToCss(mark.to_pt);
+        ctx.beginPath();
+        ctx.moveTo(p1.x * scaleX, p1.y * scaleY);
+        ctx.lineTo(p2.x * scaleX, p2.y * scaleY);
+        ctx.stroke();
+        const ang = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+        ctx.beginPath();
+        ctx.moveTo(p2.x * scaleX, p2.y * scaleY);
+        ctx.lineTo((p2.x - hlCss * Math.cos(ang - 0.45)) * scaleX, (p2.y - hlCss * Math.sin(ang - 0.45)) * scaleY);
+        ctx.lineTo((p2.x - hlCss * Math.cos(ang + 0.45)) * scaleX, (p2.y - hlCss * Math.sin(ang + 0.45)) * scaleY);
+        ctx.closePath();
+        ctx.fill();
+      } else if (mark.tool === "freehand") {
+        ctx.beginPath();
+        mark.points_pt.forEach((p, i) => {
+          const q = annPtToCss(p);
+          if (i === 0) ctx.moveTo(q.x * scaleX, q.y * scaleY);
+          else ctx.lineTo(q.x * scaleX, q.y * scaleY);
+        });
+        ctx.stroke();
+      } else if (mark.tool === "pin") {
+        const p = annPtToCss(mark.at_pt);
+        ctx.beginPath();
+        ctx.arc(p.x * scaleX, p.y * scaleY, 11 * scaleX, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.font = `bold ${10 * scaleX}px monospace`;
+        ctx.textAlign = "center";
+        ctx.fillText(String(mark.pinNum), p.x * scaleX, (p.y + 3.5) * scaleY);
+      }
+      ctx.restore();
+    }
+    annotatedBase64 = c.toDataURL("image/png");
+  } catch {
+    compositeFailed = true;
+    annotatedBase64 = null;
+  }
+
+  const session = {
+    version: 1,
+    pageType: ANN.annPageType,
+    profile: ANN.annProfile,
+    pageW_pt: PT_W,
+    pageH_pt: PT_H,
+    annotations: ANN.marks.map((m, i) => ({
+      id: m.tool === "pin" ? `pin-${m.pinNum}` : `${m.tool}-${i + 1}`,
+      tool: m.tool,
+      ...(m.tool === "box"
+        ? { rect_pt: m.rect_pt }
+        : m.tool === "arrow"
+          ? { from_pt: m.from_pt, to_pt: m.to_pt }
+          : m.tool === "freehand"
+            ? { points_pt: m.points_pt }
+            : { at_pt: m.at_pt }),
+      color: m.color,
+      comment: (m.comment || "").trim().slice(0, 300),
+    })),
+  };
+
+  const res = await fetch("/api/annotations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session, annotatedPngBase64: annotatedBase64 }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    showToast((data.errors && data.errors.join("\n")) || data.error || "Could not save annotations", true);
+    return;
+  }
+  if (compositeFailed) {
+    showToast("Saved coordinates (composite PNG failed; annotations.json saved without image)", true);
+  } else {
+    showToast(`Saved markup to ${data.annotationsDir}`);
+  }
+  await refreshRequests();
+}
+
+function wireAnnotator() {
+  $("#btn-annotate-page").addEventListener("click", openAnnotator);
+  $("#btn-close-annotator").addEventListener("click", closeAnnotator);
+  $("#annotator-backdrop").addEventListener("click", closeAnnotator);
+
+  $$(".ann-tool").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $$(".ann-tool").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      ANN.tool = btn.dataset.annTool;
+    });
+  });
+
+  $("#ann-color").addEventListener("change", (e) => {
+    ANN.color = e.target.value;
+  });
+
+  $("#ann-grid").addEventListener("change", updateAnnGridOverlay);
+
+  $("#btn-ann-undo").addEventListener("click", annUndo);
+  $("#btn-ann-redo").addEventListener("click", annRedo);
+  $("#btn-ann-clear").addEventListener("click", () => {
+    if (ANN.marks.length === 0) return;
+    if (!window.confirm(`Remove all ${ANN.marks.length} marks? (undoable via Undo)`)) return;
+    annPushHistory(); // Clear is undoable via Undo (not pushed to redo)
+    ANN.marks = [];
+    renderAnnAll();
+    renderAnnComments();
+  });
+  $("#btn-ann-save").addEventListener("click", saveAnnotations);
+
+  // Resize observer keeps overlay exactly on the image
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => {
+      if (ANN.open) {
+        annSizeOverlayToImage();
+        updateAnnGridOverlay();
+        renderAnnAll();
+      }
+    });
+    ro.observe(document.querySelector(".annotator-stage"));
+  }
+  window.addEventListener("resize", () => {
+    if (ANN.open) {
+      annSizeOverlayToImage();
+      updateAnnGridOverlay();
+      renderAnnAll();
+    }
+  });
+
+  // Drawing interactions on the SVG layer
+  const svg = $("#ann-svg");
+  const getPt = (e) => {
+    const r = ANN.baseImgEl.getBoundingClientRect();
+    return annCssToPt(e.clientX - r.left, e.clientY - r.top);
+  };
+
+  svg.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    if (ANN.marks.length >= 50) {
+      showToast("Max 50 marks reached", true);
+      return;
+    }
+    e.preventDefault();
+    svg.setPointerCapture(e.pointerId);
+    const p = getPt(e);
+    ANN.drawing = true;
+    if (ANN.tool === "box" || ANN.tool === "arrow") {
+      ANN.draft = { tool: ANN.tool, color: ANN.color, a: p, b: p };
+    } else if (ANN.tool === "freehand") {
+      ANN.draft = { tool: "freehand", color: ANN.color, pts: [p] };
+    } else if (ANN.tool === "pin") {
+      annPushHistory();
+      ANN.pinCounter += 1;
+      ANN.marks.push({ tool: "pin", at_pt: p, color: ANN.color, comment: "", pinNum: ANN.pinCounter });
+      ANN.draft = null;
+      renderAnnAll();
+      renderAnnComments();
+      const items = document.querySelectorAll("#ann-comments-list textarea");
+      items[items.length - 1]?.focus();
+    }
+  });
+
+  svg.addEventListener("pointermove", (e) => {
+    if (!ANN.drawing || !ANN.draft) return;
+    const p = getPt(e);
+    if (ANN.draft.tool === "freehand") {
+      // Sample: skip point if < 1.5 pt from last (caps ~500 points naturally)
+      const last = ANN.draft.pts[ANN.draft.pts.length - 1];
+      if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 1.5) {
+        if (ANN.draft.pts.length < 500) ANN.draft.pts.push(p);
+      }
+    } else {
+      ANN.draft.b = p;
+    }
+    renderAnnAll();
+  });
+
+  const finishDraw = () => {
+    if (!ANN.drawing || !ANN.draft) return;
+    ANN.drawing = false;
+    const final = annDraftToFinal(ANN.draft);
+    ANN.draft = null;
+    if (final) {
+      annPushHistory();
+      ANN.marks.push(final);
+    }
+    renderAnnAll();
+    renderAnnComments();
+  };
+
+  svg.addEventListener("pointerup", finishDraw);
+  svg.addEventListener("pointercancel", () => {
+    ANN.drawing = false;
+    ANN.draft = null;
+    renderAnnAll();
+  });
+
+  // Keyboard shortcuts: R/A/P for tools, # for pin, ⌘Z undo, ⇧⌘Z redo, Esc close
+  document.addEventListener("keydown", (e) => {
+    if (!ANN.open) return;
+    if (e.key === "Escape") {
+      closeAnnotator();
+      return;
+    }
+    if (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+    const keyMap = { r: "box", a: "arrow", p: "freehand" };
+    const k = e.key.toLowerCase();
+    if (keyMap[k]) {
+      ANN.tool = keyMap[k];
+      $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === ANN.tool));
+    } else if (k === "#") {
+      ANN.tool = "pin";
+      $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === "pin"));
+    } else if ((e.metaKey || e.ctrlKey) && k === "z") {
+      e.preventDefault();
+      if (e.shiftKey) annRedo();
+      else annUndo();
+    }
+  });
 }
 
 function streamRunEvents(runId, ui, onFinished, opts = {}) {
@@ -2528,6 +3146,7 @@ function wireEvents() {
   });
 }
 
+wireAnnotator();
 wireEvents();
 loadInitialState()
   .then(() => fetchLlmModelsIfEnabled())
