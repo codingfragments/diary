@@ -1124,8 +1124,23 @@ function renderRequests() {
       },
     });
 
+    const deleteBtn = el("button", {
+      class: "btn danger small",
+      text: "Delete",
+      disabled: r.status === "running",
+      onclick: async () => {
+        const res = await fetch(`/api/requests/${r.id}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) showToast(data.error || "Could not delete request", true);
+        else {
+          showToast("Request removed");
+          await refreshRequests();
+        }
+      },
+    });
+
     if (!state.studio.llmEnabled) {
-      cardChildren.push(el("div", { class: "inline-meta" }, [copyBtn]));
+      cardChildren.push(el("div", { class: "inline-meta" }, [copyBtn, deleteBtn]));
     } else {
       const followIn = el("input", { type: "text", placeholder: "Follow-up refinement prompt for next iteration..." });
       const runBtn = el("button", {
@@ -1205,6 +1220,7 @@ function renderRequests() {
           runBtn,
           copyBtn,
           ...(r.iterations.length > 0 ? [acceptBtn, revertBtn] : []),
+          deleteBtn,
         ]),
       );
     }

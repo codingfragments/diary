@@ -515,6 +515,13 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
         body: JSON.stringify({ mode: "pi", model: "", thinking: "low", gatewayUrl: "https://a.test/v1", apiKeyEnv: "OPENAI_API_KEY", timeoutMs: 60000 }),
       });
       expect(cfgAttempt.status).toBe(403);
+
+      // DELETE /api/requests/:id removes request and cleans up inbox .md/.json files
+      const delOk = await fetch(`${offUrl}/api/requests/${data.request.id}`, { method: "DELETE" });
+      expect(delOk.status).toBe(200);
+      expect(await Bun.file(data.request.savedPath).exists()).toBe(false);
+      const delAgain = await fetch(`${offUrl}/api/requests/${data.request.id}`, { method: "DELETE" });
+      expect(delAgain.status).toBe(404);
     } finally {
       offSrv.stop(true);
     }
@@ -792,6 +799,11 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       const rev = await fetch(`${url}/api/requests/${reqId}/revert`, { method: "POST" });
       expect(rev.status).toBe(200);
       expect(await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8")).toBe(origNotes);
+
+      // Deleting the failed/reverted request cleans up backups and previews too
+      const del = await fetch(`${url}/api/requests/${reqId}`, { method: "DELETE" });
+      expect(del.status).toBe(200);
+      expect(await Bun.file(path.join(fixtureRoot, "studio", "backups", reqId, "snapshot.json")).exists()).toBe(false);
     } finally {
       srv.stop(true);
       failGw.stop(true);

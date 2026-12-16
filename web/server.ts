@@ -297,6 +297,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
   const withStoreLock = createKeyedMutex();
 
   let workspaceBusy = false;
+  let activeLlmRequestId: string | null = null;
   let buildBusy = false;
   let cachedPiModels: string[] | null = null;
   let llmConfigLoaded = false;
@@ -1255,6 +1256,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           if (!currentReq) return jsonRes({ error: "Request not found" }, 404);
 
           const run = createLiveRun("llm");
+          activeLlmRequestId = currentReq.id;
           handedOff = true;
 
           void (async () => {
@@ -1433,6 +1435,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             } finally {
               await rm(iterPreBackupDir, { recursive: true, force: true }).catch(() => undefined);
               // Single lock release AFTER all async cleanup, BEFORE terminal SSE event
+              activeLlmRequestId = null;
               workspaceBusy = false;
             }
             emitRunEvent(run, terminalEvent);
@@ -1442,6 +1445,45 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         } finally {
           if (!handedOff) workspaceBusy = false;
         }
+      }
+
+      const deleteReqMatch = pathname.match(/^\/api\/requests\/([^/]+)$/);
+      if (req.method === "DELETE" && deleteReqMatch) {
+        const reqId = deleteReqMatch[1]!;
+        if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
+
+        const delResult = await withStoreLock(requestsPath, async () => {
+          const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+          const idx = list.findIndex((r) => r.id === reqId);
+          if (idx === -1) return { status: 404 as const, error: "Request not found" };
+          const target = list[idx]!;
+          if (activeLlmRequestId === reqId) {
+            return { status: 409 as const, error: "Cannot delete a request while it is actively running; cancel it first" };
+          }
+          list.splice(idx, 1);
+          await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+          return { status: 200 as const, removed: target };
+        });
+
+        if (delResult.status !== 200) return jsonRes({ error: delResult.error }, delResult.status);
+
+        // Clean up request's backup dir, preview PNGs, and inbox copies best-effort
+        await rm(path.join(backupsDir, reqId), { recursive: true, force: true }).catch(() => undefined);
+        try {
+          const prevs = await readdir(previewsDir);
+          await Promise.all(
+            prevs
+              .filter((f) => f.startsWith(`${reqId}-`) && f.endsWith(".png"))
+              .map((f) => rm(path.join(previewsDir, f), { force: true })),
+          );
+        } catch {
+          // ignore if previewsDir does not exist
+        }
+        await Promise.all([
+          rm(path.join(inboxRequestsDir, `${reqId}.md`), { force: true }).catch(() => undefined),
+          rm(path.join(inboxRequestsDir, `${reqId}.json`), { force: true }).catch(() => undefined),
+        ]);
+        return jsonRes({ ok: true, deleted: reqId });
       }
 
       const acceptMatch = pathname.match(/^\/api\/requests\/([^/]+)\/accept$/);
