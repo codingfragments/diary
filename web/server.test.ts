@@ -278,6 +278,49 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(new TextDecoder("latin1").decode((await dl.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
   }, 90_000);
 
+  test("resizeProjectsCount / resizeAreasCount preserve detached area links across interleaved shrink & restore", async () => {
+    const appSrc = await readFile(path.join(SRC_REPO, "web", "public", "app.js"), "utf8");
+    const cfg = await loadFixtureConfig();
+    const sandbox = {
+      state: { config: cfg, stashedProjects: [], stashedAreas: [], detachedAreaLinks: {} as Record<string, string> },
+      pad2: (n: number) => String(n).padStart(2, "0"),
+      renderProjectsEditor: () => {},
+      renderAreasEditor: () => {},
+      renderGroupedSections: () => {},
+      markDirty: () => {},
+    };
+    const fnMatch = appSrc.match(/function resizeProjectsCount[\s\S]*?function renderCustomPages/);
+    expect(fnMatch).toBeTruthy();
+    const code = fnMatch![0].replace(/function renderCustomPages$/, "");
+    const runner = new Function(
+      "state",
+      "pad2",
+      "renderProjectsEditor",
+      "renderAreasEditor",
+      "renderGroupedSections",
+      "markDirty",
+      `${code}; return { resizeProjectsCount, resizeAreasCount };`,
+    );
+    const { resizeProjectsCount, resizeAreasCount } = runner(
+      sandbox.state,
+      sandbox.pad2,
+      sandbox.renderProjectsEditor,
+      sandbox.renderAreasEditor,
+      sandbox.renderGroupedSections,
+      sandbox.markDirty,
+    );
+    // Blank input ignored (no wipe)
+    resizeProjectsCount("", null);
+    expect(sandbox.state.config.projects.items.length).toBe(6);
+    // Exact sequence: Projects 6->5, Areas 5->3, Projects 5->6, Areas 3->5 -> Project 06 recovers Area 04
+    resizeProjectsCount("5", null);
+    resizeAreasCount("3", null);
+    resizeProjectsCount("6", null);
+    resizeAreasCount("5", null);
+    const p6 = sandbox.state.config.projects.items.find((p) => p.slug === "06");
+    expect(p6?.area).toBe("04");
+  });
+
   test("malformed feedback JSON store returns 500 rather than silently wiping", async () => {
     const fbPath = path.join(fixtureRoot, "studio", "feedback.json");
     const backup = await readFile(fbPath, "utf8").catch(() => null);

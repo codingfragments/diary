@@ -32,6 +32,7 @@ const state = {
   previewAbort: null,
   stashedProjects: [],
   stashedAreas: [],
+  detachedAreaLinks: {}, // projectSlug -> areaSlug remembered whenever an area is temporarily removed
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -467,7 +468,13 @@ function resizeProjectsCount(rawValue, inputEl) {
       if (state.stashedProjects.length > 0) {
         const restored = state.stashedProjects.shift();
         if (!used.has(restored.slug)) {
-          if (restored.area && !validAreas.has(restored.area)) restored.area = null;
+          if (restored.area && !validAreas.has(restored.area)) {
+            state.detachedAreaLinks[restored.slug] = restored.area;
+            restored.area = null;
+          } else if (!restored.area && state.detachedAreaLinks[restored.slug] && validAreas.has(state.detachedAreaLinks[restored.slug])) {
+            restored.area = state.detachedAreaLinks[restored.slug];
+            delete state.detachedAreaLinks[restored.slug];
+          }
           used.add(restored.slug);
           items.push(restored);
           continue;
@@ -503,26 +510,27 @@ function resizeAreasCount(rawValue, inputEl) {
   if (desired < items.length) {
     const removed = items.splice(desired);
     const removedSlugs = new Set(removed.map((a) => a.slug));
-    const affectedProjects = [];
-    for (const p of state.config.projects.items) {
+    for (const p of [...state.config.projects.items, ...state.stashedProjects]) {
       if (p.area && removedSlugs.has(p.area)) {
-        affectedProjects.push({ slug: p.slug, area: p.area });
+        state.detachedAreaLinks[p.slug] = p.area;
         p.area = null;
       }
     }
-    state.stashedAreas.unshift(...removed.map((a) => ({ area: a, affectedProjects: affectedProjects.filter((ap) => ap.area === a.slug) })));
+    state.stashedAreas.unshift(...removed);
   } else {
     const used = new Set(items.map((a) => a.slug));
     let n = items.length + 1;
     while (items.length < desired) {
       if (state.stashedAreas.length > 0) {
-        const entry = state.stashedAreas.shift();
-        if (!used.has(entry.area.slug)) {
-          used.add(entry.area.slug);
-          items.push(entry.area);
-          for (const ap of entry.affectedProjects) {
-            const proj = state.config.projects.items.find((p) => p.slug === ap.slug);
-            if (proj && !proj.area) proj.area = ap.area;
+        const restoredArea = state.stashedAreas.shift();
+        if (!used.has(restoredArea.slug)) {
+          used.add(restoredArea.slug);
+          items.push(restoredArea);
+          for (const p of [...state.config.projects.items, ...state.stashedProjects]) {
+            if (!p.area && state.detachedAreaLinks[p.slug] === restoredArea.slug) {
+              p.area = restoredArea.slug;
+              delete state.detachedAreaLinks[p.slug];
+            }
           }
           continue;
         }
