@@ -27,7 +27,14 @@ export async function renderTypstContactSheet(
     const pdfOut = path.join(tmpDir, "sheet.pdf");
     const pngPrefix = path.join(tmpDir, "sheet");
 
+    // One SHARED 60-second deadline across typst + pdftoppm (matching the former single montage timeout)
+    const deadline = Date.now() + 60_000;
+
     const runWithAbort = async (argv: string[]) => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return { exitCode: 124, stderr: "Contact-sheet budget expired before launch", aborted: true };
+      }
       const proc = Bun.spawn(argv, { cwd: tmpDir, stdout: "pipe", stderr: "pipe" });
       let aborted = false;
       let timedOut = false;
@@ -39,14 +46,12 @@ export async function renderTypstContactSheet(
       };
       if (signal?.aborted) onAbort();
       else signal?.addEventListener("abort", onAbort, { once: true });
-      // One SHARED 60-second deadline across typst + pdftoppm (matching the former single montage timeout)
-      const deadline = Date.now() + 60_000;
       const timer = setTimeout(() => {
         timedOut = true;
         try {
           proc.kill("SIGTERM");
         } catch {}
-      }, Math.max(1000, deadline - Date.now()));
+      }, remaining);
       const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
