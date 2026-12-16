@@ -74,3 +74,35 @@ justfile               renders all profiles, sampler, manifest parity, PNG previ
 - Visual changes allowed if the manifest check passes.
 - New projects go into reserved spare pages, never inserted.
 - Re-render, verify manifest, replace the PDF on the device only if the device keeps annotations by page index. Test this once with a throwaway copy first.
+
+## Long-Term Roadmap (M1 to M4)
+
+Agreed architectural decisions:
+- Single local user home: `~/.local/cf-diary/` (overrideable via `CF_DIARY_HOME` or `--data-dir`) for configs, profiles, private templates, graphical annotations, requests, builds, and feedback.
+- Distribution: publish GitHub Release tarballs via GitHub Actions feeding both Homebrew (`codingfragments/homebrew-tap`) and Mise (`github:codingfragments/diary`).
+- Graphical revisions: explicit versioned private templates (`v1`, `v2`, `v3`) stored in `~/.local/cf-diary/templates/` shadowing read-only built-ins.
+
+### M1: User Data Home & Template Overlay
+
+- [ ] Decouple read-only bundled defaults from writable `~/.local/cf-diary/` (`configs/`, `profiles/`, `templates/`, `annotations/`, `requests/`, `builds/`, `feedback.json`, `studio.json`)
+- [ ] Add ephemeral Typst build overlay so `~/.local/cf-diary/templates/` shadows built-in templates cleanly without touching installed assets
+- [ ] Support named config switching in Studio (e.g. `2027.yaml`, `work-2027.yaml`) and 1-click reset of any private template back to built-in default
+- [ ] Add unified `cf-diary` CLI entry point (`cf-diary studio`, `cf-diary build`, `cf-diary init`, `cf-diary doctor`)
+
+### M2: CI, GitHub Actions Releases, Homebrew & Mise
+
+- [ ] Bundle Poppins and Noto Sans Mono fonts in release artifacts and pass `--font-path` to `typst compile`
+- [ ] Replace ImageMagick `montage` contact sheets with a native Typst contact-sheet page so runtime dependencies shrink to `typst` and `poppler`
+- [ ] Add `.github/workflows/ci.yml` running `just check` on every PR and push to `main`
+- [ ] Add `.github/workflows/release.yml` on `v*` tags: `bun build --compile` multi-arch binaries (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`), `.tar.gz` archives + `SHA256SUMS.txt` on GitHub Releases (Mise compatible), and automated formula bump PR to `codingfragments/homebrew-tap`
+
+### M3: Graphical Page Annotator Popup
+
+- [ ] Add an "Annotate & Adjust" popup modal on any live page preview with optional 10 mm grid and `pt` ruler overlay
+- [ ] Implement HTML5 Canvas / SVG marking tools: Rectangle/Region box, Arrow, Freehand pen, and Numbered comment pins (`#1`, `#2`, `#3`) paired with a sidebar comment list (plus Undo, Redo, color picker, Clear)
+- [ ] Map all canvas drawings 1:1 into exact `460.8 x 614.4 pt` Typst coordinates and export `annotated.png` + `annotations.json` to `~/.local/cf-diary/annotations/<id>/` (and to `~/.local/cf-diary/requests/` when LLM is disabled)
+
+### M4: Vision LLM Loop & Explicit Template Versioning
+
+- [ ] Feed both `annotated.png` (multimodal vision input) and exact `pt`-coordinate `annotations.json` into both bare `pi` headless and Direct AI Gateway HTTP (`image_url`) runners
+- [ ] Save each generated revision as an explicit versioned private template (`v1`, `v2`, `v3`) in `~/.local/cf-diary/templates/` with version metadata, side-by-side comparison, active version switcher, and rollback to earlier versions or built-in default

@@ -88,6 +88,12 @@ Page order and page count stay identical across profiles.
 - Replace editable starter names in `config/2027.yaml` (6 projects, 5 areas) and add any personal fixed dates before `v2027.0` freeze.
 - Whether Manta's bottom page bar is normally kept visible (currently assumed visible, with footer at y = 570 to 584 pt).
 
+## Long-term architecture decisions
+
+- **Single local user home (`~/.local/cf-diary/`):** stores personal `configs/`, `profiles/`, private `templates/`, `annotations/`, `requests/`, `builds/`, and `feedback.json`, overriding read-only bundled defaults via an ephemeral Typst overlay so `brew`/`mise` upgrades never overwrite user data.
+- **Distribution:** GitHub Actions builds compiled multi-arch `cf-diary` binaries + bundled fonts/templates into GitHub Releases, feeding both Mise (`github:codingfragments/diary`) and Homebrew (`codingfragments/homebrew-tap`).
+- **Graphical page annotator:** interactive popup canvas (boxes, arrows, freehand sketches, numbered comment pins) exports composite `annotated.png` + exact `460.8 x 614.4 pt` coordinates into Vision LLM runners to create explicit versioned private templates (`v1`, `v2`, `v3`).
+
 ## Sources
 
 - [Supernote: help me choose](https://supernote.com/pages/help-me-choose-supernote)
