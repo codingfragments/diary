@@ -159,7 +159,12 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
     projects: {
       notes_per_item: projs.notes_per_item ?? 0,
       spares: projs.spares ?? 0,
-      items: Array.isArray(projs.items) ? projs.items : [],
+      items: Array.isArray(projs.items)
+        ? projs.items.map((p: any) => ({
+            ...p,
+            title: typeof p?.title === "string" ? p.title : "",
+          }))
+        : [],
     },
     areas: {
       notes_per_item: areas.notes_per_item ?? 0,
@@ -393,15 +398,15 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
     errors.push("Total areas (active + spares) must be <= 20 to preserve 7 mm index tap targets");
   }
 
-  // Validate projects
+  // Validate projects (empty titles are allowed so slots can be hand-titled on the tablet)
   const projSlugs = new Set<string>();
   for (const [i, p] of c.projects.items.entries()) {
     if (!isValidSlug(p.slug)) errors.push(`projects.items[${i}].slug '${p.slug}' must match [a-z0-9-]`);
     if (p.slug?.startsWith("spare-")) errors.push(`projects.items[${i}].slug cannot start with reserved prefix 'spare-'`);
     if (projSlugs.has(p.slug)) errors.push(`Duplicate project slug: '${p.slug}'`);
     projSlugs.add(p.slug);
-    if (!p.title || typeof p.title !== "string" || !p.title.trim()) {
-      errors.push(`projects.items[${i}].title must be non-empty`);
+    if (typeof p.title !== "string" || p.title.length > 120) {
+      errors.push(`projects.items[${i}].title must be a string (max 120 chars)`);
     }
     if (p.area && !areaSlugs.has(p.area)) {
       errors.push(`projects.items[${i}].area '${p.area}' does not match any active area slug`);

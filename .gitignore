@@ -7,3 +7,6 @@ studio/tmp/
 studio/builds/
 studio/backups/
 studio/previews/
+studio/requests.json
+studio/feedback.json
+studio/llm-config.json

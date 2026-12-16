@@ -145,21 +145,24 @@
   let id = lbl-project-note(slot.slug, n)
   let prev = if n > 1 { lbl-project-note(slot.slug, n - 1) } else { plbl }
   let next = if n < proj-notes-n { lbl-project-note(slot.slug, n + 1) } else { none }
+  let raw-title = slot.at("title", default: "").trim()
+  let disp-title = if raw-title != "" { raw-title } else { "Project " + pad2(slot.num) }
+  let short-crumb = if raw-title != "" { raw-title } else { "P" + pad2(slot.num) }
   notes-page(
     prof,
     cfg,
     page-id: id,
     kicker: "Project Notes · " + str(n) + " / " + str(n-max),
-    title: slot.title,
+    title: disp-title,
     style: "dotted",
     owner-label: plbl,
-    owner-title: slot.title,
+    owner-title: short-crumb,
     prev-lbl: prev,
     next-lbl: next,
     crumbs: (
       (str(year), lbl-year(year)),
       ("Projects", lbl-projects()),
-      (slot.title, plbl),
+      (short-crumb, plbl),
       ("Notes " + str(n), id),
     ),
     right-counter: "P" + pad2(slot.num) + " · N" + str(n),

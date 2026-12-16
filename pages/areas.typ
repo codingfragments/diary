@@ -101,15 +101,11 @@
             mono(prof, size: 7.5pt, weight: "bold", color: if sl.is_spare { "line" } else { "mid" })[#pad2(sl.num)]
           ))
         ),
-        safe-link(albl, available,
-          box(width: col-area, height: row-h, inset: (right: 8pt), align(left + horizon,
-            if sl.is_spare {
-              mono(prof, size: 7pt, color: "line")[#sl.title]
-            } else {
-              sans(prof, size: 10pt, weight: "medium", color: "ink")[#sl.title]
-            }
-          ))
-        ),
+        box(width: col-area, height: row-h, inset: (right: 8pt), align(left + horizon,
+          if not sl.is_spare {
+            sans(prof, size: 10pt, weight: "medium", color: "ink")[#sl.title]
+          }
+        )),
         box(width: col-focus, height: row-h),
         box(width: col-notes, height: row-h, align(right + horizon,
           stack(dir: ltr, spacing: 4pt,
@@ -231,7 +227,9 @@
           columns: (1fr, 1fr, 1fr),
           column-gutter: 6pt,
           row-gutter: 6pt,
-          ..shown-projs.map(p =>
+          ..shown-projs.map(p => {
+            let p-title = p.at("title", default: "").trim()
+            let chip-lbl = if p-title != "" { p-title } else { "Project " + p.slug }
             safe-link(lbl-project(p.slug), available,
               box(
                 width: 100%,
@@ -239,10 +237,10 @@
                 inset: (x: 6pt),
                 radius: 4.5pt,
                 stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "accent"),
-                align(center + horizon, mono(prof, size: 6.4pt, weight: "bold", color: "accent")[#p.title ›])
+                align(center + horizon, mono(prof, size: 6.4pt, weight: "bold", color: "accent")[#chip-lbl ›])
               )
             )
-          )
+          })
         )
       )
     )

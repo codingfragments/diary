@@ -35,6 +35,7 @@
   next-lbl,
   day-events,
   action-pill: none,
+  notes-mode: false,
   available: none,
 ) = {
   let pw = p-pt(prof.page.width_pt)
@@ -84,7 +85,7 @@
   }
 
   // Week strip (header right, respecting week_start)
-  week-strip(prof, winfo.days, d, winfo.iso_week, wlbl, year: year, week-start: ws, available: available)
+  week-strip(prof, winfo.days, d, winfo.iso_week, wlbl, year: year, week-start: ws, notes-mode: notes-mode, available: available)
 
   // Optional right-aligned 20 pt (7 mm) action pill below week strip ("Notes >" or "< Day")
   if action-pill != none {
@@ -435,8 +436,12 @@
 
   let prev-d = d - duration(days: 1)
   let next-d = d + duration(days: 1)
-  let prev-lbl = if prev-d.year() == year { lbl-day(prev-d) } else { none }
-  let next-lbl = if next-d.year() == year { lbl-day(next-d) } else { none }
+  let prev-lbl = if prev-d.year() == year {
+    if prev-d.weekday() <= 5 { lbl-day-notes(prev-d) } else { lbl-day(prev-d) }
+  } else { none }
+  let next-lbl = if next-d.year() == year {
+    if next-d.weekday() <= 5 { lbl-day-notes(next-d) } else { lbl-day(next-d) }
+  } else { none }
 
   let date-key = iso-date(d)
   let day-events = holidays-by-date.at(date-key, default: ())
@@ -455,6 +460,7 @@
   day-header(
     prof, cfg, d, winfo, wlbl, doy, diy, prev-lbl, next-lbl, day-events,
     action-pill: ("‹ Day", dlbl),
+    notes-mode: true,
     available: available,
   )
 

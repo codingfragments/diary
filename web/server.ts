@@ -1,6 +1,7 @@
 // Diary 2027 Studio — Local Bun web server for interactive config, page picking,
-// live Typst preview, iterative LLM page studio, feedback tracking, and PDF downloads.
-// Binds strictly to 127.0.0.1.
+// live Typst preview, offline request inbox (~/.local/cf-diary), optional configurable LLM loop
+// (bare `pi` via AI Gateway or Direct OpenAI-compatible Gateway HTTP), SSE live logs & progress,
+// feedback tracking, and PDF downloads. Binds strictly to 127.0.0.1.
 
 import { mkdir, readdir, readFile, rename, rm, stat, copyFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -15,6 +16,15 @@ import {
   validateProfile,
   type PlannerConfig,
 } from "./config-utils.ts";
+import {
+  CLI_USAGE,
+  defaultStudioCliConfig,
+  parseStudioCliArgs,
+  validateLlmConfig,
+  type LlmRunnerConfig,
+  type StudioCliConfig,
+} from "./cli-config.ts";
+import { listAvailablePiModels, runLlmRequest } from "./llm-runner.ts";
 
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SAFE_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -56,7 +66,8 @@ export interface PageRequest {
   title: string;
   prompt: string;
   profile: "manta" | "rmpro";
-  status: "draft" | "running" | "preview_ready" | "applied" | "reverted" | "failed";
+  status: "draft" | "saved" | "running" | "preview_ready" | "applied" | "reverted" | "failed" | "cancelled";
+  savedPath: string | null;
   beforePreviewUrl: string | null;
   iterations: LlmIteration[];
 }
@@ -84,29 +95,66 @@ export interface BuildRecord {
 
 interface RequestSnapshot {
   trackedRoots: string[];
-  beforeHashes: Record<string, string>; // relPath -> sha256
-  touchedFiles: string[];               // files created or modified by this request
-  afterHashes: Record<string, string>;  // relPath -> sha256 after last iteration of this request
+  beforeHashes: Record<string, string>;
+  touchedFiles: string[];
+  afterHashes: Record<string, string>;
+}
+
+interface RunEvent {
+  type: "progress" | "log" | "done" | "error";
+  ts: string;
+  pct?: number;
+  stage?: string;
+  line?: string;
+  payload?: unknown;
+  error?: string;
+}
+
+interface LiveRun {
+  id: string;
+  kind: "llm" | "build";
+  startedAt: number;
+  pct: number;
+  stage: string;
+  events: RunEvent[];
+  finalizing: boolean;
+  done: boolean;
+  abortController: AbortController;
+  subscribers: Set<(ev: RunEvent) => void>;
 }
 
 async function runCmd(
   argv: string[],
   cwd: string,
   timeoutMs = 180_000,
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  signal?: AbortSignal,
+): Promise<{ exitCode: number; stdout: string; stderr: string; aborted: boolean }> {
   const proc = Bun.spawn(argv, {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
   });
   let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
+  let aborted = false;
+
+  const killProc = () => {
     try {
-      proc.kill();
+      proc.kill("SIGTERM");
     } catch {
       // ignore
     }
+  };
+
+  const onAbort = () => {
+    aborted = true;
+    killProc();
+  };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    killProc();
   }, timeoutMs);
 
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -115,10 +163,12 @@ async function runCmd(
     proc.exited,
   ]);
   clearTimeout(timer);
+  signal?.removeEventListener("abort", onAbort);
   return {
-    exitCode: timedOut ? 124 : exitCode,
+    exitCode: aborted ? 130 : timedOut ? 124 : exitCode,
     stdout,
     stderr: timedOut ? `${stderr}\nCommand timed out after ${timeoutMs}ms` : stderr,
+    aborted,
   };
 }
 
@@ -129,7 +179,6 @@ async function atomicWrite(filePath: string, content: string): Promise<void> {
   await rename(tmp, filePath);
 }
 
-// Strict JSON reader: returns fallback ONLY on ENOENT, throws on malformed JSON or I/O errors.
 async function readJsonStore<T>(filePath: string, fallback: T): Promise<T> {
   try {
     const raw = await readFile(filePath, "utf8");
@@ -199,7 +248,6 @@ async function listRelativeFiles(dir: string, base = ""): Promise<string[]> {
   return out;
 }
 
-// Per-key async promise queue for serializing JSON read-modify-write stores without losing updates.
 function createKeyedMutex() {
   const chains = new Map<string, Promise<unknown>>();
   return async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -220,7 +268,20 @@ function createKeyedMutex() {
   };
 }
 
-export function createApp(repoRoot: string) {
+export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfig>) {
+  const baseCli = defaultStudioCliConfig();
+  const cli: StudioCliConfig = {
+    ...baseCli,
+    ...cliOverride,
+    llm: {
+      ...baseCli.llm,
+      ...(cliOverride?.llm ?? {}),
+    },
+    cliLlmOverrides: {
+      ...(cliOverride?.cliLlmOverrides ?? (cliOverride?.llm ? cliOverride.llm : {})),
+    },
+  };
+
   const publicDir = path.resolve(repoRoot, "web", "public");
   const studioDir = path.resolve(repoRoot, "studio");
   const tmpDir = path.join(studioDir, "tmp");
@@ -229,13 +290,63 @@ export function createApp(repoRoot: string) {
   const backupsDir = path.join(studioDir, "backups");
   const feedbackPath = path.join(studioDir, "feedback.json");
   const requestsPath = path.join(studioDir, "requests.json");
+  const llmConfigPath = path.join(studioDir, "llm-config.json");
   const configPath = path.join(repoRoot, "config", "2027.yaml");
+  const inboxRequestsDir = path.join(cli.inboxDir, "requests");
 
   const withStoreLock = createKeyedMutex();
 
-  // Synchronous non-reentrant workspace locks (acquired before any await, released in finally).
-  let workspaceBusy = false; // covers LLM runs, reverts, config/profile writes
+  let workspaceBusy = false;
+  let activeLlmRequestId: string | null = null;
   let buildBusy = false;
+  let cachedPiModels: string[] | null = null;
+  let llmConfigLoaded = false;
+  let activeLlmConfig: LlmRunnerConfig = { ...cli.llm };
+
+  const runs = new Map<string, LiveRun>();
+
+  function createLiveRun(kind: "llm" | "build"): LiveRun {
+    // Prune oldest completed runs if > 30
+    if (runs.size > 30) {
+      for (const [k, v] of runs) {
+        if (v.done) {
+          runs.delete(k);
+          if (runs.size <= 24) break;
+        }
+      }
+    }
+    const id = `run-${kind}-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
+    const run: LiveRun = {
+      id,
+      kind,
+      startedAt: Date.now(),
+      pct: 0,
+      stage: "Starting...",
+      events: [],
+      finalizing: false,
+      done: false,
+      abortController: new AbortController(),
+      subscribers: new Set(),
+    };
+    runs.set(id, run);
+    return run;
+  }
+
+  function emitRunEvent(run: LiveRun, ev: Omit<RunEvent, "ts">) {
+    const full: RunEvent = { ...ev, ts: new Date().toISOString() };
+    if (typeof ev.pct === "number") run.pct = ev.pct;
+    if (typeof ev.stage === "string") run.stage = ev.stage;
+    if (ev.type === "done" || ev.type === "error") run.done = true;
+    run.events.push(full);
+    if (run.events.length > 400) run.events.shift();
+    for (const sub of run.subscribers) {
+      try {
+        sub(full);
+      } catch {
+        // ignore closed subscriber
+      }
+    }
+  }
 
   async function ensureStudioDirs() {
     await Promise.all([
@@ -243,7 +354,53 @@ export function createApp(repoRoot: string) {
       mkdir(buildsDir, { recursive: true }),
       mkdir(previewsDir, { recursive: true }),
       mkdir(backupsDir, { recursive: true }),
+      mkdir(inboxRequestsDir, { recursive: true }),
     ]);
+  }
+
+  async function loadPersistedLlmConfig(): Promise<LlmRunnerConfig> {
+    if (llmConfigLoaded) return activeLlmConfig;
+    llmConfigLoaded = true;
+    try {
+      const saved = await readJsonStore<LlmRunnerConfig | null>(llmConfigPath, null);
+      if (saved) {
+        // Merge: persisted studio/llm-config.json underneath explicitly passed CLI flags
+        const merged = { ...saved, ...cli.cliLlmOverrides };
+        const checked = validateLlmConfig(merged);
+        if (checked.ok) activeLlmConfig = checked.config;
+      }
+    } catch {
+      // keep active CLI config
+    }
+    return activeLlmConfig;
+  }
+
+  // Persist every page request cleanly to <inboxDir>/requests/<id>.md and <id>.json
+  async function saveRequestToInbox(item: PageRequest): Promise<string> {
+    await mkdir(inboxRequestsDir, { recursive: true });
+    const pageMeta = PAGE_CATALOG.find((p) => p.id === item.targetPage);
+    const mdLines = [
+      `# ${item.title}`,
+      "",
+      `- **Request ID:** \`${item.id}\``,
+      `- **Kind:** ${item.kind}`,
+      `- **Target Page:** \`${item.targetPage}\`${pageMeta ? ` (\`${pageMeta.file}\`)` : ""}`,
+      `- **Profile:** ${item.profile}`,
+      `- **Created:** ${item.createdAt}`,
+      `- **Repo:** \`${repoRoot}\``,
+      "",
+      "## Instructions",
+      "",
+      item.prompt,
+      "",
+    ];
+    const mdPath = path.join(inboxRequestsDir, `${item.id}.md`);
+    const jsonPath = path.join(inboxRequestsDir, `${item.id}.json`);
+    await Promise.all([
+      atomicWrite(mdPath, mdLines.join("\n")),
+      atomicWrite(jsonPath, JSON.stringify(item, null, 2)),
+    ]);
+    return mdPath;
   }
 
   async function loadConfig(): Promise<PlannerConfig> {
@@ -267,7 +424,7 @@ export function createApp(repoRoot: string) {
         const meta = await readJsonStore<BuildRecord | null>(path.join(buildsDir, d.name, "meta.json"), null);
         if (meta) records.push(meta);
       } catch {
-        // skip corrupted partial build dir
+        // skip partial build dir
       }
     }
     records.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -354,8 +511,6 @@ export function createApp(repoRoot: string) {
     return hashes;
   }
 
-  // Capture per-iteration pre-run workspace hashes and back up any newly-seen pre-iteration files
-  // so only files actually changed DURING this iteration are attributed to this request.
   async function capturePreIterationState(reqId: string): Promise<{ snap: RequestSnapshot; iterPreHashes: Record<string, string> }> {
     const dest = path.join(backupsDir, reqId);
     const snapPath = path.join(dest, "snapshot.json");
@@ -378,9 +533,6 @@ export function createApp(repoRoot: string) {
     return { snap: existing, iterPreHashes };
   }
 
-  // Record ONLY files that changed between iterPreHashes and post-run hashes.
-  // For each newly-touched file, back up its pre-iteration content (from iterPreCopies) so revert restores it cleanly
-  // without ever absorbing unrelated user edits made between iterations.
   async function recordPostIterationChanges(
     reqId: string,
     snap: RequestSnapshot,
@@ -417,8 +569,6 @@ export function createApp(repoRoot: string) {
     return snap;
   }
 
-  // Safe scoped revert: only restores files touched by this request, and refuses (409) if any touched
-  // file was modified externally since this request's last iteration.
   async function revertRequestSnapshot(
     reqId: string,
   ): Promise<{ ok: true; restoredFiles: string[] } | { ok: false; status: number; error: string; conflicts?: string[] }> {
@@ -456,6 +606,234 @@ export function createApp(repoRoot: string) {
     return { ok: true, restoredFiles: snap.touchedFiles };
   }
 
+  // Shared PDF build execution used by both synchronous POST /api/build and streaming POST /api/build/start
+  async function executePdfBuild(
+    mode: "full" | "sampler",
+    profiles: string[],
+    cfgToUse: PlannerConfig,
+    onProgress?: (pct: number, stage: string, line?: string) => void,
+    signal?: AbortSignal,
+    onBeginFinalize?: () => void,
+  ): Promise<{ ok: true; build: BuildRecord } | { ok: false; status: number; error: string; log?: string }> {
+    const started = Date.now();
+    await ensureStudioDirs();
+    const buildId = `b-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${crypto.randomBytes(2).toString("hex")}`;
+    const bdir = path.join(buildsDir, buildId);
+    await mkdir(bdir, { recursive: true });
+    const buildCfgPath = path.join(bdir, "config.yaml");
+    await writeFile(buildCfgPath, Bun.YAML.stringify(cfgToUse, null, 2), "utf8");
+    const cfgRel = path.relative(repoRoot, buildCfgPath);
+
+    const logs: string[] = [];
+    const manifests: Record<string, Array<{ id: string; page: number }>> = {};
+    const linkCounts: Record<string, number> = {};
+    const artifacts: BuildArtifact[] = [];
+
+    onProgress?.(5, `Preparing ${mode} build (${profiles.join(", ")})...`, `Build ${buildId} started (${mode}, ${profiles.join(", ")})`);
+
+    const perProfWeight = 75 / profiles.length;
+
+    for (let idx = 0; idx < profiles.length; idx++) {
+      if (signal?.aborted) {
+        return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+      }
+      const prof = profiles[idx]!;
+      const basePct = 10 + Math.round(idx * perProfWeight);
+      const pdfName = `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
+      const pdfPath = path.join(bdir, pdfName);
+
+      onProgress?.(basePct, `Compiling ${prof} (${mode})...`, `typst compile --input profile=${prof} --input mode=${mode} planner.typ`);
+      const comp = await runCmd(
+        [
+          "typst",
+          "compile",
+          "--input",
+          `profile=${prof}`,
+          "--input",
+          `config=${cfgRel}`,
+          "--input",
+          `mode=${mode}`,
+          "planner.typ",
+          pdfPath,
+        ],
+        repoRoot,
+        180_000,
+        signal,
+      );
+      logs.push(`[typst compile ${prof}/${mode}] exit=${comp.exitCode}`);
+      if (comp.stderr.trim()) logs.push(comp.stderr.trim());
+      if (comp.aborted) {
+        return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+      }
+      if (comp.exitCode !== 0) {
+        return { ok: false, status: 500, error: `Typst compile failed for ${prof}`, log: logs.join("\n") };
+      }
+
+      onProgress?.(
+        basePct + Math.round(perProfWeight * 0.55),
+        `Extracting ${prof} manifest & counting links...`,
+        `Compiled ${pdfName} cleanly; extracting manifest...`,
+      );
+      const ev = await runCmd(
+        [
+          "typst",
+          "eval",
+          "query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))",
+          "--in",
+          "planner.typ",
+          "--input",
+          `profile=${prof}`,
+          "--input",
+          `config=${cfgRel}`,
+          "--input",
+          `mode=${mode}`,
+        ],
+        repoRoot,
+        60_000,
+        signal,
+      );
+      if (ev.aborted) {
+        return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+      }
+      if (ev.exitCode !== 0) {
+        return { ok: false, status: 500, error: `Manifest extraction failed for ${prof}`, log: ev.stderr };
+      }
+      const parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
+      manifests[prof] = parsedManifest;
+
+      const st = await stat(pdfPath);
+      linkCounts[prof] = await countPdfLinks(pdfPath);
+      onProgress?.(
+        basePct + Math.round(perProfWeight * 0.8),
+        `Verified ${prof} (${parsedManifest.length} pages, ${linkCounts[prof]} links)`,
+        `${prof}: ${parsedManifest.length} pages, ${linkCounts[prof]} links (${Math.round(st.size / 1024)} KB)`,
+      );
+
+      artifacts.push({
+        filename: pdfName,
+        label: `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} PDF (${mode})`,
+        sizeBytes: st.size,
+        url: `/api/builds/${buildId}/${pdfName}`,
+        kind: "pdf",
+      });
+
+      if (mode === "sampler") {
+        onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
+        const prevPrefix = path.join(bdir, `prev-${prof}`);
+        const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], repoRoot, 60_000, signal);
+        if (ppm.aborted || signal?.aborted) {
+          return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+        }
+        if (ppm.exitCode === 0) {
+          const prevFiles = (await readdir(bdir))
+            .filter((f) => f.startsWith(`prev-${prof}-`) && f.endsWith(".png"))
+            .sort()
+            .map((f) => path.join(bdir, f));
+          if (prevFiles.length > 0) {
+            const csName = `contact-sheet-${prof}.png`;
+            const csPath = path.join(bdir, csName);
+            const mont = await runCmd(
+              ["montage", ...prevFiles, "-tile", "4x", "-geometry", "360x+10+10", "-border", "1", "-bordercolor", "#cccccc", "-background", "#f5f5f5", csPath],
+              repoRoot,
+              60_000,
+              signal,
+            );
+            await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
+            if (mont.aborted || signal?.aborted) {
+              return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            }
+            if (mont.exitCode === 0) {
+              const csStat = await stat(csPath);
+              artifacts.push({
+                filename: csName,
+                label: `${prof === "manta" ? "Manta" : "Paper Pro"} Contact Sheet`,
+                sizeBytes: csStat.size,
+                url: `/api/builds/${buildId}/${csName}`,
+                kind: "png",
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (signal?.aborted) {
+      return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+    }
+
+    onProgress?.(90, "Verifying manifest invariants & profile parity...", "Checking manifest sequence, uniqueness, and profile parity...");
+
+    const firstProf = profiles[0]!;
+    const firstManifest = manifests[firstProf] ?? [];
+    if (firstManifest.length === 0) {
+      return { ok: false, status: 500, error: "Generated manifest is empty", log: logs.join("\n") };
+    }
+    const uniqueIds = new Set(firstManifest.map((x) => x.id));
+    if (uniqueIds.size !== firstManifest.length) {
+      return { ok: false, status: 500, error: "Duplicate page label detected in manifest", log: logs.join("\n") };
+    }
+    if (!firstManifest.every((x, i) => x.page === i + 1)) {
+      return { ok: false, status: 500, error: "Page numbering gap or overflow detected in manifest", log: logs.join("\n") };
+    }
+    if (mode === "full") {
+      const expectedTotal = computePageBreakdown(cfgToUse).total;
+      if (firstManifest.length !== expectedTotal) {
+        return {
+          ok: false,
+          status: 500,
+          error: `Full build produced ${firstManifest.length} pages, expected ${expectedTotal}`,
+          log: logs.join("\n"),
+        };
+      }
+    }
+
+    let parityOk = true;
+    const firstJson = JSON.stringify(firstManifest);
+    for (const prof of profiles.slice(1)) {
+      if (JSON.stringify(manifests[prof]) !== firstJson) {
+        parityOk = false;
+        logs.push(`ERROR: Manifest parity mismatch between ${firstProf} and ${prof}!`);
+      }
+    }
+    if (!parityOk) {
+      return { ok: false, status: 500, error: "Profile manifest parity mismatch (Manta != Paper Pro)", log: logs.join("\n") };
+    }
+
+    // Point of no return: check cancellation one final time before entering final persistence
+    if (signal?.aborted) {
+      return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+    }
+    onBeginFinalize?.();
+
+    const manifestName = "manifest.json";
+    const manifestPath = path.join(bdir, manifestName);
+    await writeFile(manifestPath, JSON.stringify(firstManifest, null, 2), "utf8");
+    const mStat = await stat(manifestPath);
+    artifacts.push({
+      filename: manifestName,
+      label: "Manifest JSON (label -> page#)",
+      sizeBytes: mStat.size,
+      url: `/api/builds/${buildId}/${manifestName}`,
+      kind: "json",
+    });
+
+    const record: BuildRecord = {
+      id: buildId,
+      createdAt: new Date().toISOString(),
+      mode,
+      profiles,
+      pageCount: firstManifest.length,
+      parityOk,
+      linkCounts,
+      durationMs: Date.now() - started,
+      artifacts,
+      log: logs.join("\n"),
+    };
+    await atomicWrite(path.join(bdir, "meta.json"), JSON.stringify(record, null, 2));
+    onProgress?.(100, `Build complete (${record.pageCount} pages, parity OK)`, `Done in ${(record.durationMs / 1000).toFixed(1)}s — ${record.pageCount} pages ready.`);
+    return { ok: true, build: record };
+  }
+
   async function handleRequest(req: Request): Promise<Response> {
     const url = new URL(req.url);
     const pathname = url.pathname;
@@ -472,6 +850,7 @@ export function createApp(repoRoot: string) {
           readJsonStore<PageRequest[]>(requestsPath, []),
           readJsonStore<FeedbackItem[]>(feedbackPath, []),
         ]);
+        const llmCfg = await loadPersistedLlmConfig();
         return jsonRes({
           config,
           profiles: { manta, rmpro },
@@ -480,13 +859,169 @@ export function createApp(repoRoot: string) {
           builds,
           requests,
           feedback,
+          studio: {
+            llmEnabled: cli.llmEnabled,
+            inboxDir: inboxRequestsDir,
+            llmConfig: llmCfg,
+            apiKeyPresent: Boolean(process.env[llmCfg.apiKeyEnv]),
+          },
           locks: { buildBusy, llmBusy: workspaceBusy },
         });
       }
 
-      // ---------- API: BUILDS LIST ----------
+      // ---------- API: LLM CONFIG ----------
+      if (req.method === "GET" && pathname === "/api/llm-config") {
+        const llmCfg = await loadPersistedLlmConfig();
+        if (cli.llmEnabled && cachedPiModels === null) {
+          cachedPiModels = await listAvailablePiModels();
+        }
+        return jsonRes({
+          llmEnabled: cli.llmEnabled,
+          inboxDir: inboxRequestsDir,
+          llmConfig: llmCfg,
+          apiKeyPresent: Boolean(process.env[llmCfg.apiKeyEnv]),
+          availableModels: cachedPiModels ?? [],
+        });
+      }
+
+      if (req.method === "PUT" && pathname === "/api/llm-config") {
+        if (!cli.llmEnabled) {
+          return jsonRes({ error: "LLM functions are disabled. Start server with --enable-llm to configure or run LLM loops." }, 403);
+        }
+        const body = await req.json();
+        const checked = validateLlmConfig(body);
+        if (!checked.ok) return jsonRes({ error: "Invalid LLM config", errors: checked.errors }, 400);
+        activeLlmConfig = checked.config;
+        await atomicWrite(llmConfigPath, JSON.stringify(activeLlmConfig, null, 2));
+        return jsonRes({
+          ok: true,
+          llmConfig: activeLlmConfig,
+          apiKeyPresent: Boolean(process.env[activeLlmConfig.apiKeyEnv]),
+        });
+      }
+
+      // ---------- API: LIVE RUN SSE EVENTS & CANCEL ----------
+      const sseMatch = pathname.match(/^\/api\/runs\/([^/]+)\/events$/);
+      if (req.method === "GET" && sseMatch) {
+        const runId = sseMatch[1]!;
+        if (!SAFE_ID_RE.test(runId)) return jsonRes({ error: "Invalid run id" }, 400);
+        const run = runs.get(runId);
+        if (!run) return jsonRes({ error: "Run not found" }, 404);
+
+        const encoder = new TextEncoder();
+        let unsub: (() => void) | null = null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const send = (ev: RunEvent) => {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
+              if (ev.type === "done" || ev.type === "error") {
+                try {
+                  controller.close();
+                } catch {
+                  // ignore
+                }
+                if (unsub) unsub();
+              }
+            };
+            // Replay buffered events so late subscribers see full progress
+            for (const ev of run.events) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(ev)}\n\n`));
+            }
+            if (run.done) {
+              try {
+                controller.close();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            run.subscribers.add(send);
+            unsub = () => run.subscribers.delete(send);
+          },
+          cancel() {
+            if (unsub) unsub();
+          },
+        });
+
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+          },
+        });
+      }
+
+      const cancelMatch = pathname.match(/^\/api\/runs\/([^/]+)\/cancel$/);
+      if (req.method === "POST" && cancelMatch) {
+        const runId = cancelMatch[1]!;
+        if (!SAFE_ID_RE.test(runId)) return jsonRes({ error: "Invalid run id" }, 400);
+        const run = runs.get(runId);
+        if (!run) return jsonRes({ error: "Run not found" }, 404);
+        if (run.done || run.finalizing) {
+          return jsonRes({ ok: false, cancelling: false, error: "Run is already finalizing or completed" }, 409);
+        }
+        run.abortController.abort();
+        return jsonRes({ ok: true, cancelling: true });
+      }
+
+      // ---------- API: BUILDS LIST & DELETE ----------
       if (req.method === "GET" && pathname === "/api/builds") {
         return jsonRes({ builds: await listBuilds() });
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/builds") {
+        if (buildBusy) return jsonRes({ error: "Cannot delete builds while a build is running" }, 409);
+        const keepParam = url.searchParams.get("keep");
+        const keep = keepParam === null ? 0 : Number(keepParam);
+        if (!Number.isInteger(keep) || keep < 0 || keep > 100) {
+          return jsonRes({ error: "Invalid keep parameter (must be integer 0..100)" }, 400);
+        }
+        await ensureStudioDirs();
+        // List ALL valid build records sorted newest-first (no 20-item slice truncation)
+        const dirs = await readdir(buildsDir, { withFileTypes: true });
+        const valid: Array<{ id: string; createdAt: string }> = [];
+        const orphanIds: string[] = [];
+        for (const d of dirs) {
+          if (!d.isDirectory() || !SAFE_ID_RE.test(d.name)) continue;
+          try {
+            const meta = await readJsonStore<BuildRecord | null>(path.join(buildsDir, d.name, "meta.json"), null);
+            if (meta?.createdAt) valid.push({ id: d.name, createdAt: meta.createdAt });
+            else orphanIds.push(d.name);
+          } catch {
+            orphanIds.push(d.name);
+          }
+        }
+        valid.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        const toDelete = [...valid.slice(keep).map((x) => x.id), ...orphanIds];
+        const baseResolved = path.resolve(buildsDir) + path.sep;
+        for (const id of toDelete) {
+          const target = path.resolve(buildsDir, id);
+          if (target.startsWith(baseResolved)) {
+            await rm(target, { recursive: true, force: true });
+          }
+        }
+        return jsonRes({ ok: true, deletedCount: toDelete.length, keptCount: Math.min(keep, valid.length) });
+      }
+
+      const delBuildMatch = pathname.match(/^\/api\/builds\/([^/]+)$/);
+      if (req.method === "DELETE" && delBuildMatch) {
+        const buildId = delBuildMatch[1]!;
+        if (!SAFE_ID_RE.test(buildId)) return jsonRes({ error: "Invalid build id" }, 400);
+        if (buildBusy) return jsonRes({ error: "Cannot delete a build while a build is running" }, 409);
+        const target = path.resolve(buildsDir, buildId);
+        if (!target.startsWith(path.resolve(buildsDir) + path.sep)) {
+          return jsonRes({ error: "Forbidden" }, 403);
+        }
+        try {
+          const st = await stat(target);
+          if (!st.isDirectory()) return jsonRes({ error: "Build not found" }, 404);
+        } catch {
+          return jsonRes({ error: "Build not found" }, 404);
+        }
+        await rm(target, { recursive: true, force: true });
+        return jsonRes({ ok: true, deleted: buildId });
       }
 
       // ---------- API: SAVE CONFIG ----------
@@ -564,13 +1099,14 @@ export function createApp(repoRoot: string) {
         });
       }
 
-      // ---------- API: BUILD & DOWNLOAD PDFs ----------
-      if (req.method === "POST" && pathname === "/api/build") {
+      // ---------- API: BUILD (SYNCHRONOUS) & BUILD/START (ASYNC SSE) ----------
+      if (req.method === "POST" && (pathname === "/api/build" || pathname === "/api/build/start")) {
         if (buildBusy || workspaceBusy) {
           return jsonRes({ error: "Another build or workspace edit is already running" }, 409);
         }
-        // Acquire synchronously before any await
         buildBusy = true;
+        const isAsync = pathname === "/api/build/start";
+        let handedOff = false;
         try {
           const body = (await req.json()) as {
             mode?: "full" | "sampler";
@@ -591,174 +1127,45 @@ export function createApp(repoRoot: string) {
             cfgToUse = await loadConfig();
           }
 
-          const started = Date.now();
-          await ensureStudioDirs();
-          const buildId = `b-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${crypto.randomBytes(2).toString("hex")}`;
-          const bdir = path.join(buildsDir, buildId);
-          await mkdir(bdir, { recursive: true });
-          const buildCfgPath = path.join(bdir, "config.yaml");
-          await writeFile(buildCfgPath, Bun.YAML.stringify(cfgToUse, null, 2), "utf8");
-          const cfgRel = path.relative(repoRoot, buildCfgPath);
-
-          const logs: string[] = [];
-          const manifests: Record<string, Array<{ id: string; page: number }>> = {};
-          const linkCounts: Record<string, number> = {};
-          const artifacts: BuildArtifact[] = [];
-
-          for (const prof of profiles) {
-            const pdfName = `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
-            const pdfPath = path.join(bdir, pdfName);
-            const comp = await runCmd(
-              [
-                "typst",
-                "compile",
-                "--input",
-                `profile=${prof}`,
-                "--input",
-                `config=${cfgRel}`,
-                "--input",
-                `mode=${mode}`,
-                "planner.typ",
-                pdfPath,
-              ],
-              repoRoot,
-              180_000,
-            );
-            logs.push(`[typst compile ${prof}/${mode}] exit=${comp.exitCode}`);
-            if (comp.stderr.trim()) logs.push(comp.stderr.trim());
-            if (comp.exitCode !== 0) {
-              return jsonRes({ error: `Typst compile failed for ${prof}`, log: logs.join("\n") }, 500);
-            }
-
-            const ev = await runCmd(
-              [
-                "typst",
-                "eval",
-                "query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))",
-                "--in",
-                "planner.typ",
-                "--input",
-                `profile=${prof}`,
-                "--input",
-                `config=${cfgRel}`,
-                "--input",
-                `mode=${mode}`,
-              ],
-              repoRoot,
-              60_000,
-            );
-            if (ev.exitCode !== 0) {
-              return jsonRes({ error: `Manifest extraction failed for ${prof}`, log: ev.stderr }, 500);
-            }
-            const parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
-            manifests[prof] = parsedManifest;
-
-            const st = await stat(pdfPath);
-            linkCounts[prof] = await countPdfLinks(pdfPath);
-            artifacts.push({
-              filename: pdfName,
-              label: `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} PDF (${mode})`,
-              sizeBytes: st.size,
-              url: `/api/builds/${buildId}/${pdfName}`,
-              kind: "pdf",
-            });
-
-            if (mode === "sampler") {
-              const prevPrefix = path.join(bdir, `prev-${prof}`);
-              const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], repoRoot, 60_000);
-              if (ppm.exitCode === 0) {
-                const prevFiles = (await readdir(bdir))
-                  .filter((f) => f.startsWith(`prev-${prof}-`) && f.endsWith(".png"))
-                  .sort()
-                  .map((f) => path.join(bdir, f));
-                if (prevFiles.length > 0) {
-                  const csName = `contact-sheet-${prof}.png`;
-                  const csPath = path.join(bdir, csName);
-                  const mont = await runCmd(
-                    ["montage", ...prevFiles, "-tile", "4x", "-geometry", "360x+10+10", "-border", "1", "-bordercolor", "#cccccc", "-background", "#f5f5f5", csPath],
-                    repoRoot,
-                    60_000,
-                  );
-                  if (mont.exitCode === 0) {
-                    const csStat = await stat(csPath);
-                    artifacts.push({
-                      filename: csName,
-                      label: `${prof === "manta" ? "Manta" : "Paper Pro"} Contact Sheet`,
-                      sizeBytes: csStat.size,
-                      url: `/api/builds/${buildId}/${csName}`,
-                      kind: "png",
-                    });
-                  }
-                  await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
-                }
-              }
-            }
+          if (!isAsync) {
+            const res = await executePdfBuild(mode, profiles, cfgToUse);
+            if (!res.ok) return jsonRes({ error: res.error, log: res.log }, res.status);
+            return jsonRes({ ok: true, build: res.build });
           }
 
-          // Enforce full manifest invariants (matching CLI): non-empty, contiguous 1..N, unique IDs, cross-profile parity, full-build count match
-          const firstProf = profiles[0]!;
-          const firstManifest = manifests[firstProf] ?? [];
-          if (firstManifest.length === 0) {
-            return jsonRes({ error: "Generated manifest is empty", log: logs.join("\n") }, 500);
-          }
-          const uniqueIds = new Set(firstManifest.map((x) => x.id));
-          if (uniqueIds.size !== firstManifest.length) {
-            return jsonRes({ error: "Duplicate page label detected in manifest", log: logs.join("\n") }, 500);
-          }
-          const contiguous = firstManifest.every((x, i) => x.page === i + 1);
-          if (!contiguous) {
-            return jsonRes({ error: "Page numbering gap or overflow detected in manifest", log: logs.join("\n") }, 500);
-          }
-          if (mode === "full") {
-            const expectedTotal = computePageBreakdown(cfgToUse).total;
-            if (firstManifest.length !== expectedTotal) {
-              return jsonRes(
-                { error: `Full build produced ${firstManifest.length} pages, expected ${expectedTotal}`, log: logs.join("\n") },
-                500,
+          // Async streaming build — release lock ONCE in finally, THEN emit terminal event with zero intervening await
+          const run = createLiveRun("build");
+          handedOff = true;
+          void (async () => {
+            let terminalEvent: Omit<RunEvent, "ts"> = { type: "error", error: "Build ended unexpectedly" };
+            try {
+              const res = await executePdfBuild(
+                mode,
+                profiles,
+                cfgToUse,
+                (pct, stage, line) => {
+                  emitRunEvent(run, { type: "progress", pct, stage });
+                  if (line) emitRunEvent(run, { type: "log", line });
+                },
+                run.abortController.signal,
+                () => {
+                  run.finalizing = true;
+                },
               );
+              terminalEvent = !res.ok
+                ? { type: "error", error: res.error, line: res.log }
+                : { type: "done", pct: 100, stage: "Build complete", payload: { build: res.build } };
+            } catch (err) {
+              terminalEvent = { type: "error", error: err instanceof Error ? err.message : String(err) };
+            } finally {
+              buildBusy = false;
             }
-          }
+            emitRunEvent(run, terminalEvent);
+          })();
 
-          let parityOk = true;
-          const firstJson = JSON.stringify(firstManifest);
-          for (const prof of profiles.slice(1)) {
-            if (JSON.stringify(manifests[prof]) !== firstJson) {
-              parityOk = false;
-              logs.push(`ERROR: Manifest parity mismatch between ${firstProf} and ${prof}!`);
-            }
-          }
-          if (!parityOk) {
-            return jsonRes({ error: "Profile manifest parity mismatch (Manta != Paper Pro)", log: logs.join("\n") }, 500);
-          }
-
-          const manifestName = "manifest.json";
-          const manifestPath = path.join(bdir, manifestName);
-          await writeFile(manifestPath, JSON.stringify(firstManifest, null, 2), "utf8");
-          const mStat = await stat(manifestPath);
-          artifacts.push({
-            filename: manifestName,
-            label: "Manifest JSON (label -> page#)",
-            sizeBytes: mStat.size,
-            url: `/api/builds/${buildId}/${manifestName}`,
-            kind: "json",
-          });
-
-          const record: BuildRecord = {
-            id: buildId,
-            createdAt: new Date().toISOString(),
-            mode,
-            profiles,
-            pageCount: firstManifest.length,
-            parityOk,
-            linkCounts,
-            durationMs: Date.now() - started,
-            artifacts,
-            log: logs.join("\n"),
-          };
-          await atomicWrite(path.join(bdir, "meta.json"), JSON.stringify(record, null, 2));
-          return jsonRes({ ok: true, build: record });
+          return jsonRes({ ok: true, runId: run.id }, 202);
         } finally {
-          buildBusy = false;
+          if (!handedOff) buildBusy = false;
         }
       }
 
@@ -791,7 +1198,7 @@ export function createApp(repoRoot: string) {
       // ---------- API: LLM PAGE REQUESTS ----------
       if (req.method === "GET" && pathname === "/api/requests") {
         const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-        return jsonRes({ requests: list });
+        return jsonRes({ requests: list, llmEnabled: cli.llmEnabled, inboxDir: inboxRequestsDir });
       }
 
       if (req.method === "POST" && pathname === "/api/requests") {
@@ -826,47 +1233,51 @@ export function createApp(repoRoot: string) {
             title: title.slice(0, 120),
             prompt: prompt.slice(0, 4000),
             profile,
-            status: "draft",
+            status: cli.llmEnabled ? "draft" : "saved",
+            savedPath: null,
             beforePreviewUrl: null,
             iterations: [],
           };
+          created.savedPath = await saveRequestToInbox(created);
           list.unshift(created);
           await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
           return created;
         });
-        return jsonRes({ ok: true, request: item }, 201);
+        return jsonRes({ ok: true, request: item, llmEnabled: cli.llmEnabled }, 201);
       }
 
-      // Run one iterative LLM edit + compile + before/after preview cycle
+      // Run one iterative LLM edit + compile + before/after preview cycle (async with SSE live log & progress)
       const runMatch = pathname.match(/^\/api\/requests\/([^/]+)\/run$/);
       if (req.method === "POST" && runMatch) {
         const reqId = runMatch[1]!;
         if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
+        if (!cli.llmEnabled) {
+          return jsonRes(
+            {
+              error: `LLM execution is disabled. Requests are saved to ${inboxRequestsDir}. Restart with --enable-llm (or 'just studio-llm') to run LLM edits.`,
+            },
+            403,
+          );
+        }
         if (workspaceBusy || buildBusy) {
           return jsonRes({ error: "Workspace or build is already busy" }, 409);
         }
-        // Acquire synchronously before any await
         workspaceBusy = true;
+        activeLlmRequestId = reqId;
+        let handedOff = false;
         try {
           const body = (await req.json().catch(() => ({}))) as { followupPrompt?: string };
-          let prevStatus: PageRequest["status"] = "draft";
-          const currentReq = await withStoreLock(requestsPath, async () => {
+          // Preflight: inspect request, capture snapshot, and check conflicts BEFORE marking status = "running"
+          const existingReq = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
             const found = list.find((r) => r.id === reqId);
-            if (!found) return null;
-            prevStatus = found.status;
-            found.status = "running";
-            found.updatedAt = new Date().toISOString();
-            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-            return structuredClone(found);
+            return found ? structuredClone(found) : null;
           });
-          if (!currentReq) return jsonRes({ error: "Request not found" }, 404);
+          if (!existingReq) return jsonRes({ error: "Request not found" }, 404);
 
-          const iterPrompt = (body.followupPrompt ?? "").trim() || currentReq.prompt;
           await ensureStudioDirs();
-          const { snap, iterPreHashes } = await capturePreIterationState(currentReq.id);
+          const { snap, iterPreHashes } = await capturePreIterationState(existingReq.id);
 
-          // Reject follow-up iteration if any file previously touched by this request was modified externally
           const preConflicts: string[] = [];
           for (const rel of snap.touchedFiles) {
             const curH = iterPreHashes[rel] ?? null;
@@ -874,15 +1285,6 @@ export function createApp(repoRoot: string) {
             if (curH !== prevAfter) preConflicts.push(rel);
           }
           if (preConflicts.length > 0) {
-            await withStoreLock(requestsPath, async () => {
-              const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-              const target = list.find((r) => r.id === reqId);
-              if (target) {
-                target.status = prevStatus;
-                target.updatedAt = new Date().toISOString();
-                await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-              }
-            });
             return jsonRes(
               {
                 error: `Refusing follow-up run: previously touched file(s) changed externally (${preConflicts.join(", ")})`,
@@ -892,136 +1294,261 @@ export function createApp(repoRoot: string) {
             );
           }
 
-          const iterPreBackupDir = path.join(tmpDir, `pre-${currentReq.id}-${Date.now()}`);
-          try {
-            await mkdir(iterPreBackupDir, { recursive: true });
-            for (const rel of Object.keys(iterPreHashes)) {
-              const dst = path.join(iterPreBackupDir, rel);
-              await mkdir(path.dirname(dst), { recursive: true });
-              await copyFile(path.join(repoRoot, rel), dst);
-            }
+          const iterPrompt = (body.followupPrompt ?? "").trim() || existingReq.prompt;
+          const llmCfg = await loadPersistedLlmConfig();
 
-            let beforePreviewUrl = currentReq.beforePreviewUrl;
-            const cfgBefore = await loadConfig();
-            if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore)) {
-              const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
-              if (beforePng.ok) {
-                const beforeName = `${currentReq.id}-before.png`;
-                await writeFile(path.join(previewsDir, beforeName), beforePng.pngBytes);
-                beforePreviewUrl = `/api/previews/${beforeName}`;
-              }
-            }
-
-            const pageMeta = PAGE_CATALOG.find((p) => p.id === currentReq.targetPage);
-            const scopedPrompt = [
-              "You are editing the Diary 2027 Typst planner inside this repository.",
-              "Strict invariants from AGENTS.md and docs/SETUP.md:",
-              "- Page size is 460.8 x 614.4 pt (portrait 3:4). Identical page order across manta and rmpro profiles.",
-              "- Fonts: Poppins and Noto Sans Mono only. Never Inter, Roboto, or Arial.",
-              "- Tap targets >= 20 pt (7 mm); keep left 40-42.5 pt, top-right 15x15 mm, and bottom 30 pt clear of tap targets.",
-              "- Links must always use semantic Typst labels from lib/nav.typ, never page numbers.",
-              "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, planner.typ) or config/2027.yaml.",
-              "",
-              `Request kind: ${currentReq.kind}`,
-              `Target page: ${currentReq.targetPage}${pageMeta ? ` (${pageMeta.file})` : ""}`,
-              `Title: ${currentReq.title}`,
-              `User instruction (iteration ${currentReq.iterations.length + 1}):`,
-              iterPrompt,
-              "",
-              "After making the edit, compile `typst compile --input profile=rmpro --input mode=sampler planner.typ out/studio-check.pdf` to verify zero errors and summarize what you changed concisely.",
-            ].join("\n");
-
-            const llmRes = await runCmd(["pi", "-p", scopedPrompt], repoRoot, 180_000);
-            await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir);
-
-            const compCheck = await runCmd(
-              ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
-              repoRoot,
-              60_000,
-            );
-            await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
-
-            const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
-
-            const iterNum = currentReq.iterations.length + 1;
-            let afterPreviewUrl: string | null = null;
-            let previewRendered = false;
-            const cfgAfter = await loadConfig().catch(() => cfgBefore);
-
-            // For new_page requests, require the exact custom:<slug> target (never silently fall back to an existing catalog page)
-            const targetToRender =
-              currentReq.kind === "new_page"
-                ? (() => {
-                    const exact = currentReq.targetPage.startsWith("custom:")
-                      ? currentReq.targetPage
-                      : `custom:${currentReq.targetPage}`;
-                    return isValidPageType(exact, cfgAfter) ? exact : null;
-                  })()
-                : isValidPageType(currentReq.targetPage, cfgAfter)
-                  ? currentReq.targetPage
-                  : null;
-
-            if (compCheck.exitCode === 0 && targetToRender) {
-              const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender);
-              if (afterPng.ok) {
-                const afterName = `${currentReq.id}-iter${iterNum}.png`;
-                await writeFile(path.join(previewsDir, afterName), afterPng.pngBytes);
-                afterPreviewUrl = `/api/previews/${afterName}`;
-                previewRendered = true;
-              }
-            }
-
-            const iteration: LlmIteration = {
-              iter: iterNum,
-              timestamp: new Date().toISOString(),
-              prompt: iterPrompt,
-              exitCode: llmRes.exitCode,
-              compileOk: compCheck.exitCode === 0,
-              output: (llmRes.stdout || llmRes.stderr || "(no output)").slice(0, 6000),
-              diffStat: diffStatRes.stdout.trim() || "(no tracked file changes)",
-              afterPreviewUrl,
-            };
-
-            const updated = await withStoreLock(requestsPath, async () => {
-              const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-              const target = list.find((r) => r.id === reqId);
-              if (!target) return null;
-              target.beforePreviewUrl = beforePreviewUrl;
-              target.iterations.push(iteration);
-              target.status = llmRes.exitCode === 0 && compCheck.exitCode === 0 && previewRendered ? "preview_ready" : "failed";
-              target.updatedAt = new Date().toISOString();
-              await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
-              return target;
-            });
-            return jsonRes({ ok: true, request: updated });
-          } finally {
-            await rm(iterPreBackupDir, { recursive: true, force: true });
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          await withStoreLock(requestsPath, async () => {
+          // Preflight passed — now mark running and hand off to async runner
+          const currentReq = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-            const target = list.find((r) => r.id === reqId);
-            if (target) {
-              target.status = "failed";
-              target.updatedAt = new Date().toISOString();
-              target.iterations.push({
-                iter: target.iterations.length + 1,
-                timestamp: target.updatedAt,
-                prompt: target.prompt,
-                exitCode: 1,
-                compileOk: false,
-                output: `Run error: ${msg}`,
-                diffStat: "",
-                afterPreviewUrl: null,
+            const found = list.find((r) => r.id === reqId);
+            if (!found) return null;
+            found.status = "running";
+            found.updatedAt = new Date().toISOString();
+            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+            return structuredClone(found);
+          });
+          if (!currentReq) return jsonRes({ error: "Request not found" }, 404);
+
+          const run = createLiveRun("llm");
+          handedOff = true;
+
+          void (async () => {
+            const iterPreBackupDir = path.join(tmpDir, `pre-${currentReq.id}-${Date.now()}`);
+            let preBackedUp = false;
+            let changesRecorded = false;
+            let terminalEvent: Omit<RunEvent, "ts"> = { type: "error", error: "LLM run ended unexpectedly" };
+            try {
+              emitRunEvent(run, { type: "progress", pct: 8, stage: "Capturing pre-run snapshot..." });
+              emitRunEvent(run, { type: "log", line: `Request ${currentReq.id} (${currentReq.targetPage}) using ${llmCfg.mode} runner` });
+              await mkdir(iterPreBackupDir, { recursive: true });
+              for (const rel of Object.keys(iterPreHashes)) {
+                const dst = path.join(iterPreBackupDir, rel);
+                await mkdir(path.dirname(dst), { recursive: true });
+                await copyFile(path.join(repoRoot, rel), dst);
+              }
+              preBackedUp = true;
+
+              let beforePreviewUrl = currentReq.beforePreviewUrl;
+              const cfgBefore = await loadConfig();
+              if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore)) {
+                emitRunEvent(run, { type: "progress", pct: 15, stage: "Rendering Before preview..." });
+                const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
+                if (beforePng.ok) {
+                  const beforeName = `${currentReq.id}-before.png`;
+                  await writeFile(path.join(previewsDir, beforeName), beforePng.pngBytes);
+                  beforePreviewUrl = `/api/previews/${beforeName}`;
+                }
+              }
+
+              const pageMeta = PAGE_CATALOG.find((p) => p.id === currentReq.targetPage);
+              const scopedPrompt = [
+                "You are editing the Diary 2027 Typst planner inside this repository.",
+                "Strict invariants from AGENTS.md and docs/SETUP.md:",
+                "- Page size is 460.8 x 614.4 pt (portrait 3:4). Identical page order across manta and rmpro profiles.",
+                "- Fonts: Poppins and Noto Sans Mono only. Never Inter, Roboto, or Arial.",
+                "- Tap targets >= 20 pt (7 mm); keep left 40-42.5 pt, top-right 15x15 mm, and bottom 30 pt clear of tap targets.",
+                "- Links must always use semantic Typst labels from lib/nav.typ, never page numbers.",
+                "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, profiles/, planner.typ, config/2027.yaml).",
+                "- Do NOT render PNG previews yourself (Diary Studio compiles and renders Before/After PNGs automatically after you finish). Only verify `typst compile --input profile=rmpro --input mode=sampler planner.typ studio/tmp/llm-check.pdf` once and summarize concisely.",
+                "",
+                `Request kind: ${currentReq.kind}`,
+                `Target page: ${currentReq.targetPage}${pageMeta ? ` (${pageMeta.file})` : ""}`,
+                `Title: ${currentReq.title}`,
+                `User instruction (iteration ${currentReq.iterations.length + 1}):`,
+                iterPrompt,
+              ].join("\n");
+
+              const llmRes = await runLlmRequest(
+                repoRoot,
+                scopedPrompt,
+                llmCfg,
+                {
+                  onLog: (line) => emitRunEvent(run, { type: "log", line }),
+                  onProgress: (pct, stage) => emitRunEvent(run, { type: "progress", pct, stage }),
+                },
+                run.abortController.signal,
+              );
+
+              emitRunEvent(run, { type: "progress", pct: 82, stage: "Recording changed files & verifying Typst..." });
+              await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir);
+              changesRecorded = true;
+
+              const cancelled = llmRes.aborted || run.abortController.signal.aborted;
+              let compOk = false;
+              let afterPreviewUrl: string | null = null;
+              let previewRendered = false;
+
+              if (!cancelled) {
+                const compCheck = await runCmd(
+                  ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
+                  repoRoot,
+                  60_000,
+                  run.abortController.signal,
+                );
+                await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
+                await rm(path.join(tmpDir, "llm-check.pdf"), { force: true });
+                compOk = !compCheck.aborted && !run.abortController.signal.aborted && compCheck.exitCode === 0;
+                emitRunEvent(run, {
+                  type: "log",
+                  line: compOk ? "Typst verification compile: OK" : `Typst verification failed: ${compCheck.stderr.slice(0, 400)}`,
+                });
+
+                const cfgAfter = await loadConfig().catch(() => cfgBefore);
+                const targetToRender =
+                  currentReq.kind === "new_page"
+                    ? (() => {
+                        const exact = currentReq.targetPage.startsWith("custom:")
+                          ? currentReq.targetPage
+                          : `custom:${currentReq.targetPage}`;
+                        return isValidPageType(exact, cfgAfter) ? exact : null;
+                      })()
+                    : isValidPageType(currentReq.targetPage, cfgAfter)
+                      ? currentReq.targetPage
+                      : null;
+
+                if (compOk && targetToRender && !run.abortController.signal.aborted) {
+                  emitRunEvent(run, { type: "progress", pct: 92, stage: "Rendering After preview PNG..." });
+                  const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender);
+                  if (afterPng.ok && !run.abortController.signal.aborted) {
+                    const afterName = `${currentReq.id}-iter${currentReq.iterations.length + 1}.png`;
+                    await writeFile(path.join(previewsDir, afterName), afterPng.pngBytes);
+                    afterPreviewUrl = `/api/previews/${afterName}`;
+                    previewRendered = true;
+                  }
+                }
+              }
+
+              const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
+              // Point of no return: freeze cancellation before persisting final iteration & status
+              run.finalizing = true;
+              const isCancelledFinal = cancelled || run.abortController.signal.aborted;
+
+              const iteration: LlmIteration = {
+                iter: currentReq.iterations.length + 1,
+                timestamp: new Date().toISOString(),
+                prompt: iterPrompt,
+                exitCode: isCancelledFinal ? 130 : llmRes.exitCode,
+                compileOk: compOk,
+                output: (isCancelledFinal ? "Run cancelled by user." : llmRes.output).slice(0, 6000),
+                diffStat: diffStatRes.stdout.trim() || "(no tracked file changes)",
+                afterPreviewUrl: isCancelledFinal ? null : afterPreviewUrl,
+              };
+
+              const finalStatus: PageRequest["status"] = isCancelledFinal
+                ? "cancelled"
+                : llmRes.exitCode === 0 && compOk && previewRendered
+                  ? "preview_ready"
+                  : "failed";
+
+              const updated = await withStoreLock(requestsPath, async () => {
+                const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+                const target = list.find((r) => r.id === reqId);
+                if (!target) return null;
+                target.beforePreviewUrl = beforePreviewUrl;
+                target.iterations.push(iteration);
+                target.status = finalStatus;
+                target.updatedAt = new Date().toISOString();
+                await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+                return target;
               });
-              await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+
+              if (updated) await saveRequestToInbox(updated).catch(() => undefined);
+              terminalEvent = {
+                type: "done",
+                pct: 100,
+                stage: finalStatus === "preview_ready" ? "Preview ready" : `Finished (${finalStatus})`,
+                payload: { request: updated },
+              };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              // Always record any partial edits made before an exceptional failure so Revert can still restore them!
+              if (preBackedUp && !changesRecorded) {
+                await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir).catch(() => undefined);
+              }
+              await withStoreLock(requestsPath, async () => {
+                const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+                const target = list.find((r) => r.id === reqId);
+                if (target) {
+                  target.status = "failed";
+                  target.updatedAt = new Date().toISOString();
+                  target.iterations.push({
+                    iter: target.iterations.length + 1,
+                    timestamp: target.updatedAt,
+                    prompt: iterPrompt,
+                    exitCode: 1,
+                    compileOk: false,
+                    output: `Run error: ${msg}`,
+                    diffStat: "",
+                    afterPreviewUrl: null,
+                  });
+                  await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+                }
+              }).catch(() => undefined);
+              terminalEvent = { type: "error", error: msg };
+            } finally {
+              await rm(iterPreBackupDir, { recursive: true, force: true }).catch(() => undefined);
+              // Single lock release AFTER all async cleanup, BEFORE terminal SSE event
+              activeLlmRequestId = null;
+              workspaceBusy = false;
             }
-          }).catch(() => undefined);
-          return jsonRes({ error: msg }, 500);
+            emitRunEvent(run, terminalEvent);
+          })();
+
+          return jsonRes({ ok: true, runId: run.id, request: currentReq }, 202);
         } finally {
-          workspaceBusy = false;
+          if (!handedOff) {
+            activeLlmRequestId = null;
+            workspaceBusy = false;
+          }
         }
+      }
+
+      const deleteReqMatch = pathname.match(/^\/api\/requests\/([^/]+)$/);
+      if (req.method === "DELETE" && deleteReqMatch) {
+        const reqId = deleteReqMatch[1]!;
+        if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
+
+        const delResult = await withStoreLock(requestsPath, async () => {
+          const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+          const idx = list.findIndex((r) => r.id === reqId);
+          if (idx === -1) return { status: 404 as const, error: "Request not found" };
+          const target = list[idx]!;
+          if (activeLlmRequestId === reqId) {
+            return { status: 409 as const, error: "Cannot delete a request while it is actively running; cancel it first" };
+          }
+          list.splice(idx, 1);
+          await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+          return { status: 200 as const, removed: target };
+        });
+
+        if (delResult.status !== 200) return jsonRes({ error: delResult.error }, delResult.status);
+
+        // Clean up request's backup dir, preview PNGs, and inbox copies best-effort
+        await rm(path.join(backupsDir, reqId), { recursive: true, force: true }).catch(() => undefined);
+        try {
+          const prevs = await readdir(previewsDir);
+          await Promise.all(
+            prevs
+              .filter((f) => f.startsWith(`${reqId}-`) && f.endsWith(".png"))
+              .map((f) => rm(path.join(previewsDir, f), { force: true })),
+          );
+        } catch {
+          // ignore if previewsDir does not exist
+        }
+        const inboxCleanup = [
+          rm(path.join(inboxRequestsDir, `${reqId}.md`), { force: true }).catch(() => undefined),
+          rm(path.join(inboxRequestsDir, `${reqId}.json`), { force: true }).catch(() => undefined),
+        ];
+        // Also clean up original savedPath if server was restarted with a different --inbox-dir
+        const origSaved = delResult.removed.savedPath;
+        if (typeof origSaved === "string" && origSaved.endsWith(`${path.sep}requests${path.sep}${reqId}.md`)) {
+          inboxCleanup.push(
+            rm(origSaved, { force: true }).catch(() => undefined),
+            rm(origSaved.replace(/\.md$/, ".json"), { force: true }).catch(() => undefined),
+          );
+        }
+        await Promise.all(inboxCleanup);
+        return jsonRes({ ok: true, deleted: reqId });
       }
 
       const acceptMatch = pathname.match(/^\/api\/requests\/([^/]+)\/accept$/);
@@ -1047,6 +1574,7 @@ export function createApp(repoRoot: string) {
         if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
         if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace is busy" }, 409);
         workspaceBusy = true;
+        activeLlmRequestId = reqId;
         try {
           const exists = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
@@ -1068,6 +1596,7 @@ export function createApp(repoRoot: string) {
           });
           return jsonRes({ ok: true, request: updated, restoredFiles: resRev.restoredFiles });
         } finally {
+          activeLlmRequestId = null;
           workspaceBusy = false;
         }
       }
@@ -1207,17 +1736,29 @@ export function createApp(repoRoot: string) {
     }
   }
 
-  return { handleRequest };
+  return { handleRequest, cli };
 }
 
 if (import.meta.main) {
+  const parsed = parseStudioCliArgs(Bun.argv.slice(2));
+  if (!parsed.ok) {
+    console.error(`Error: ${parsed.error}\n`);
+    console.error(CLI_USAGE);
+    process.exit(1);
+  }
+  if (parsed.config.help) {
+    console.log(CLI_USAGE);
+    process.exit(0);
+  }
   const repoRoot = path.resolve(import.meta.dir, "..");
-  const port = Number(process.env.PORT ?? "4270");
-  const app = createApp(repoRoot);
+  const app = createApp(repoRoot, parsed.config);
   const server = Bun.serve({
     hostname: "127.0.0.1",
-    port,
+    port: parsed.config.port,
     fetch: app.handleRequest,
   });
-  console.log(`Diary 2027 Studio running at http://127.0.0.1:${server.port}`);
+  const modeSummary = parsed.config.llmEnabled
+    ? `LLM ENABLED (mode=${parsed.config.llm.mode}, model=${parsed.config.llm.model || "default"}, thinking=${parsed.config.llm.thinking})`
+    : `LLM DISABLED (requests saved to ${path.join(parsed.config.inboxDir, "requests")})`;
+  console.log(`Diary 2027 Studio running at http://127.0.0.1:${server.port} — ${modeSummary}`);
 }
