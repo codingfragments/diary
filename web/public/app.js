@@ -1350,6 +1350,13 @@ function renderFeedback() {
 function renderBuildsHistory() {
   const container = $("#builds-history");
   container.innerHTML = "";
+  const delOlderBtn = $("#btn-delete-older-builds");
+  const delAllBtn = $("#btn-delete-all-builds");
+  const countLbl = $("#builds-count-label");
+  if (countLbl) countLbl.textContent = `BUILD HISTORY (${state.builds.length})`;
+  if (delOlderBtn) delOlderBtn.disabled = state.builds.length <= 1;
+  if (delAllBtn) delAllBtn.disabled = state.builds.length === 0;
+
   if (state.builds.length === 0) {
     container.appendChild(el("div", { class: "muted small", text: "No studio builds yet. Click Create PDFs above." }));
     return;
@@ -1365,6 +1372,19 @@ function renderBuildsHistory() {
         text: `${a.label} (${formatBytes(a.sizeBytes)})`,
       }),
     );
+    const delBtn = el("button", {
+      class: "btn danger small",
+      text: "Delete",
+      onclick: async () => {
+        const res = await fetch(`/api/builds/${b.id}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) showToast(data.error || "Could not delete build", true);
+        else {
+          showToast(`Deleted build ${b.id}`);
+          await refreshBuilds();
+        }
+      },
+    });
     container.appendChild(
       el("div", { class: "build-card" }, [
         el("div", { class: "build-head" }, [
@@ -1372,7 +1392,10 @@ function renderBuildsHistory() {
             el("strong", { text: `${b.mode.toUpperCase()} · ${b.pageCount} pages` }),
             el("div", { class: "mono muted small", text: `${b.id} · ${(b.durationMs / 1000).toFixed(1)}s · ${linksSummary}` }),
           ]),
-          el("span", { class: "status-chip applied", text: b.parityOk ? "Parity OK" : "Mismatch" }),
+          el("div", { class: "inline-meta" }, [
+            el("span", { class: "status-chip applied", text: b.parityOk ? "Parity OK" : "Mismatch" }),
+            delBtn,
+          ]),
         ]),
         el("div", { class: "artifact-links" }, dlLinks),
       ]),
@@ -1855,6 +1878,30 @@ function wireEvents() {
   $("#btn-open-build").addEventListener("click", openModal);
   $("#btn-close-build").addEventListener("click", closeModal);
   $("#build-backdrop").addEventListener("click", closeModal);
+
+  $("#btn-delete-older-builds").addEventListener("click", async () => {
+    if (state.builds.length <= 1) return;
+    if (!window.confirm(`Delete ${state.builds.length - 1} older build(s) and keep only the newest build?`)) return;
+    const res = await fetch("/api/builds?keep=1", { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) showToast(data.error || "Could not delete older builds", true);
+    else {
+      showToast(`Deleted ${data.deletedCount} older build(s)`);
+      await refreshBuilds();
+    }
+  });
+
+  $("#btn-delete-all-builds").addEventListener("click", async () => {
+    if (state.builds.length === 0) return;
+    if (!window.confirm(`Delete all ${state.builds.length} build(s) and their generated PDFs?`)) return;
+    const res = await fetch("/api/builds", { method: "DELETE" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) showToast(data.error || "Could not delete builds", true);
+    else {
+      showToast(`Deleted ${data.deletedCount} build(s)`);
+      await refreshBuilds();
+    }
+  });
 
   $("#btn-run-build").addEventListener("click", async () => {
     const profiles = [];

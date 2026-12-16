@@ -588,6 +588,35 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     const doneEv = events.find((e) => e.type === "done");
     expect(doneEv).toBeTruthy();
     expect(doneEv.payload.build.pageCount).toBe(12);
+
+    // Build deletion: single build, delete older (keep=1), and delete all
+    const beforeList = ((await (await fetch(`${baseUrl}/api/builds`)).json()) as any).builds;
+    expect(beforeList.length).toBeGreaterThanOrEqual(2);
+
+    const delOlder = await fetch(`${baseUrl}/api/builds?keep=1`, { method: "DELETE" });
+    expect(delOlder.status).toBe(200);
+    const delOlderData = (await delOlder.json()) as any;
+    expect(delOlderData.keptCount).toBe(1);
+    expect(delOlderData.deletedCount).toBeGreaterThanOrEqual(1);
+
+    const afterOlder = ((await (await fetch(`${baseUrl}/api/builds`)).json()) as any).builds;
+    expect(afterOlder.length).toBe(1);
+
+    const delOne = await fetch(`${baseUrl}/api/builds/${afterOlder[0].id}`, { method: "DELETE" });
+    expect(delOne.status).toBe(200);
+    const delMissing = await fetch(`${baseUrl}/api/builds/${afterOlder[0].id}`, { method: "DELETE" });
+    expect(delMissing.status).toBe(404);
+
+    // Re-create one and test DELETE /api/builds (delete all)
+    const b2 = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "sampler", profiles: ["rmpro"], config: await loadFixtureConfig() }),
+    });
+    expect(b2.status).toBe(200);
+    const delAll = await fetch(`${baseUrl}/api/builds`, { method: "DELETE" });
+    expect(delAll.status).toBe(200);
+    expect(((await (await fetch(`${baseUrl}/api/builds`)).json()) as any).builds.length).toBe(0);
   }, 60_000);
 
   test("Direct AI Gateway HTTP runner executes tool-calling loop, streams SSE, renders preview, and reverts cleanly", async () => {

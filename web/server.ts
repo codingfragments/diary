@@ -966,9 +966,62 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         return jsonRes({ ok: true, cancelling: true });
       }
 
-      // ---------- API: BUILDS LIST ----------
+      // ---------- API: BUILDS LIST & DELETE ----------
       if (req.method === "GET" && pathname === "/api/builds") {
         return jsonRes({ builds: await listBuilds() });
+      }
+
+      if (req.method === "DELETE" && pathname === "/api/builds") {
+        if (buildBusy) return jsonRes({ error: "Cannot delete builds while a build is running" }, 409);
+        const keepParam = url.searchParams.get("keep");
+        const keep = keepParam === null ? 0 : Number(keepParam);
+        if (!Number.isInteger(keep) || keep < 0 || keep > 100) {
+          return jsonRes({ error: "Invalid keep parameter (must be integer 0..100)" }, 400);
+        }
+        await ensureStudioDirs();
+        // List ALL valid build records sorted newest-first (no 20-item slice truncation)
+        const dirs = await readdir(buildsDir, { withFileTypes: true });
+        const valid: Array<{ id: string; createdAt: string }> = [];
+        const orphanIds: string[] = [];
+        for (const d of dirs) {
+          if (!d.isDirectory() || !SAFE_ID_RE.test(d.name)) continue;
+          try {
+            const meta = await readJsonStore<BuildRecord | null>(path.join(buildsDir, d.name, "meta.json"), null);
+            if (meta?.createdAt) valid.push({ id: d.name, createdAt: meta.createdAt });
+            else orphanIds.push(d.name);
+          } catch {
+            orphanIds.push(d.name);
+          }
+        }
+        valid.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        const toDelete = [...valid.slice(keep).map((x) => x.id), ...orphanIds];
+        const baseResolved = path.resolve(buildsDir) + path.sep;
+        for (const id of toDelete) {
+          const target = path.resolve(buildsDir, id);
+          if (target.startsWith(baseResolved)) {
+            await rm(target, { recursive: true, force: true });
+          }
+        }
+        return jsonRes({ ok: true, deletedCount: toDelete.length, keptCount: Math.min(keep, valid.length) });
+      }
+
+      const delBuildMatch = pathname.match(/^\/api\/builds\/([^/]+)$/);
+      if (req.method === "DELETE" && delBuildMatch) {
+        const buildId = delBuildMatch[1]!;
+        if (!SAFE_ID_RE.test(buildId)) return jsonRes({ error: "Invalid build id" }, 400);
+        if (buildBusy) return jsonRes({ error: "Cannot delete a build while a build is running" }, 409);
+        const target = path.resolve(buildsDir, buildId);
+        if (!target.startsWith(path.resolve(buildsDir) + path.sep)) {
+          return jsonRes({ error: "Forbidden" }, 403);
+        }
+        try {
+          const st = await stat(target);
+          if (!st.isDirectory()) return jsonRes({ error: "Build not found" }, 404);
+        } catch {
+          return jsonRes({ error: "Build not found" }, 404);
+        }
+        await rm(target, { recursive: true, force: true });
+        return jsonRes({ ok: true, deleted: buildId });
       }
 
       // ---------- API: SAVE CONFIG ----------
