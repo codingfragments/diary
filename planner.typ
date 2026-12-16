@@ -312,9 +312,12 @@
 }
 
 #if build-mode == "templates" {
-  // Standalone headerless export of all enabled templates (NO header nav, NO footer)
+  // Standalone headerless export of enabled templates (NO header nav, NO footer)
   assert(enabled-templates.len() > 0, message: "No templates are enabled in options.enabled_templates for headerless template export.")
   join-pages(enabled-templates.map(slug => template-page(prof, cfg, slug, headerless: true, available: ())))
+} else if build-mode == "templates-all" {
+  // Standalone headerless export of ALL 18 built-in templates regardless of enabled_templates
+  join-pages(TEMPLATE_CATALOG.map(t => template-page(prof, cfg, t.slug, headerless: true, available: ())))
 } else if build-mode == "page" {
   // Single-page fast preview for Diary Studio web app
   let pair = sample-weekend-pair(year)
@@ -600,5 +603,5 @@
   }
   join-pages(pages)
 } else {
-  panic("Unknown build mode: " + build-mode + " (expected 'sampler', 'full', 'page', or 'templates')")
+  panic("Unknown build mode: " + build-mode + " (expected 'sampler', 'full', 'page', 'templates', or 'templates-all')")
 }

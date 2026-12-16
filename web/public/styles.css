@@ -275,10 +275,10 @@ body {
   cursor: pointer;
 }
 
-.cat-btn.active {
-  background: var(--accent);
+.cat-btn:hover {
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .preview-card {

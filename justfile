@@ -73,6 +73,22 @@ templates config="config/2027.yaml":
     ) for p in ("manta", "rmpro") ]'
     @ls -lh {{out_dir}}/templates-2027-*-no-header.pdf {{out_dir}}/templates-2027-*-individual.zip
 
+# Export ALL 18 templates as standalone headerless PDFs (combined + ZIP of individual PDFs), even when disabled in diary
+templates-all config="config/2027.yaml":
+    @mkdir -p {{out_dir}}
+    typst compile --input profile=manta --input config={{config}} --input mode=templates-all planner.typ {{out_dir}}/templates-2027-all-manta-no-header.pdf
+    typst compile --input profile=rmpro --input config={{config}} --input mode=templates-all planner.typ {{out_dir}}/templates-2027-all-rmpro-no-header.pdf
+    @python3 -c 'import json, os, subprocess, tempfile, zipfile; \
+    slugs = json.loads(subprocess.check_output(["typst", "eval", "import \"pages/templates.typ\": TEMPLATE_CATALOG; TEMPLATE_CATALOG.map(t => t.slug)"]).decode()); \
+    [ ( \
+      d := tempfile.mkdtemp(), \
+      [subprocess.check_call(["typst", "compile", "--input", f"profile={p}", "--input", "config={{config}}", "--input", "mode=page", "--input", f"page_type=tpl-bare:{s}", "planner.typ", os.path.join(d, f"{s}-{p}.pdf")]) for s in slugs], \
+      (z := zipfile.ZipFile(f"{{out_dir}}/templates-2027-all-{p}-individual.zip", "w", zipfile.ZIP_DEFLATED)), \
+      [z.write(os.path.join(d, f"{s}-{p}.pdf"), arcname=f"{s}-{p}.pdf") for s in slugs], \
+      z.close() \
+    ) for p in ("manta", "rmpro") ]'
+    @ls -lh {{out_dir}}/templates-2027-all-*-no-header.pdf {{out_dir}}/templates-2027-all-*-individual.zip
+
 # Render PNG previews for any PDF (usage: just preview out/calibration.pdf out/cal)
 preview pdf prefix dpi=preview_dpi:
     pdftoppm -r {{dpi}} -png "{{pdf}}" "{{prefix}}"
