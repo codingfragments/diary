@@ -1239,11 +1239,30 @@ function renderRequests() {
       const acceptBtn = el("button", {
         class: "btn secondary small",
         text: "Accept",
+        disabled: state.llmRunActive,
         onclick: async () => {
-          const res = await fetch(`/api/requests/${r.id}/accept`, { method: "POST" });
-          if (res.ok) {
-            showToast("Request marked applied");
+          const ok = window.confirm(
+            `Accept "${r.title}" and remove this request from the list?\n\nYour edited Typst files stay in the workspace; the request entry, preview images, and rollback snapshot will be deleted.`,
+          );
+          if (!ok) return;
+          acceptBtn.disabled = true;
+          try {
+            const acc = await fetch(`/api/requests/${r.id}/accept`, { method: "POST" });
+            if (!acc.ok) {
+              const d = await acc.json().catch(() => ({}));
+              showToast(d.error || "Could not accept request", true);
+              return;
+            }
+            const del = await fetch(`/api/requests/${r.id}`, { method: "DELETE" });
+            if (!del.ok) {
+              const d = await del.json().catch(() => ({}));
+              showToast(d.error || "Accepted, but could not remove request", true);
+            } else {
+              showToast("Accepted changes and removed request");
+            }
             await refreshRequests();
+          } finally {
+            acceptBtn.disabled = false;
           }
         },
       });
