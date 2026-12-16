@@ -4,6 +4,7 @@
 // Both runners stream live progress & log events and support AbortSignal cancellation.
 
 import { readdir, readFile, writeFile } from "node:fs/promises";
+import crypto from "node:crypto";
 import path from "node:path";
 import type { LlmRunnerConfig } from "./cli-config.ts";
 
@@ -36,11 +37,12 @@ function resolveSafeRepoFile(repoRoot: string, relPath: string): { ok: true; ful
   return { ok: true, full, rel: norm };
 }
 
-// Parse one NDJSON line emitted by `pi --mode json` into a concise human log message + turn/text updates.
+// Parse one NDJSON line emitted by `pi --mode json` into a concise human log message + turn/text/error updates.
 export function parsePiJsonEvent(line: string): {
-  kind: "turn_start" | "tool_start" | "tool_end" | "assistant_text" | "other";
+  kind: "turn_start" | "tool_start" | "tool_end" | "assistant_text" | "assistant_error" | "other";
   logLine?: string;
   assistantText?: string;
+  errorMessage?: string;
 } {
   let ev: any;
   try {
@@ -49,6 +51,10 @@ export function parsePiJsonEvent(line: string): {
     return { kind: "other" };
   }
   const t = ev?.type;
+  if (t === "error") {
+    const errMsg = String(ev.errorMessage ?? ev.error ?? ev.message ?? "Unknown pi error");
+    return { kind: "assistant_error", errorMessage: errMsg, logLine: `ERROR: ${errMsg}` };
+  }
   if (t === "turn_start") {
     return { kind: "turn_start" };
   }
@@ -70,6 +76,10 @@ export function parsePiJsonEvent(line: string): {
     };
   }
   if (t === "message_end" && ev.message?.role === "assistant") {
+    if (ev.message.stopReason === "error" || ev.message.errorMessage) {
+      const errMsg = String(ev.message.errorMessage || "Assistant turn failed with stopReason=error");
+      return { kind: "assistant_error", errorMessage: errMsg, logLine: `ERROR: ${errMsg}` };
+    }
     const parts = Array.isArray(ev.message.content) ? ev.message.content : [];
     const txt = parts
       .filter((p: any) => p?.type === "text" && typeof p.text === "string")
@@ -112,8 +122,14 @@ export async function runPiHeadless(
 
   const proc = Bun.spawn(argv, {
     cwd: repoRoot,
+    stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
+    env: {
+      ...process.env,
+      // Required by Datadog AI Gateway provider headers in ~/.pi/agent/models.json when running outside an interactive pi session
+      PI_CLIENT_SESSION_ID: process.env.PI_CLIENT_SESSION_ID || `diary-studio-${crypto.randomUUID()}`,
+    },
   });
 
   let timedOut = false;
@@ -146,6 +162,7 @@ export async function runPiHeadless(
 
   let turnCount = 0;
   let lastAssistantText = "";
+  let lastAssistantError = "";
   const rawLog: string[] = [];
 
   const readStdout = (async () => {
@@ -167,11 +184,16 @@ export async function runPiHeadless(
             const pct = Math.min(76, 22 + turnCount * 8);
             cb.onProgress(pct, `LLM turn ${turnCount} running...`);
             cb.onLog(`--- Turn ${turnCount} ---`);
+          } else if (parsed.kind === "assistant_error" && parsed.errorMessage) {
+            lastAssistantError = parsed.errorMessage;
+            rawLog.push(parsed.logLine ?? parsed.errorMessage);
+            cb.onLog(parsed.logLine ?? `ERROR: ${parsed.errorMessage}`);
           } else if (parsed.logLine) {
             rawLog.push(parsed.logLine);
             cb.onLog(parsed.logLine);
           } else if (parsed.assistantText) {
             lastAssistantText = parsed.assistantText;
+            lastAssistantError = "";
           }
         }
         idx = buf.indexOf("\n");
@@ -189,8 +211,10 @@ export async function runPiHeadless(
     cb.onLog(`stderr: ${stderr.trim().slice(0, 800)}`);
   }
 
-  const finalCode = aborted ? 130 : timedOut ? 124 : exitCode;
+  // pi --mode json exits 0 even when an assistant turn ends with stopReason="error"; surface that as failure!
+  const finalCode = aborted ? 130 : timedOut ? 124 : lastAssistantError && exitCode === 0 ? 1 : exitCode;
   const output =
+    lastAssistantError ||
     lastAssistantText ||
     (aborted
       ? "Run cancelled by user."
