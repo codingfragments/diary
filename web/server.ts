@@ -85,7 +85,7 @@ export interface BuildArtifact {
 export interface BuildRecord {
   id: string;
   createdAt: string;
-  mode: "full" | "sampler" | "templates";
+  mode: "full" | "sampler" | "templates" | "templates-all";
   profiles: string[];
   pageCount: number;
   parityOk: boolean;
@@ -617,18 +617,22 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
   // Shared PDF build execution used by synchronous POST /api/build and streaming POST /api/build/start
   async function executePdfBuild(
-    mode: "full" | "sampler" | "templates",
+    mode: "full" | "sampler" | "templates" | "templates-all",
     profiles: string[],
     cfgToUse: PlannerConfig,
     onProgress?: (pct: number, stage: string, line?: string) => void,
     signal?: AbortSignal,
     onBeginFinalize?: () => void,
   ): Promise<{ ok: true; build: BuildRecord } | { ok: false; status: number; error: string; log?: string }> {
-    if (mode === "templates" && cfgToUse.options.enabled_templates.length === 0) {
+    const isTplExport = mode === "templates" || mode === "templates-all";
+    const tplSlugs = mode === "templates-all"
+      ? TEMPLATE_CATALOG.map((t) => t.slug)
+      : cfgToUse.options.enabled_templates;
+    if (mode === "templates" && tplSlugs.length === 0) {
       return {
         ok: false,
         status: 400,
-        error: "Select at least one template in the Templates section before exporting headerless templates.",
+        error: "Select at least one template in the Templates section, or choose 'All 18 Templates (No Header)'.",
       };
     }
     const started = Date.now();
@@ -655,8 +659,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       }
       const prof = profiles[idx]!;
       const basePct = 10 + Math.round(idx * perProfWeight);
-      const pdfName = mode === "templates"
-        ? `templates-${cfgToUse.year}-${prof}-no-header.pdf`
+      const pdfName = isTplExport
+        ? `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-no-header.pdf`
         : `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
       const pdfPath = path.join(bdir, pdfName);
 
@@ -688,9 +692,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       }
 
       let parsedManifest: Array<{ id: string; page: number }> = [];
-      if (mode === "templates") {
-        // Headerless template pages intentionally emit no page anchors/nav; construct deterministic manifest from enabled_templates
-        parsedManifest = cfgToUse.options.enabled_templates.map((slug, i) => ({
+      if (isTplExport) {
+        parsedManifest = tplSlugs.map((slug, i) => ({
           id: `template-bare-${slug}`,
           page: i + 1,
         }));
@@ -738,7 +741,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
       artifacts.push({
         filename: pdfName,
-        label: mode === "templates"
+        label: isTplExport
           ? `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} Combined Templates PDF (No Header)`
           : `${prof === "manta" ? "Supernote Manta" : "reMarkable Paper Pro"} PDF (${mode})`,
         sizeBytes: st.size,
@@ -747,16 +750,16 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       });
 
       // For templates export, ALSO compile individual 1-page headerless PDFs and bundle into a ZIP archive!
-      if (mode === "templates") {
+      if (isTplExport) {
         onProgress?.(
           basePct + Math.round(perProfWeight * 0.85),
           `Packaging individual ${prof} template PDFs into ZIP...`,
-          `Compiling ${cfgToUse.options.enabled_templates.length} individual headerless PDFs for ${prof}...`,
+          `Compiling ${tplSlugs.length} individual headerless PDFs for ${prof}...`,
         );
         const indivDir = path.join(bdir, `indiv-${prof}`);
         await mkdir(indivDir, { recursive: true });
         try {
-          for (const slug of cfgToUse.options.enabled_templates) {
+          for (const slug of tplSlugs) {
             if (signal?.aborted) {
               return { ok: false, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
             }
@@ -787,7 +790,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               return { ok: false, status: 500, error: `Failed compiling individual template ${slug} (${prof})`, log: sc.stderr };
             }
           }
-          const zipName = `templates-${cfgToUse.year}-${prof}-individual.zip`;
+          const zipName = `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-individual.zip`;
           const zipPath = path.join(bdir, zipName);
           const zipRes = await runCmd(
             [
@@ -820,7 +823,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         }
       }
 
-      if (mode === "sampler" || mode === "templates") {
+      if (mode === "sampler" || isTplExport) {
         onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
         const prevPrefix = path.join(bdir, `prev-${prof}`);
         const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], repoRoot, 60_000, signal);
@@ -1213,12 +1216,18 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         let handedOff = false;
         try {
           const body = (await req.json()) as {
-            mode?: "full" | "sampler" | "templates";
+            mode?: "full" | "sampler" | "templates" | "templates-all";
             profiles?: string[];
             config?: unknown;
           };
-          const mode: "full" | "sampler" | "templates" =
-            body.mode === "sampler" ? "sampler" : body.mode === "templates" ? "templates" : "full";
+          const mode: "full" | "sampler" | "templates" | "templates-all" =
+            body.mode === "sampler"
+              ? "sampler"
+              : body.mode === "templates"
+                ? "templates"
+                : body.mode === "templates-all"
+                  ? "templates-all"
+                  : "full";
           const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
           const profiles = [...new Set(requestedProfiles)].filter((p) => VALID_PROFILES.has(p));
           if (profiles.length === 0) return jsonRes({ error: "Select at least one valid profile (manta, rmpro)" }, 400);

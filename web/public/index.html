@@ -157,11 +157,10 @@
                 <span class="mono muted small" id="templates-count-badge">0 selected</span>
                 <button id="btn-tpl-all" class="btn secondary small">All</button>
                 <button id="btn-tpl-none" class="btn secondary small">Clear</button>
-                <button id="btn-export-templates" class="btn primary small" disabled>Export No-Header PDF</button>
               </div>
             </div>
             <div class="muted small" style="margin-bottom:8px">
-              Disabled by default. When at least one template is enabled, a header-nav-only <strong>Templates</strong> section is added and linked from the Year page — or export selected templates with <strong>no header</strong>.
+              Disabled by default. Selected templates appear in the diary's header-nav-only <strong>Templates</strong> section (linked from the Year page). Export enabled or all 18 templates headerless via <strong>Build &amp; Download PDFs</strong>.
             </div>
             <div class="sub-group-head" style="margin-bottom:6px">
               <span class="variant-label mono muted small" style="margin:0">STRUCTURED TEMPLATES (11)</span>
@@ -512,7 +511,8 @@
             <select id="build-mode">
               <option value="full">Individual Full Diary (all configured pages)</option>
               <option value="sampler">Sampler (1 page per active type + contact sheets)</option>
-              <option value="templates">Enabled Templates Only (No Header PDFs)</option>
+              <option value="templates">Enabled Templates Only (No Header PDF + ZIP)</option>
+              <option value="templates-all">All 18 Templates (No Header PDF + ZIP)</option>
             </select>
           </label>
           <div class="field">

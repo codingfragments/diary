@@ -728,6 +728,18 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     const zBytes = new Uint8Array(await zipDl.arrayBuffer());
     expect([zBytes[0], zBytes[1], zBytes[2], zBytes[3]]).toEqual([0x50, 0x4b, 0x03, 0x04]);
 
+    // Verify mode="templates-all" exports ALL 18 templates (combined PDF + 18-PDF ZIP) even when enabled_templates is []
+    const allTplRes = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "templates-all", profiles: ["rmpro"], config: await loadFixtureConfig() }),
+    });
+    expect(allTplRes.status).toBe(200);
+    const allTplData = (await allTplRes.json()) as any;
+    expect(allTplData.build.pageCount).toBe(18);
+    expect(allTplData.build.linkCounts.rmpro).toBe(0);
+    expect(allTplData.build.artifacts.some((a: any) => a.filename.includes("-all-rmpro-individual.zip"))).toBe(true);
+
     // Build deletion: single build, delete older (keep=1), and delete all
     const beforeList = ((await (await fetch(`${baseUrl}/api/builds`)).json()) as any).builds;
     expect(beforeList.length).toBeGreaterThanOrEqual(2);
