@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -11,6 +11,7 @@ import {
   type PlannerConfig,
 } from "./config-utils.ts";
 import { parseStudioCliArgs, validateLlmConfig } from "./cli-config.ts";
+import { annotationsToPromptText, cssToPt, validateAnnotationSession } from "./annotations.ts";
 import { parsePiJsonEvent } from "./llm-runner.ts";
 import { renderTypstContactSheet } from "./contact-sheet.ts";
 import { renderHomebrewFormula } from "../scripts/build-release.ts";
@@ -1040,6 +1041,112 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       failGw.stop(true);
     }
   }, 30_000);
+
+  test("M3 annotation session: cssToPt mapping, validateAnnotationSession, and annotationsToPromptText", () => {
+    // Coordinate mapping round-trip
+    const p = cssToPt(230.4, 307.2, 460.8, 614.4);
+    expect(p.x).toBeCloseTo(230.4, 5);
+    expect(p.y).toBeCloseTo(307.2, 5);
+
+    const session = {
+      version: 1,
+      pageType: "day-weekday",
+      profile: "rmpro",
+      pageW_pt: 460.8,
+      pageH_pt: 614.4,
+      annotations: [
+        { id: "box-1", tool: "box", rect_pt: { x: 42, y: 140, w: 100, h: 28 }, color: "#d0021b", comment: "Keep blank line" },
+        { id: "arrow-2", tool: "arrow", from_pt: { x: 100, y: 200 }, to_pt: { x: 300, y: 400 }, color: "#1259d6", comment: "Move right column here" },
+        { id: "pen-3", tool: "freehand", points_pt: [{ x: 10, y: 10 }, { x: 50, y: 30 }], color: "#0f8a3d", comment: "" },
+        { id: "pin-4", tool: "pin", at_pt: { x: 200, y: 300 }, color: "#d0021b", comment: "Add 2 habit rows here" },
+      ],
+    };
+    const chk = validateAnnotationSession(session);
+    expect(chk.ok).toBe(true);
+
+    const bad = structuredClone(session);
+    bad.annotations.push({ id: "pin-4", tool: "pin", at_pt: { x: -5, y: 300 }, color: "#d0021b", comment: "" });
+    const badChk = validateAnnotationSession(bad);
+    expect(badChk.ok).toBe(false);
+
+    const txt = annotationsToPromptText(session);
+    expect(txt).toContain("[BOX] rect: x=42.0 y=140.0 w=100.0 h=28.0");
+    expect(txt).toContain("[ARROW] from (100.0, 200.0) to (300.0, 400.0)");
+    expect(txt).toContain("[PIN] at (200.0, 300.0)");
+    expect(txt).toContain("Add 2 habit rows here");
+  });
+
+  test("POST /api/annotations saves session, composite PNG, inbox copy, and a ready-to-run request", async () => {
+    const session = {
+      version: 1,
+      pageType: "notes-index",
+      profile: "nomad",
+      pageW_pt: 460.8,
+      pageH_pt: 614.4,
+      annotations: [
+        { id: "box-1", tool: "box", rect_pt: { x: 40, y: 50, w: 120, h: 40 }, color: "#d0021b", comment: "Highlight index table" },
+      ],
+    };
+    // 1x1 transparent PNG data URL (magic bytes valid)
+    const png1px = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    const res = await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, annotatedPngBase64: png1px }),
+    });
+    expect(res.status).toBe(201);
+    const data = (await res.json()) as any;
+    expect(data.ok).toBe(true);
+    expect(data.request.status).toBe("draft");
+    expect(data.request.prompt).toContain("[BOX] rect: x=40.0 y=50.0 w=120.0 h=40.0");
+
+    const annDir = data.annotationsDir;
+    expect(await Bun.file(path.join(annDir, "annotations.json")).exists()).toBe(true);
+    const pngBytes = new Uint8Array(await readFile(path.join(annDir, "annotated.png")));
+    expect([pngBytes[0], pngBytes[1], pngBytes[2], pngBytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(await Bun.file(data.request.savedPath).exists()).toBe(true);
+
+    // Invalid session rejected (out-of-bounds rect)
+    const badRes = await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: { ...session, annotations: [{ ...session.annotations[0], rect_pt: { x: 400, y: 590, w: 100, h: 40 } }] } }),
+    });
+    expect(badRes.status).toBe(400);
+
+    // Non-PNG base64 rejected
+    const badPng = await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, annotatedPngBase64: "data:image/png;base64,AAAA" }),
+    });
+    expect(badPng.status).toBe(400);
+
+    // Unknown profile / invalid pageType rejected without persisting
+    const badProf = await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: { ...session, profile: "nonexistent" } }),
+    });
+    expect(badProf.status).toBe(400);
+    const badPage = await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session: { ...session, pageType: "not-a-page" } }),
+    });
+    expect(badPage.status).toBe(400);
+
+    // Failed PNG must not leave an orphaned annotation dir ("QUJDRA==" decodes to ABCD — not a PNG signature)
+    const beforeCount = (await readdir(path.join(fixtureRoot, "studio", "annotations"))).length;
+    await fetch(`${baseUrl}/api/annotations`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session, annotatedPngBase64: "data:image/png;base64,QUJDRA==" }),
+    });
+    const afterCount = (await readdir(path.join(fixtureRoot, "studio", "annotations"))).length;
+    expect(afterCount).toBe(beforeCount);
+  });
 
   test("Phase 6 freeze_check.py passes on identical/appended manifests and fails on removed, inserted, or reordered pages", async () => {
     const fDir = path.join(fixtureRoot, "freeze-test");

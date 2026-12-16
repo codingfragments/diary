@@ -50,6 +50,7 @@ import {
 } from "./cli-config.ts";
 import { listAvailablePiModels, runLlmRequest } from "./llm-runner.ts";
 import { renderTypstContactSheet } from "./contact-sheet.ts";
+import { annotationsToPromptText, validateAnnotationSession } from "./annotations.ts";
 import {
   SAFE_NAME_RE,
   deleteNamedConfig,
@@ -471,10 +472,34 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     ];
     const mdPath = path.join(inboxRequestsDir, `${item.id}.md`);
     const jsonPath = path.join(inboxRequestsDir, `${item.id}.json`);
-    await Promise.all([
+    // Track pre-existence so a re-save failure NEVER deletes a prior audit copy
+    let mdExisted = false;
+    let jsonExisted = false;
+    try {
+      await stat(mdPath);
+      mdExisted = true;
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err; // propagate permission/IO errors; only ENOENT means absent
+    }
+    try {
+      await stat(jsonPath);
+      jsonExisted = true;
+    } catch (err: any) {
+      if (err?.code !== "ENOENT") throw err;
+    }
+    // Await both writes independently: if either fails, the caller can derive BOTH paths
+    // for cleanup from item.id without relying on which write succeeded.
+    const [mdRes, jsonRes] = await Promise.allSettled([
       atomicWrite(mdPath, mdLines.join("\n")),
       atomicWrite(jsonPath, JSON.stringify(item, null, 2)),
     ]);
+    if (mdRes.status === "rejected" || jsonRes.status === "rejected") {
+      const firstErr = mdRes.status === "rejected" ? mdRes.reason : jsonRes.reason;
+      // Clean up ONLY NEWLY created files; preserve any pre-existing audit copies
+      if (!mdExisted) await rm(mdPath, { force: true }).catch(() => undefined);
+      if (!jsonExisted) await rm(jsonPath, { force: true }).catch(() => undefined);
+      throw firstErr instanceof Error ? firstErr : new Error(String(firstErr));
+    }
     return mdPath;
   }
 
@@ -1217,6 +1242,103 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           llmConfig: activeLlmConfig,
           apiKeyPresent: Boolean(process.env[activeLlmConfig.apiKeyEnv]),
         });
+      }
+
+      // ---------- API: ANNOTATIONS (M3) ----------
+      // Save a graphical annotation session: annotated.png (optional) + annotations.json + ready-to-run prompt.
+      // When LLM is disabled, saves to the offline inbox; when enabled (and repo-local), queues as a request.
+      if (req.method === "POST" && pathname === "/api/annotations") {
+        await ensureStudioDirs();
+        const body = (await req.json()) as {
+          session?: unknown;
+          annotatedPngBase64?: string;
+        };
+        const check = validateAnnotationSession(body.session);
+        if (!check.ok) return jsonRes({ error: "Invalid annotation session", errors: check.errors }, 400);
+        const session = check.session;
+
+        // Validate profile and pageType against the SAME rules as preview/requests before persisting anything
+        if (!(await isKnownProfile(session.profile))) {
+          return jsonRes({ error: `Unknown profile '${session.profile}'` }, 400);
+        }
+        const curCfg = await loadConfig();
+        if (!isValidPageType(session.pageType, curCfg)) {
+          return jsonRes({ error: `Invalid pageType '${session.pageType}'` }, 400);
+        }
+
+        // Validate the composite PNG completely BEFORE writing anything to disk
+        let pngBytes: Buffer | null = null;
+        if (typeof body.annotatedPngBase64 === "string" && body.annotatedPngBase64.length > 0) {
+          const PNG_RE = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
+          if (!PNG_RE.test(body.annotatedPngBase64) || body.annotatedPngBase64.length > 12_000_000) {
+            return jsonRes({ error: "annotatedPngBase64 must be a data:image/png base64 string under 12 MB" }, 400);
+          }
+          pngBytes = Buffer.from(body.annotatedPngBase64.slice("data:image/png;base64,".length), "base64");
+          // Full 8-byte PNG signature check
+          const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+          if (pngBytes.length < 8 || !pngBytes.subarray(0, 8).equals(PNG_SIG)) {
+            return jsonRes({ error: "annotatedPngBase64 does not decode to a PNG (invalid signature)" }, 400);
+          }
+        }
+
+        const now = new Date().toISOString();
+        const annId = `ann-${Date.now().toString(36)}-${crypto.randomBytes(2).toString("hex")}`;
+        const annDir = path.join(dataPaths.annotationsDir, annId);
+        await mkdir(annDir, { recursive: true });
+        try {
+          await atomicWrite(path.join(annDir, "annotations.json"), JSON.stringify(session, null, 2));
+          if (pngBytes) {
+            await writeFile(path.join(annDir, "annotated.png"), pngBytes);
+          }
+        } catch (writeErr) {
+          // Clean up the partially-written annotation dir on failure
+          await rm(annDir, { recursive: true, force: true }).catch(() => undefined);
+          throw writeErr;
+        }
+
+        // Build the ready-to-run prompt text from exact pt coordinates
+        const promptText = annotationsToPromptText(session);
+        const annRequest: PageRequest = {
+          id: `req-${annId}`,
+          createdAt: now,
+          updatedAt: now,
+          kind: "change",
+          targetPage: session.pageType,
+          title: `Annotated: ${session.pageType}`,
+          prompt: promptText,
+          profile: session.profile,
+          status: cli.llmEnabled ? "draft" : "saved",
+          savedPath: null,
+          beforePreviewUrl: null,
+          iterations: [],
+        };
+        try {
+          const inboxMd = await saveRequestToInbox(annRequest);
+          annRequest.savedPath = inboxMd;
+          await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            list.unshift(annRequest);
+            await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
+          });
+        } catch (persistErr) {
+          // Roll back annotation dir AND BOTH inbox paths derived independently from the request id
+          await rm(annDir, { recursive: true, force: true }).catch(() => undefined);
+          const mdPath = path.join(inboxRequestsDir, `${annRequest.id}.md`);
+          const jsonPath = path.join(inboxRequestsDir, `${annRequest.id}.json`);
+          await rm(mdPath, { force: true }).catch(() => undefined);
+          await rm(jsonPath, { force: true }).catch(() => undefined);
+          throw persistErr;
+        }
+        return jsonRes(
+          {
+            ok: true,
+            annotationId: annId,
+            annotationsDir: path.join(dataPaths.annotationsDir, annId),
+            request: annRequest,
+            llmEnabled: cli.llmEnabled,
+          },
+          201,
+        );
       }
 
       // ---------- API: LIVE RUN SSE EVENTS & CANCEL ----------

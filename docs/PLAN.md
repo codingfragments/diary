@@ -98,9 +98,9 @@ Agreed architectural decisions:
 
 ### M3: Graphical Page Annotator Popup
 
-- [ ] Add an "Annotate & Adjust" popup modal on any live page preview with optional 10 mm grid and `pt` ruler overlay
-- [ ] Implement HTML5 Canvas / SVG marking tools: Rectangle/Region box, Arrow, Freehand pen, and Numbered comment pins (`#1`, `#2`, `#3`) paired with a sidebar comment list (plus Undo, Redo, color picker, Clear)
-- [ ] Map all canvas drawings 1:1 into exact `460.8 x 614.4 pt` Typst coordinates and export `annotated.png` + `annotations.json` to `~/.local/cf-diary/annotations/<id>/` (and to `~/.local/cf-diary/requests/` when LLM is disabled)
+- [x] Add an "Annotate & Adjust" popup modal on any live page preview with optional 10 mm grid and `pt` ruler overlay
+- [x] Implement HTML5 Canvas / SVG marking tools: Rectangle/Region box, Arrow, Freehand pen, and Numbered comment pins (`#1`, `#2`, `#3`) paired with a sidebar comment list (plus Undo, Redo, color picker, Clear)
+- [x] Map all canvas drawings 1:1 into exact `460.8 x 614.4 pt` Typst coordinates and export `annotated.png` + `annotations.json` to `~/.local/cf-diary/annotations/<id>/` (and to `~/.local/cf-diary/requests/` when LLM is disabled)
 
 ### M4: Vision LLM Loop & Explicit Template Versioning
 
