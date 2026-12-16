@@ -3,7 +3,8 @@
 // bundles immutable templates/fonts/UI into share/cf-diary/, archives .tar.gz + SHA256,
 // and generates a Homebrew formula (Formula/cf-diary.rb) for codingfragments/homebrew-tap.
 
-import { copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 
@@ -15,6 +16,10 @@ export interface FormulaTarget {
   linuxArm64Sha?: string;
   linuxX64Sha?: string;
 }
+
+export const SUPPORTED_OSES = new Set(["macos", "linux"]);
+export const SUPPORTED_ARCHES = new Set(["arm64", "x64"]);
+const TAG_RE = /^v[0-9][0-9A-Za-z._-]{0,63}$/;
 
 export function renderHomebrewFormula(t: FormulaTarget): string {
   const tag = t.version.startsWith("v") ? t.version : `v${t.version}`;
@@ -90,9 +95,19 @@ async function main() {
     const a = args[i]!;
     if (a === "--version" && args[i + 1]) version = args[++i]!;
     else if (a === "--out" && args[i + 1]) outDir = path.resolve(args[++i]!);
-    else if (a === "--os" && args[i + 1]) osLabel = args[++i]! as "macos" | "linux";
-    else if (a === "--arch" && args[i + 1]) archLabel = args[++i]! as "arm64" | "x64";
+    else if (a === "--os" && args[i + 1]) osLabel = args[++i]!;
+    else if (a === "--arch" && args[i + 1]) archLabel = args[++i]!;
     else if (a === "--target" && args[i + 1]) bunTarget = args[++i]!;
+  }
+
+  if (!TAG_RE.test(version)) {
+    throw new Error(`Invalid version tag '${version}' (expected e.g. v0.1.0)`);
+  }
+  if (!SUPPORTED_OSES.has(osLabel)) {
+    throw new Error(`Unsupported --os '${osLabel}' (expected ${[...SUPPORTED_OSES].join(" or ")})`);
+  }
+  if (!SUPPORTED_ARCHES.has(archLabel)) {
+    throw new Error(`Unsupported --arch '${archLabel}' (expected ${[...SUPPORTED_ARCHES].join(" or ")})`);
   }
 
   const tag = version.startsWith("v") ? version : `v${version}`;
@@ -100,6 +115,7 @@ async function main() {
   const stageDir = path.join(outDir, `stage-${osLabel}-${archLabel}`);
   const binDir = path.join(stageDir, "bin");
   const shareDir = path.join(stageDir, "share", "cf-diary");
+  const oflNoticeDir = path.join(repoRoot, "assets", "fonts");
 
   await rm(stageDir, { recursive: true, force: true });
   await mkdir(binDir, { recursive: true });
@@ -121,6 +137,16 @@ async function main() {
   await mkdir(path.join(shareDir, "config"), { recursive: true });
   await copyFile(path.join(repoRoot, "config", "2027.yaml"), path.join(shareDir, "config", "2027.yaml"));
   await copyFile(path.join(repoRoot, "planner.typ"), path.join(shareDir, "planner.typ"));
+  // Copy application license + standalone OFL font redistribution notices into the archive
+  if (existsSync(path.join(repoRoot, "LICENSE"))) {
+    await copyFile(path.join(repoRoot, "LICENSE"), path.join(stageDir, "LICENSE"));
+  }
+  for (const f of await readdir(oflNoticeDir)) {
+    const upper = f.toUpperCase();
+    if (upper.startsWith("LICENSE") || upper.startsWith("OFL") || upper.includes("NOTICE")) {
+      await copyFile(path.join(oflNoticeDir, f), path.join(shareDir, "assets", "fonts", f));
+    }
+  }
 
   const archivePath = path.join(outDir, archiveName);
   const tar = Bun.spawnSync(["tar", "-czf", archivePath, "-C", stageDir, "bin", "share"], {

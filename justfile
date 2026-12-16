@@ -92,8 +92,8 @@ backup dest="$HOME/Backups/diary-2027":
 # Export enabled templates as standalone headerless PDFs (combined + ZIP of individual PDFs)
 templates config="config/2027.yaml":
     @mkdir -p {{out_dir}}
-    typst compile --input profile=manta --input config={{config}} --input mode=templates planner.typ {{out_dir}}/templates-2027-manta-no-header.pdf
-    typst compile --input profile=rmpro --input config={{config}} --input mode=templates planner.typ {{out_dir}}/templates-2027-rmpro-no-header.pdf
+    typst compile {{font_flags}} --input profile=manta --input config={{config}} --input mode=templates planner.typ {{out_dir}}/templates-2027-manta-no-header.pdf
+    typst compile {{font_flags}} --input profile=rmpro --input config={{config}} --input mode=templates planner.typ {{out_dir}}/templates-2027-rmpro-no-header.pdf
     @python3 -c 'import os, subprocess, tempfile, zipfile; \
     slugs = subprocess.check_output(["typst", "eval", "yaml(\"{{config}}\").at(\"options\", default: (:)).at(\"enabled_templates\", default: ())"]).decode(); \
     import json; slugs = json.loads(slugs); \
@@ -109,8 +109,8 @@ templates config="config/2027.yaml":
 # Export ALL 18 templates as standalone headerless PDFs (combined + ZIP of individual PDFs), even when disabled in diary
 templates-all config="config/2027.yaml":
     @mkdir -p {{out_dir}}
-    typst compile --input profile=manta --input config={{config}} --input mode=templates-all planner.typ {{out_dir}}/templates-2027-all-manta-no-header.pdf
-    typst compile --input profile=rmpro --input config={{config}} --input mode=templates-all planner.typ {{out_dir}}/templates-2027-all-rmpro-no-header.pdf
+    typst compile {{font_flags}} --input profile=manta --input config={{config}} --input mode=templates-all planner.typ {{out_dir}}/templates-2027-all-manta-no-header.pdf
+    typst compile {{font_flags}} --input profile=rmpro --input config={{config}} --input mode=templates-all planner.typ {{out_dir}}/templates-2027-all-rmpro-no-header.pdf
     @python3 -c 'import json, os, subprocess, tempfile, zipfile; \
     slugs = json.loads(subprocess.check_output(["typst", "eval", "import \"pages/templates.typ\": TEMPLATE_CATALOG; TEMPLATE_CATALOG.map(t => t.slug)"]).decode()); \
     [ ( \

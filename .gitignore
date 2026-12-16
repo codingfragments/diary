@@ -11,3 +11,4 @@ studio/previews/
 studio/requests.json
 studio/feedback.json
 studio/llm-config.json
+*.bun-build

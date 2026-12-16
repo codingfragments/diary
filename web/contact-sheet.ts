@@ -38,7 +38,14 @@ export async function renderTypstContactSheet(
       };
       if (signal?.aborted) onAbort();
       else signal?.addEventListener("abort", onAbort, { once: true });
+      // Restore bounded execution (60 s) matching the former montage timeout
+      const timer = setTimeout(() => {
+        try {
+          proc.kill("SIGTERM");
+        } catch {}
+      }, 60_000);
       const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+      clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       return { exitCode, stderr, aborted };
     };
