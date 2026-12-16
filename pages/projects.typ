@@ -117,22 +117,18 @@
             mono(prof, size: 7.5pt, weight: "bold", color: if sl.is_spare { "line" } else { "mid" })[#pad2(sl.num)]
           ))
         ),
-        // Project title -> project
-        safe-link(plbl, available,
-          box(width: col-proj, height: row-h, inset: (right: 8pt), align(left + horizon,
-            if sl.is_spare {
-              mono(prof, size: 7pt, color: "line")[#sl.title]
-            } else {
-              sans(prof, size: 9.5pt, weight: "medium", color: "ink")[#sl.title]
-            }
-          ))
-        ),
+        // Project title (unlinked; empty on spares for handwriting)
+        box(width: col-proj, height: row-h, inset: (right: 8pt), align(left + horizon,
+          if not sl.is_spare {
+            sans(prof, size: 9.5pt, weight: "medium", color: "ink")[#sl.title]
+          }
+        )),
         // Area link
         safe-link(albl, available,
           box(width: col-area, height: row-h, align(left + horizon,
             if atitle != none {
               mono(prof, size: 6.8pt, color: "mid")[#atitle ›]
-            } else {
+            } else if not sl.is_spare {
               mono(prof, size: 6.5pt, color: "faint")[·]
             }
           ))
@@ -204,14 +200,17 @@
   )
 
   let hx = ml + 76pt
+  let clean-title = slot.at("title", default: "").trim()
   if slot.is_spare {
     place(top + left, dx: hx, dy: 66pt,
       sans(prof, size: 15pt, weight: "light", color: "line")[#slot.title]
     )
     hrule(prof, hx, pw - mr - 110pt, 90pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
+  } else if clean-title == "" {
+    hrule(prof, hx, pw - mr, 88pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
   } else {
     place(top + left, dx: hx, dy: 64pt,
-      sans(prof, size: 18pt, weight: "medium", color: "ink")[#slot.title]
+      sans(prof, size: 18pt, weight: "medium", color: "ink")[#clean-title]
     )
   }
 
@@ -273,12 +272,13 @@
   let notes-y = mid-y + 18pt + actions-cnt * 18.5pt + 14pt
   dot-notes-block(prof, ml, notes-y, body-w, body-bot - notes-y, label-text: "Notes")
 
+  let crumb-title = if clean-title != "" { clean-title } else { "P" + pad2(slot.num) }
   page-footer(
     prof,
     (
       (str(year), lbl-year(year)),
       ("Projects", lbl-projects()),
-      (slot.title, plbl),
+      (crumb-title, plbl),
     ),
     "P" + pad2(slot.num),
     available: available,

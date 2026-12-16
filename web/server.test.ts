@@ -33,11 +33,41 @@ beforeAll(async () => {
     await cp(path.join(SRC_REPO, dir), path.join(fixtureRoot, dir), { recursive: true });
   }
   await cp(path.join(SRC_REPO, "planner.typ"), path.join(fixtureRoot, "planner.typ"));
-  // Seed fixture config from committed HEAD baseline so user edits to live config/2027.yaml never break baseline assertions
-  const headCfg = Bun.spawnSync(["git", "show", "HEAD:config/2027.yaml"], { cwd: SRC_REPO });
-  if (headCfg.exitCode === 0 && headCfg.stdout.byteLength > 0) {
-    await writeFile(path.join(fixtureRoot, "config", "2027.yaml"), headCfg.stdout);
-  }
+  // Seed fixture config with a deterministic 524-page baseline (6 proj + 6 spares, 5 areas + 3 spares)
+  // so unit assertions never break as the user customizes config/2027.yaml.
+  const liveRaw = await readFile(path.join(SRC_REPO, "config", "2027.yaml"), "utf8");
+  const baseFixture = normalizeConfig(Bun.YAML.parse(liveRaw));
+  baseFixture.week_start = "monday";
+  baseFixture.options.weekday_notes_page = false;
+  baseFixture.options.workday_variant = "classic";
+  baseFixture.options.weekend_variant = "plans-diary";
+  baseFixture.options.include = { year: true, projects: true, areas: true, months: true, weeks: true, days: true, notes_pool: true };
+  baseFixture.options.custom_pages = [];
+  baseFixture.projects = {
+    notes_per_item: 2,
+    spares: 6,
+    items: [
+      { slug: "01", title: "Project 01", area: "01" },
+      { slug: "02", title: "Project 02", area: "01" },
+      { slug: "03", title: "Project 03", area: "02" },
+      { slug: "04", title: "Project 04", area: "02" },
+      { slug: "05", title: "Project 05", area: "03" },
+      { slug: "06", title: "Project 06", area: "04" },
+    ],
+  };
+  baseFixture.areas = {
+    notes_per_item: 2,
+    spares: 3,
+    items: [
+      { slug: "01", title: "Area 01" },
+      { slug: "02", title: "Area 02" },
+      { slug: "03", title: "Area 03" },
+      { slug: "04", title: "Area 04" },
+      { slug: "05", title: "Area 05" },
+    ],
+  };
+  baseFixture.notes_pool = { index: true, dotted: 20, lined: 5, blank: 5 };
+  await writeFile(path.join(fixtureRoot, "config", "2027.yaml"), Bun.YAML.stringify(baseFixture, null, 2), "utf8");
 
   // Main test server has llmEnabled: true so conflict/run tests work cleanly; offline mode tested separately below
   const app = createApp(fixtureRoot, { llmEnabled: true, inboxDir: fixtureInbox });
@@ -155,6 +185,10 @@ describe("config-utils & normalization", () => {
     const blankProj = structuredClone(cfg);
     blankProj.projects.items[0]!.title = "";
     expect(validateConfig(blankProj).ok).toBe(true);
+
+    // Live repository config/2027.yaml itself must always pass validation
+    const liveCfg = Bun.YAML.parse(await readFile(path.join(SRC_REPO, "config", "2027.yaml"), "utf8"));
+    expect(validateConfig(liveCfg).ok).toBe(true);
   });
 });
 

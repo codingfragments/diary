@@ -2,7 +2,7 @@
 // All measurements respect calibrated margins & exclusion zones from profiles/*.yaml.
 
 #import "calendar.typ": MONTH_NAMES, MONTH_LETTERS, weekday-letters, pad2, month-calendar-rows, week-info
-#import "nav.typ": lbl-year, lbl-month, lbl-week, lbl-day, lbl-projects, lbl-areas, safe-link
+#import "nav.typ": lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-projects, lbl-areas, safe-link
 
 // Profile accessors
 #let p-col(prof, key) = rgb(prof.colors.at(key))
@@ -153,7 +153,7 @@
 }
 
 // ---------- HEADER LOCAL NAVIGATOR: WEEK STRIP (for Day pages) ----------
-#let week-strip(prof, week-days, current-day, iso-week, week-lbl, year: 2027, week-start: "monday", available: none) = {
+#let week-strip(prof, week-days, current-day, iso-week, week-lbl, year: 2027, week-start: "monday", notes-mode: false, available: none) = {
   let pw = p-pt(prof.page.width_pt)
   let mr = p-pt(prof.margins_pt.right)
   let letters = weekday-letters(week-start: week-start)
@@ -176,7 +176,9 @@
     let x = sx + i * cw
     let on = d == current-day
     let in-year = d.year() == year
-    let dest = if in-year { lbl-day(d) } else { none }
+    let dest = if in-year {
+      if notes-mode and d.weekday() <= 5 { lbl-day-notes(d) } else { lbl-day(d) }
+    } else { none }
     let wd-col = if on { "base" } else if not in-year { "faint" } else if d.weekday() <= 5 { "mid" } else { "line" }
     let day-col = if on { "base" } else if not in-year { "faint" } else { "ink" }
     let cell = box(

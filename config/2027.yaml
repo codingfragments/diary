@@ -1,18 +1,15 @@
-# Diary 2027 content, calendar, holidays, projects, areas, notes, and page-type block config.
-# Edit project/area names and fixed_dates freely before the v2027.0 freeze.
-# After freeze, never add/remove slots here: use the reserved spare pages instead.
-
+# Diary 2027 configuration (managed via Diary Studio or edited by hand)
 year: 2027
 week_start: monday
 include_2026_w53: true
-
-# Optional features & section toggles (configurable via Diary Studio web app or YAML)
 options:
   weekday_notes_page: false
   weekend_lighter: true
-  workday_variant: "classic"
-  weekend_variant: "plans-diary"
-  holiday_regions: ["DE-NRW", "US"]
+  workday_variant: classic
+  weekend_variant: plans-diary
+  holiday_regions:
+    - DE-NRW
+    - US
   include:
     year: true
     projects: true
@@ -22,157 +19,147 @@ options:
     days: true
     notes_pool: true
   custom_pages: []
-
-# Public holidays: Germany (NRW) + US Federal (including observed dates).
-# Regions: "DE-NRW", "US", "DE-NRW/US"
 holidays:
-  - date: "2027-01-01"
+  - date: 2027-01-01
     name: "Neujahr / New Year's Day"
-    short: "New Year"
-    region: "DE-NRW/US"
-  - date: "2027-01-18"
-    name: "MLK Jr. Day"
-    short: "MLK Day"
-    region: "US"
-  - date: "2027-02-15"
+    short: New Year
+    region: DE-NRW/US
+  - date: 2027-01-18
+    name: MLK Jr. Day
+    short: MLK Day
+    region: US
+  - date: 2027-02-15
     name: "Presidents' Day"
     short: "Presidents' Day"
-    region: "US"
-  - date: "2027-03-26"
-    name: "Karfreitag"
-    short: "Karfreitag"
-    region: "DE-NRW"
-  - date: "2027-03-29"
-    name: "Ostermontag"
-    short: "Ostermontag"
-    region: "DE-NRW"
-  - date: "2027-05-01"
-    name: "Tag der Arbeit"
-    short: "Tag der Arbeit"
-    region: "DE-NRW"
-  - date: "2027-05-06"
-    name: "Christi Himmelfahrt"
-    short: "Himmelfahrt"
-    region: "DE-NRW"
-  - date: "2027-05-17"
-    name: "Pfingstmontag"
-    short: "Pfingstmontag"
-    region: "DE-NRW"
-  - date: "2027-05-27"
-    name: "Fronleichnam"
-    short: "Fronleichnam"
-    region: "DE-NRW"
-  - date: "2027-05-31"
-    name: "Memorial Day"
-    short: "Memorial Day"
-    region: "US"
-  - date: "2027-06-18"
-    name: "Juneteenth (observed)"
-    short: "Juneteenth (obs)"
-    region: "US"
-  - date: "2027-06-19"
-    name: "Juneteenth"
-    short: "Juneteenth"
-    region: "US"
-  - date: "2027-07-04"
-    name: "Independence Day"
-    short: "Independence Day"
-    region: "US"
-  - date: "2027-07-05"
-    name: "Independence Day (observed)"
-    short: "Jul 4 (obs)"
-    region: "US"
-  - date: "2027-09-06"
-    name: "Labor Day"
-    short: "Labor Day"
-    region: "US"
-  - date: "2027-10-03"
-    name: "Tag der Deutschen Einheit"
-    short: "Dt. Einheit"
-    region: "DE-NRW"
-  - date: "2027-10-11"
-    name: "Columbus Day"
-    short: "Columbus Day"
-    region: "US"
-  - date: "2027-11-01"
-    name: "Allerheiligen"
-    short: "Allerheiligen"
-    region: "DE-NRW"
-  - date: "2027-11-11"
-    name: "Veterans Day"
-    short: "Veterans Day"
-    region: "US"
-  - date: "2027-11-25"
-    name: "Thanksgiving"
-    short: "Thanksgiving"
-    region: "US"
-  - date: "2027-12-24"
-    name: "Christmas Day (observed)"
-    short: "Christmas (obs)"
-    region: "US"
-  - date: "2027-12-25"
-    name: "1. Weihnachtstag / Christmas Day"
-    short: "Christmas"
-    region: "DE-NRW/US"
-  - date: "2027-12-26"
-    name: "2. Weihnachtstag"
-    short: "2. Weihnachtstag"
-    region: "DE-NRW"
-
-# Personal fixed dates (birthdays, anniversaries, recurring milestones).
-# Example:
-#   - date: "2027-04-12"
-#     name: "Mom's Birthday"
+    region: US
+  - date: 2027-03-26
+    name: Karfreitag
+    short: Karfreitag
+    region: DE-NRW
+  - date: 2027-03-29
+    name: Ostermontag
+    short: Ostermontag
+    region: DE-NRW
+  - date: 2027-05-01
+    name: Tag der Arbeit
+    short: Tag der Arbeit
+    region: DE-NRW
+  - date: 2027-05-06
+    name: Christi Himmelfahrt
+    short: Himmelfahrt
+    region: DE-NRW
+  - date: 2027-05-17
+    name: Pfingstmontag
+    short: Pfingstmontag
+    region: DE-NRW
+  - date: 2027-05-27
+    name: Fronleichnam
+    short: Fronleichnam
+    region: DE-NRW
+  - date: 2027-05-31
+    name: Memorial Day
+    short: Memorial Day
+    region: US
+  - date: 2027-06-18
+    name: Juneteenth (observed)
+    short: Juneteenth (obs)
+    region: US
+  - date: 2027-06-19
+    name: Juneteenth
+    short: Juneteenth
+    region: US
+  - date: 2027-07-04
+    name: Independence Day
+    short: Independence Day
+    region: US
+  - date: 2027-07-05
+    name: Independence Day (observed)
+    short: Jul 4 (obs)
+    region: US
+  - date: 2027-09-06
+    name: Labor Day
+    short: Labor Day
+    region: US
+  - date: 2027-10-03
+    name: Tag der Deutschen Einheit
+    short: Dt. Einheit
+    region: DE-NRW
+  - date: 2027-10-11
+    name: Columbus Day
+    short: Columbus Day
+    region: US
+  - date: 2027-11-01
+    name: Allerheiligen
+    short: Allerheiligen
+    region: DE-NRW
+  - date: 2027-11-11
+    name: Veterans Day
+    short: Veterans Day
+    region: US
+  - date: 2027-11-25
+    name: Thanksgiving
+    short: Thanksgiving
+    region: US
+  - date: 2027-12-24
+    name: Christmas Day (observed)
+    short: Christmas (obs)
+    region: US
+  - date: 2027-12-25
+    name: 1. Weihnachtstag / Christmas Day
+    short: Christmas
+    region: DE-NRW/US
+  - date: 2027-12-26
+    name: 2. Weihnachtstag
+    short: 2. Weihnachtstag
+    region: DE-NRW
 fixed_dates: []
-
-# Projects: 6 editable starter slots + 6 reserved spares (1 overview + 2 linked dotted notes each)
 projects:
   notes_per_item: 2
-  spares: 6
+  spares: 2
   items:
     - slug: "01"
-      title: "Project 01"
+      title: yarvis
       area: "01"
     - slug: "02"
-      title: "Project 02"
+      title: AI toolings
       area: "01"
     - slug: "03"
-      title: "Project 03"
+      title: POCs
       area: "02"
     - slug: "04"
-      title: "Project 04"
+      title: ""
       area: "02"
     - slug: "05"
-      title: "Project 05"
-      area: "03"
+      title: ""
+      area: "02"
     - slug: "06"
-      title: "Project 06"
-      area: "04"
-
-# Areas: 5 editable starter slots + 3 reserved spares (1 overview + 2 linked dotted notes each)
+      title: ""
+      area: "02"
+    - slug: "07"
+      title: ""
+      area: "02"
+    - slug: "08"
+      title: ""
+      area: "02"
 areas:
   notes_per_item: 2
   spares: 3
   items:
     - slug: "01"
-      title: "Area 01"
+      title: Skunkworks
     - slug: "02"
-      title: "Area 02"
+      title: Corpdev
     - slug: "03"
-      title: "Area 03"
+      title: Prodeng
     - slug: "04"
-      title: "Area 04"
+      title: AI-first
     - slug: "05"
-      title: "Area 05"
-
-# Back-of-book Notes pool (30 pages + 1 tappable Notes index = 31 pages)
+      title: ideas
 notes_pool:
   index: true
   dotted: 20
   lined: 5
   blank: 5
-
-# Page-type block specifications (consumed by pages/*.typ in Phase 3+)
 templates:
   year:
     blocks:
@@ -182,8 +169,10 @@ templates:
         tappable_days: true
         tappable_weeks: true
       - type: index_links
-        targets: ["projects", "areas", "notes-index"]
-
+        targets:
+          - projects
+          - areas
+          - notes-index
   month:
     blocks:
       - type: month_calendar_grid
@@ -192,8 +181,7 @@ templates:
       - type: month_goals
         lines: 4
       - type: dot_notes
-        label: "Notes"
-
+        label: Notes
   week:
     blocks:
       - type: intentions
@@ -203,7 +191,6 @@ templates:
         days: 7
       - type: week_day_cards
         include_next_week: true
-
   day_weekday:
     layout: two_column
     left:
@@ -213,62 +200,66 @@ templates:
         half_hour_ticks: true
     right:
       - type: top_priorities
-        label: "Top 3"
+        label: Top 3
         count: 3
       - type: task_list
-        label: "Tasks"
+        label: Tasks
         count: 7
       - type: dot_notes
-        label: "Notes"
-
+        label: Notes
   day_weekend:
     layout: stacked
     top:
       - type: lined_block
-        label: "Weekend Plans"
+        label: Weekend Plans
         lines: 3
       - type: task_list
-        label: "Tasks"
+        label: Tasks
         count: 5
     bottom:
       - type: dot_notes
-        label: "Diary & Notes"
-
+        label: Diary & Notes
   projects_index:
     blocks:
       - type: item_table
-        columns: ["Project", "Area", "Status", "Notes"]
-
+        columns:
+          - Project
+          - Area
+          - Status
+          - Notes
   project:
     blocks:
       - type: lined_block
-        label: "Goal & Outcome"
+        label: Goal & Outcome
         lines: 3
       - type: task_list
-        label: "Next Actions"
+        label: Next Actions
         count: 7
       - type: lined_block
-        label: "Progress Log"
+        label: Progress Log
         lines: 5
       - type: dot_notes
-        label: "Notes"
-
+        label: Notes
   areas_index:
     blocks:
       - type: item_table
-        columns: ["Area", "Focus", "Notes"]
-
+        columns:
+          - Area
+          - Focus
+          - Notes
   area:
     blocks:
       - type: lined_block
-        label: "Purpose & Standards"
+        label: Purpose & Standards
         lines: 4
       - type: linked_projects
-        label: "Active Projects"
+        label: Active Projects
       - type: dot_notes
-        label: "Notes"
-
+        label: Notes
   notes_index:
     blocks:
       - type: notes_pool_table
-        columns: ["#", "Type", "Title / Topic"]
+        columns:
+          - "#"
+          - Type
+          - Title / Topic
