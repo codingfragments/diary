@@ -472,6 +472,11 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     ];
     const mdPath = path.join(inboxRequestsDir, `${item.id}.md`);
     const jsonPath = path.join(inboxRequestsDir, `${item.id}.json`);
+    // Track pre-existence so a re-save failure NEVER deletes a prior audit copy
+    let mdExisted = false;
+    let jsonExisted = false;
+    try { await stat(mdPath); mdExisted = true; } catch { /* not created yet */ }
+    try { await stat(jsonPath); jsonExisted = true; } catch { /* not created yet */ }
     // Await both writes independently: if either fails, the caller can derive BOTH paths
     // for cleanup from item.id without relying on which write succeeded.
     const [mdRes, jsonRes] = await Promise.allSettled([
@@ -480,9 +485,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     ]);
     if (mdRes.status === "rejected" || jsonRes.status === "rejected") {
       const firstErr = mdRes.status === "rejected" ? mdRes.reason : jsonRes.reason;
-      // Best-effort cleanup of whichever file may have been written before the failure
-      await rm(mdPath, { force: true }).catch(() => undefined);
-      await rm(jsonPath, { force: true }).catch(() => undefined);
+      // Clean up ONLY NEWLY created files; preserve any pre-existing audit copies
+      if (!mdExisted) await rm(mdPath, { force: true }).catch(() => undefined);
+      if (!jsonExisted) await rm(jsonPath, { force: true }).catch(() => undefined);
       throw firstErr instanceof Error ? firstErr : new Error(String(firstErr));
     }
     return mdPath;

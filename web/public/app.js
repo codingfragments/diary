@@ -249,6 +249,8 @@ function schedulePreview() {
 
 async function renderPreview(reqPageType, reqProfile) {
   if (!state.config) return;
+  // Cancel any pending debounce so an older scheduled render can never supersede this newer one
+  clearTimeout(state.previewTimer);
   const seq = ++state.previewSeq;
   const pageType = reqPageType ?? state.selectedPage;
   const profile = reqProfile ?? state.previewProfile;
