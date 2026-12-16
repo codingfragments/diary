@@ -122,6 +122,24 @@ describe("config-utils & normalization", () => {
     const strHour = structuredClone(cfg);
     strHour.templates.day_weekday.left.find((b: any) => b.type === "schedule").start_hour = "7";
     expect(validateConfig(strHour).ok).toBe(false);
+
+    const badWs = structuredClone(cfg) as any;
+    badWs.week_start = "tuesday";
+    expect(validateConfig(badWs).ok).toBe(false);
+
+    const badWd = structuredClone(cfg) as any;
+    badWd.options.workday_variant = "unknown";
+    expect(validateConfig(badWd).ok).toBe(false);
+
+    const badWe = structuredClone(cfg) as any;
+    badWe.options.weekend_variant = "unknown";
+    expect(validateConfig(badWe).ok).toBe(false);
+
+    // Sunday start computes exact 524 pages matching planner.typ
+    const sunCfg = structuredClone(cfg);
+    sunCfg.week_start = "sunday";
+    expect(validateConfig(sunCfg).ok).toBe(true);
+    expect(computePageBreakdown(sunCfg).total).toBe(524);
   });
 });
 
@@ -175,7 +193,20 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     cfg.templates.day_weekend.top.find((b: any) => b.type === "task_list").count = 8;
     cfg.templates.month.blocks.find((b: any) => b.type === "month_goals").lines = 6;
 
-    for (const pt of ["day-notes", "projects-index", "project", "month-may", "week", "day-weekend"]) {
+    for (const pt of [
+      "day-notes",
+      "day-workday-classic",
+      "day-workday-deep-work",
+      "day-workday-cornell",
+      "day-workday-reflection",
+      "day-weekend-plans-diary",
+      "day-weekend-open-journal",
+      "projects-index",
+      "project",
+      "month-may",
+      "week",
+      "day-weekend",
+    ]) {
       const res = await fetch(`${baseUrl}/api/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -203,7 +234,10 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(sData.build.pageCount).toBe(13);
 
     const fullCfg = await loadFixtureConfig();
-    fullCfg.options.include.days = false; // fast full build: 159 pages
+    fullCfg.week_start = "sunday";
+    fullCfg.options.workday_variant = "cornell";
+    fullCfg.options.weekend_variant = "open-journal";
+    fullCfg.options.include.days = false; // fast full build: 159 pages (Sunday week start)
     const fullRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

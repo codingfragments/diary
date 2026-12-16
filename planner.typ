@@ -5,7 +5,7 @@
 //   --input mode=sampler|full|page
 //   --input page_type=year|month-jan|month-may|week|day-weekday|day-notes|day-weekend|...
 
-#import "lib/calendar.typ": pad2, iso-week-info, year-weeks, holidays-map
+#import "lib/calendar.typ": pad2, week-info, year-weeks, holidays-map
 #import "lib/nav.typ": (
   lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-custom,
   lbl-projects, lbl-project, lbl-project-note,
@@ -29,8 +29,15 @@
 #let prof = yaml("profiles/" + profile-name + ".yaml")
 #let hols = holidays-map(cfg)
 #let year = cfg.year
+#let week-start = cfg.at("week_start", default: "monday")
+#assert(week-start in ("monday", "sunday"), message: "week_start must be 'monday' or 'sunday' (got '" + str(week-start) + "')")
 
 #let opts = cfg.at("options", default: (:))
+#let workday-variant = opts.at("workday_variant", default: "classic")
+#let weekend-variant = opts.at("weekend_variant", default: if opts.at("weekend_lighter", default: true) { "plans-diary" } else { "same-as-workday" })
+#assert(workday-variant in ("classic", "deep-work", "cornell", "reflection"), message: "Invalid workday_variant: " + str(workday-variant))
+#assert(weekend-variant in ("plans-diary", "open-journal", "same-as-workday"), message: "Invalid weekend_variant: " + str(weekend-variant))
+
 #let inc = opts.at("include", default: (:))
 #let inc-year = inc.at("year", default: true)
 #let inc-projects = inc.at("projects", default: true)
@@ -45,7 +52,7 @@
 #let proj-list = project-slots(cfg)
 #let area-list = area-slots(cfg)
 #let pool-list = notes-pool-slots(cfg)
-#let all-weeks = year-weeks(year)
+#let all-weeks = year-weeks(year, week-start: week-start)
 #let proj-notes-n = cfg.at("projects", default: (:)).at("notes_per_item", default: 0)
 #let area-notes-n = cfg.at("areas", default: (:)).at("notes_per_item", default: 0)
 #let notes-has-index = cfg.at("notes_pool", default: (:)).at("index", default: true)
@@ -256,7 +263,7 @@
   // Single-page fast preview for Diary Studio web app
   let d-fri = datetime(year: year, month: 1, day: 15)
   let d-sat = datetime(year: year, month: 1, day: 16)
-  let w02 = iso-week-info(d-fri)
+  let w02 = week-info(d-fri, year: year, week-start: week-start)
   let p1 = if proj-list.len() > 0 { proj-list.at(0) } else { (num: 1, slug: "01", title: "Project 01", area: none, is_spare: false) }
   let a1 = if area-list.len() > 0 { area-list.at(0) } else { (num: 1, slug: "01", title: "Area 01", is_spare: false) }
   let empty-avail = ()
@@ -271,10 +278,22 @@
     week-page(prof, cfg, w02, holidays-by-date: hols, available: empty-avail)
   } else if single-page-type == "day-weekday" {
     day-page(prof, cfg, d-fri, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "day-workday-classic" {
+    day-page(prof, cfg, d-fri, holidays-by-date: hols, variant-override: "classic", available: empty-avail)
+  } else if single-page-type == "day-workday-deep-work" {
+    day-page(prof, cfg, d-fri, holidays-by-date: hols, variant-override: "deep-work", available: empty-avail)
+  } else if single-page-type == "day-workday-cornell" {
+    day-page(prof, cfg, d-fri, holidays-by-date: hols, variant-override: "cornell", available: empty-avail)
+  } else if single-page-type == "day-workday-reflection" {
+    day-page(prof, cfg, d-fri, holidays-by-date: hols, variant-override: "reflection", available: empty-avail)
   } else if single-page-type == "day-notes" {
     day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, available: empty-avail)
   } else if single-page-type == "day-weekend" {
     day-page(prof, cfg, d-sat, holidays-by-date: hols, available: empty-avail)
+  } else if single-page-type == "day-weekend-plans-diary" {
+    day-page(prof, cfg, d-sat, holidays-by-date: hols, variant-override: "plans-diary", available: empty-avail)
+  } else if single-page-type == "day-weekend-open-journal" {
+    day-page(prof, cfg, d-sat, holidays-by-date: hols, variant-override: "open-journal", available: empty-avail)
   } else if single-page-type == "projects-index" {
     projects-index-page(prof, cfg, available: empty-avail)
   } else if single-page-type == "project" {
@@ -318,7 +337,7 @@
   let a1 = if area-list.len() > 0 { area-list.at(0) } else { none }
   let d-fri = datetime(year: year, month: 1, day: 15)
   let d-sat = datetime(year: year, month: 1, day: 16)
-  let w02 = iso-week-info(d-fri)
+  let w02 = week-info(d-fri, year: year, week-start: week-start)
   let lined-pool = if pool-list.len() > 20 { pool-list.at(20) } else if pool-list.len() > 0 { pool-list.at(0) } else { none }
 
   let avail = ()

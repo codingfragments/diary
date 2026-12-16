@@ -1,8 +1,8 @@
 // Year index page template (12 tappable mini months + index links).
 
 #import "../lib/calendar.typ": (
-  MONTH_NAMES, MONTH_SHORT, WEEKDAY_LETTERS, pad2,
-  month-calendar-rows, iso-week-info, iso-date,
+  MONTH_NAMES, MONTH_SHORT, weekday-letters, is-weekend-col, pad2,
+  month-calendar-rows, week-info, iso-date,
 )
 #import "../lib/nav.typ": (
   lbl-year, lbl-month, lbl-week, lbl-day,
@@ -23,6 +23,8 @@
   let body-h = body-bot - body-top
 
   let year = cfg.year
+  let ws = cfg.at("week_start", default: "monday")
+  let letters = weekday-letters(week-start: ws)
   let ylbl = lbl-year(year)
 
   page-anchor(ylbl)
@@ -92,7 +94,7 @@
     let cx = ml + c * (card-w + cgap)
     let cy = body-top + r * (card-h + rgap)
     let mlbl = lbl-month(year, m)
-    let cal-rows = month-calendar-rows(year, m)
+    let cal-rows = month-calendar-rows(year, m, week-start: ws)
 
     // Month header (tappable to Month page)
     place(top + left, dx: cx, dy: cy,
@@ -115,7 +117,7 @@
         box(width: wk-col-w, height: wd-h, align(left + horizon, mono(prof, size: 5pt, color: "faint")[W])),
         ..range(7).map(i =>
           box(width: day-col-w, height: wd-h, align(center + horizon,
-            mono(prof, size: 5.2pt, color: if i >= 5 { "line" } else { "mid" })[#WEEKDAY_LETTERS.at(i)]
+            mono(prof, size: 5.2pt, color: if is-weekend-col(i, week-start: ws) { "line" } else { "mid" })[#letters.at(i)]
           ))
         )
       )
@@ -124,7 +126,7 @@
     // Week rows
     for (ri, wrow) in cal-rows.enumerate() {
       let ry = cy + hdr-h + wd-h + 2pt + ri * row-h
-      let winfo = iso-week-info(wrow.at(0))
+      let winfo = week-info(wrow.at(0), year: year, week-start: ws)
       let wlbl = lbl-week(winfo.iso_year, winfo.iso_week)
 
       place(top + left, dx: cx, dy: ry,
@@ -147,7 +149,7 @@
               box(width: day-col-w, height: row-h)
             } else {
               let has-hol = holidays-by-date.at(iso-date(d), default: ()).len() > 0
-              let dcol = if has-hol { "accent" } else if di >= 5 { "mid" } else { "ink" }
+              let dcol = if has-hol { "accent" } else if is-weekend-col(di, week-start: ws) { "mid" } else { "ink" }
               safe-link(lbl-day(d), available,
                 box(width: day-col-w, height: row-h, align(center + horizon,
                   text(

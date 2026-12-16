@@ -1,8 +1,8 @@
 // Month page template (calendar grid + month goals + dotted notes from config/2027.yaml).
 
 #import "../lib/calendar.typ": (
-  MONTH_NAMES, MONTH_SHORT, WEEKDAY_SHORT, pad2,
-  month-calendar-rows, iso-week-info, iso-date, quarter-of, days-in-month,
+  MONTH_NAMES, MONTH_SHORT, weekday-shorts, is-weekend-col, pad2,
+  month-calendar-rows, week-info, iso-date, quarter-of, days-in-month,
   enabled-holidays,
 )
 #import "../lib/nav.typ": (
@@ -22,11 +22,13 @@
   let body-bot = p-pt(prof.zones_pt.body_bottom)
 
   let year = cfg.year
+  let ws = cfg.at("week_start", default: "monday")
+  let wd-shorts = weekday-shorts(week-start: ws)
   let mlbl = lbl-month(year, month)
   let prev-lbl = if month > 1 { lbl-month(year, month - 1) } else { none }
   let next-lbl = if month < 12 { lbl-month(year, month + 1) } else { none }
-  let rows = month-calendar-rows(year, month)
-  let first-winfo = iso-week-info(rows.at(0).at(0))
+  let rows = month-calendar-rows(year, month, week-start: ws)
+  let first-winfo = week-info(rows.at(0).at(0), year: year, week-start: ws)
   let first-wlbl = lbl-week(first-winfo.iso_year, first-winfo.iso_week)
 
   // Collect enabled holidays occurring in this month for compact header summary
@@ -95,7 +97,7 @@
       box(width: wk-w, height: wd-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "line")[WK])),
       ..range(7).map(i =>
         box(width: col-w, height: wd-h, inset: (left: 4pt), align(left + horizon,
-          mono(prof, size: 6pt, weight: "bold", color: if i >= 5 { "line" } else { "mid" }, tracking: 0.6pt)[#upper(WEEKDAY_SHORT.at(i))]
+          mono(prof, size: 6pt, weight: "bold", color: if is-weekend-col(i, week-start: ws) { "line" } else { "mid" }, tracking: 0.6pt)[#upper(wd-shorts.at(i))]
         ))
       )
     )
@@ -110,7 +112,7 @@
   // Rows
   for (r, wrow) in rows.enumerate() {
     let ry = grid-top + wd-h + r * row-h
-    let winfo = iso-week-info(wrow.at(0))
+    let winfo = week-info(wrow.at(0), year: year, week-start: ws)
     let wlbl = lbl-week(winfo.iso_year, winfo.iso_week)
 
     // Left clickable week number (tall tap target)
@@ -129,7 +131,7 @@
       let in-y = d.year() == year
       let dest = if in-y { lbl-day(d) } else { none }
       let evs = if in-m { holidays-by-date.at(iso-date(d), default: ()) } else { () }
-      let dcol = if not in-m { "faint" } else if evs.len() > 0 { "accent" } else if c >= 5 { "mid" } else { "ink" }
+      let dcol = if not in-m { "faint" } else if evs.len() > 0 { "accent" } else if is-weekend-col(c, week-start: ws) { "mid" } else { "ink" }
 
       // Top 20 pt (7 mm) of every cell is tappable to that day
       place(top + left, dx: cx, dy: ry,

@@ -1,5 +1,18 @@
 // Diary 2027 Studio frontend (vanilla ES module, zero build step, DOM-safe rendering).
 
+const WORKDAY_VARIANTS = [
+  { id: "classic", title: "Classic Schedule", desc: "07–21 timeline · Top 3 · 7 tasks · dotted notes" },
+  { id: "deep-work", title: "Deep Work Blocks", desc: "Top outcomes banner · 3 focus timeblocks · scratchpad" },
+  { id: "cornell", title: "Cornell Notes", desc: "Actions & cues left · wide meeting notes · summary" },
+  { id: "reflection", title: "Schedule + Reflection", desc: "07–20 timeline · Top 3 · 5 tasks · evening reflection" },
+];
+
+const WEEKEND_VARIANTS = [
+  { id: "plans-diary", title: "Plans & Diary", desc: "Plans + 5 tasks top · dotted diary" },
+  { id: "open-journal", title: "Open Journal", desc: "Highlights strip · 80% dotted journal" },
+  { id: "same-as-workday", title: "Same as Workday", desc: "Matches active workday layout" },
+];
+
 const state = {
   config: null,
   profiles: { manta: null, rmpro: null },
@@ -56,13 +69,17 @@ function slugify(s) {
   );
 }
 
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
 function formatBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// Typst-compatible defaults: omitted include flags default to true!
+// Typst-compatible defaults: omitted include flags default to true; week_start supports monday | sunday.
 function computeClientBreakdown(cfg) {
   const inc = cfg.options?.include || {};
   const incYear = inc.year ?? true;
@@ -74,6 +91,7 @@ function computeClientBreakdown(cfg) {
   const incNotesPool = inc.notes_pool ?? true;
 
   const year = cfg.year || 2027;
+  const ws = cfg.week_start === "sunday" ? "sunday" : "monday";
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const totalDays = leap ? 366 : 365;
   let weekdays = 0;
@@ -84,11 +102,11 @@ function computeClientBreakdown(cfg) {
     else weekdays++;
   }
   const jan1 = new Date(Date.UTC(year, 0, 1));
-  const jan1IsoWd = (jan1.getUTCDay() + 6) % 7;
-  const firstMon = Date.UTC(year, 0, 1 - jan1IsoWd);
+  const jan1Offset = ws === "sunday" ? jan1.getUTCDay() : (jan1.getUTCDay() + 6) % 7;
+  const firstStart = Date.UTC(year, 0, 1 - jan1Offset);
   const dec31 = Date.UTC(year, 11, 31);
   let weeks = 0;
-  for (let cur = firstMon; cur <= dec31; cur += 7 * 86400 * 1000) weeks++;
+  for (let cur = firstStart; cur <= dec31; cur += 7 * 86400 * 1000) weeks++;
 
   const yearP = incYear ? 1 : 0;
   const projSlots = (cfg.projects?.items?.length || 0) + Math.max(0, cfg.projects?.spares || 0);
@@ -97,7 +115,8 @@ function computeClientBreakdown(cfg) {
   const areaP = incAreas && areaSlots > 0 ? 1 + areaSlots * (1 + Math.max(0, cfg.areas?.notes_per_item || 0)) : 0;
   const monthP = incMonths ? 12 : 0;
   const weekP = incWeeks ? weeks : 0;
-  const dayP = incDays ? weekdays + weekends : 0;
+  const wdDaysP = incDays ? weekdays : 0;
+  const weDaysP = incDays ? weekends : 0;
   const wdNotesP = incDays && cfg.options?.weekday_notes_page ? weekdays : 0;
   const poolCount =
     Math.max(0, cfg.notes_pool?.dotted || 0) +
@@ -112,18 +131,24 @@ function computeClientBreakdown(cfg) {
     areas: areaP,
     months: monthP,
     weeks: weekP,
-    days: dayP,
+    days_weekday: wdDaysP,
+    days_weekend: weDaysP,
     weekday_notes: wdNotesP,
     notes_pool: notesP,
     custom_pages: customP,
-    total: yearP + projP + areaP + monthP + weekP + dayP + wdNotesP + notesP + customP,
+    total: yearP + projP + areaP + monthP + weekP + wdDaysP + weDaysP + wdNotesP + notesP + customP,
   };
 }
 
+function selectPreviewPage(pageId, label) {
+  state.selectedPage = pageId;
+  $("#preview-title").textContent = label;
+  renderGroupedSections();
+  renderPreview();
+}
+
 function resetPreviewSelectionFallback() {
-  state.selectedPage = "day-weekday";
-  const hit = state.pageCatalog.find((p) => p.id === "day-weekday");
-  $("#preview-title").textContent = hit ? hit.label : "Weekday (Fri 15 Jan)";
+  selectPreviewPage("day-weekday", "Workday (Active Variant)");
 }
 
 function markDirty() {
@@ -138,14 +163,19 @@ function updatePageCountBadges() {
   if (!state.config) return;
   const bd = computeClientBreakdown(state.config);
   $("#page-count-pill").textContent = `${bd.total} pages`;
-  $("#breakdown-summary").textContent = `${bd.total} total`;
-  $("#build-estimate").textContent = `Full build: ${bd.total} pages (weekday notes: ${state.config.options?.weekday_notes_page ? "ON" : "OFF"})`;
-  renderSectionsList(bd);
+  $("#build-estimate").textContent = `Full build: ${bd.total} pages (${state.config.week_start} start · weekday notes: ${state.config.options?.weekday_notes_page ? "ON" : "OFF"})`;
+  $("#workday-count-badge").textContent = bd.weekday_notes ? `${bd.days_weekday}p + ${bd.weekday_notes}p notes` : `${bd.days_weekday}p`;
+  $("#weekend-count-badge").textContent = `${bd.days_weekend}p`;
+  $("#projects-pages-badge").textContent = `${bd.projects}p`;
+  $("#areas-pages-badge").textContent = `${bd.areas}p`;
+  $("#proj-area-count-badge").textContent = `${bd.projects + bd.areas}p`;
+  $("#notes-count-badge").textContent = `${bd.notes_pool + bd.custom_pages}p`;
+  renderCalendarAndDaysToggles(bd);
 }
 
 function schedulePreview() {
   clearTimeout(state.previewTimer);
-  state.previewTimer = setTimeout(() => renderPreview(), 220);
+  state.previewTimer = setTimeout(() => renderPreview(), 200);
 }
 
 async function renderPreview() {
@@ -194,31 +224,32 @@ async function renderPreview() {
   }
 }
 
-function renderAllConfigEditors() {
-  $("#opt-weekday-notes").checked = !!state.config.options?.weekday_notes_page;
-  $("#opt-weekend-lighter").checked = state.config.options?.weekend_lighter !== false;
-  updatePageCountBadges();
-  renderCustomPages();
-  renderCatalog();
-  renderAreasEditor();
-  renderProjectsEditor();
-  renderNotesAndTemplateFields();
+function makePreviewChip(pageId, label) {
+  return el("button", {
+    class: `cat-btn${state.selectedPage === pageId ? " active" : ""}`,
+    text: label,
+    onclick: () => selectPreviewPage(pageId, label),
+  });
 }
 
-function renderSectionsList(bd) {
-  const container = $("#sections-list");
-  container.innerHTML = "";
+function renderCalendarAndDaysToggles(bd) {
   const inc = state.config.options.include;
-  const rows = [
+
+  // Week start toggle highlight
+  const ws = state.config.week_start === "sunday" ? "sunday" : "monday";
+  $$("#week-start-switch .seg").forEach((b) => {
+    b.classList.toggle("active", b.dataset.weekStart === ws);
+  });
+
+  // Group 1: Calendar toggles
+  const calBox = $("#group-calendar-toggles");
+  calBox.innerHTML = "";
+  const calRows = [
     { key: "year", label: "Year Index", count: bd.year },
     { key: "months", label: "Months (12)", count: bd.months },
-    { key: "weeks", label: "Weeks (53 ISO)", count: bd.weeks },
-    { key: "days", label: "Days (365)" + (bd.weekday_notes ? ` + ${bd.weekday_notes} notes` : ""), count: bd.days + bd.weekday_notes },
-    { key: "projects", label: "Projects + Notes", count: bd.projects },
-    { key: "areas", label: "Areas + Notes", count: bd.areas },
-    { key: "notes_pool", label: "Notes Pool", count: bd.notes_pool },
+    { key: "weeks", label: `Weeks (${ws === "sunday" ? "Sun" : "ISO Mon"})`, count: bd.weeks },
   ];
-  for (const r of rows) {
+  for (const r of calRows) {
     const cb = el("input", {
       type: "checkbox",
       checked: inc[r.key] ?? true,
@@ -227,13 +258,234 @@ function renderSectionsList(bd) {
         markDirty();
       },
     });
-    container.appendChild(
+    calBox.appendChild(
       el("div", { class: "section-item" }, [
         el("label", {}, [cb, el("span", { text: r.label })]),
         el("span", { class: "mono muted small", text: `${r.count}p` }),
       ]),
     );
   }
+
+  // Group 2: Days include toggle
+  const daysBox = $("#group-days-toggle");
+  daysBox.innerHTML = "";
+  const daysCb = el("input", {
+    type: "checkbox",
+    checked: inc.days ?? true,
+    onchange: (e) => {
+      state.config.options.include.days = e.target.checked;
+      markDirty();
+    },
+  });
+  daysBox.appendChild(
+    el("div", { class: "section-item" }, [
+      el("label", {}, [daysCb, el("span", { text: "Include Daily Pages (365 days)" })]),
+      el("span", { class: "mono muted small", text: `${bd.days_weekday + bd.days_weekend}p` }),
+    ]),
+  );
+}
+
+function renderGroupedSections() {
+  if (!state.config) return;
+  const cfg = state.config;
+  const inc = cfg.options.include;
+
+  // Group 1 preview chips
+  const calPrev = $("#group-calendar-previews");
+  calPrev.innerHTML = "";
+  for (const [id, lbl] of [
+    ["year", "Preview Year"],
+    ["month-jan", "Preview Jan"],
+    ["month-may", "Preview May (5 hols)"],
+    ["week", "Preview Week"],
+  ]) {
+    calPrev.appendChild(makePreviewChip(id, lbl));
+  }
+
+  // Group 2: Workday 4-option variant switcher
+  const wdPicker = $("#workday-variant-picker");
+  wdPicker.innerHTML = "";
+  const curWd = cfg.options.workday_variant || "classic";
+  for (const v of WORKDAY_VARIANTS) {
+    wdPicker.appendChild(
+      el(
+        "button",
+        {
+          class: `variant-card${curWd === v.id ? " active" : ""}`,
+          onclick: () => {
+            state.config.options.workday_variant = v.id;
+            state.selectedPage = "day-weekday";
+            $("#preview-title").textContent = `Workday · ${v.title}`;
+            renderGroupedSections();
+            markDirty();
+          },
+        },
+        [el("strong", { text: v.title }), el("span", { text: v.desc })],
+      ),
+    );
+  }
+  const wdPrev = $("#group-workday-previews");
+  wdPrev.innerHTML = "";
+  wdPrev.appendChild(makePreviewChip("day-weekday", "Preview Active Workday"));
+  wdPrev.appendChild(makePreviewChip("day-notes", "Preview Weekday Notes Page"));
+
+  // Group 3: Weekend 3-option variant switcher
+  const wePicker = $("#weekend-variant-picker");
+  wePicker.innerHTML = "";
+  const curWe = cfg.options.weekend_variant || "plans-diary";
+  for (const v of WEEKEND_VARIANTS) {
+    wePicker.appendChild(
+      el(
+        "button",
+        {
+          class: `variant-card${curWe === v.id ? " active" : ""}`,
+          onclick: () => {
+            state.config.options.weekend_variant = v.id;
+            state.config.options.weekend_lighter = v.id !== "same-as-workday";
+            state.selectedPage = "day-weekend";
+            $("#preview-title").textContent = `Weekend · ${v.title}`;
+            renderGroupedSections();
+            markDirty();
+          },
+        },
+        [el("strong", { text: v.title }), el("span", { text: v.desc })],
+      ),
+    );
+  }
+
+  // Group 4: Projects & Areas direct toggles + counts + preview chips
+  $("#inc-projects").checked = inc.projects ?? true;
+  $("#quick-projects-count").value = cfg.projects.items.length;
+  $("#quick-projects-spares").value = cfg.projects.spares;
+  $("#quick-projects-notes").value = cfg.projects.notes_per_item;
+
+  const projPrev = $("#group-projects-previews");
+  projPrev.innerHTML = "";
+  for (const [id, lbl] of [
+    ["projects-index", "Projects Index"],
+    ["project", "Project Overview"],
+    ["project-note", "Project Notes"],
+  ]) {
+    projPrev.appendChild(makePreviewChip(id, lbl));
+  }
+
+  $("#inc-areas").checked = inc.areas ?? true;
+  $("#quick-areas-count").value = cfg.areas.items.length;
+  $("#quick-areas-spares").value = cfg.areas.spares;
+  $("#quick-areas-notes").value = cfg.areas.notes_per_item;
+
+  const areaPrev = $("#group-areas-previews");
+  areaPrev.innerHTML = "";
+  for (const [id, lbl] of [
+    ["areas-index", "Areas Index"],
+    ["area", "Area Overview"],
+    ["area-note", "Area Notes"],
+  ]) {
+    areaPrev.appendChild(makePreviewChip(id, lbl));
+  }
+
+  // Group 5: Notes Pool direct toggles + counts + preview chips
+  $("#inc-notes-pool").checked = inc.notes_pool ?? true;
+  $("#quick-pool-dotted").value = cfg.notes_pool.dotted;
+  $("#quick-pool-lined").value = cfg.notes_pool.lined;
+  $("#quick-pool-blank").value = cfg.notes_pool.blank;
+
+  const notesPrev = $("#group-notes-previews");
+  notesPrev.innerHTML = "";
+  for (const [id, lbl] of [
+    ["notes-index", "Notes Index"],
+    ["notes-dotted", "Dotted"],
+    ["notes-lined", "Lined"],
+    ["notes-blank", "Blank"],
+  ]) {
+    notesPrev.appendChild(makePreviewChip(id, lbl));
+  }
+  for (const cp of (cfg.options.custom_pages || []).filter((c) => c.enabled !== false)) {
+    notesPrev.appendChild(makePreviewChip(`custom:${cp.slug}`, cp.title));
+  }
+
+  syncRequestTargetDropdown();
+}
+
+function syncRequestTargetDropdown() {
+  const reqTarget = $("#req-target");
+  if (!reqTarget) return;
+  const prevTarget = reqTarget.value;
+  reqTarget.innerHTML = "";
+  for (const it of state.pageCatalog) {
+    reqTarget.appendChild(el("option", { value: it.id, text: `${it.group}: ${it.label}` }));
+  }
+  for (const cp of (state.config?.options?.custom_pages || []).filter((c) => c.enabled !== false)) {
+    reqTarget.appendChild(el("option", { value: `custom:${cp.slug}`, text: `Custom: ${cp.title}` }));
+  }
+  if (prevTarget && Array.from(reqTarget.options).some((o) => o.value === prevTarget)) {
+    reqTarget.value = prevTarget;
+  }
+}
+
+function renderAllConfigEditors() {
+  $("#opt-weekday-notes").checked = !!state.config.options?.weekday_notes_page;
+  updatePageCountBadges();
+  renderGroupedSections();
+  renderCustomPages();
+  renderAreasEditor();
+  renderProjectsEditor();
+  renderNotesAndTemplateFields();
+}
+
+function resizeProjectsCount(targetCount) {
+  const maxActive = Math.max(0, 20 - (state.config.projects.spares || 0));
+  const desired = Math.min(maxActive, Math.max(0, targetCount));
+  const items = state.config.projects.items;
+  if (desired < items.length) {
+    items.splice(desired);
+  } else {
+    const used = new Set(items.map((p) => p.slug));
+    const defaultArea = state.config.areas.items[0]?.slug || null;
+    let n = items.length + 1;
+    while (items.length < desired) {
+      let slug = pad2(n);
+      while (used.has(slug)) {
+        n += 1;
+        slug = pad2(n);
+      }
+      used.add(slug);
+      items.push({ slug, title: `Project ${pad2(n)}`, area: defaultArea });
+      n += 1;
+    }
+  }
+  renderProjectsEditor();
+  renderGroupedSections();
+  markDirty();
+}
+
+function resizeAreasCount(targetCount) {
+  const maxActive = Math.max(0, 20 - (state.config.areas.spares || 0));
+  const desired = Math.min(maxActive, Math.max(0, targetCount));
+  const items = state.config.areas.items;
+  if (desired < items.length) {
+    const removedSlugs = new Set(items.splice(desired).map((a) => a.slug));
+    for (const p of state.config.projects.items) {
+      if (p.area && removedSlugs.has(p.area)) p.area = null;
+    }
+  } else {
+    const used = new Set(items.map((a) => a.slug));
+    let n = items.length + 1;
+    while (items.length < desired) {
+      let slug = pad2(n);
+      while (used.has(slug)) {
+        n += 1;
+        slug = pad2(n);
+      }
+      used.add(slug);
+      items.push({ slug, title: `Area ${pad2(n)}` });
+      n += 1;
+    }
+  }
+  renderAreasEditor();
+  renderProjectsEditor();
+  renderGroupedSections();
+  markDirty();
 }
 
 function renderCustomPages() {
@@ -255,7 +507,7 @@ function renderCustomPages() {
         if (!cur.enabled && state.selectedPage === `custom:${cur.slug}`) {
           resetPreviewSelectionFallback();
         }
-        renderCatalog();
+        renderGroupedSections();
         markDirty();
       },
     });
@@ -269,7 +521,7 @@ function renderCustomPages() {
         if (state.selectedPage === `custom:${cur.slug}`) {
           $("#preview-title").textContent = cur.title;
         }
-        renderCatalog();
+        renderGroupedSections();
         markDirty();
       },
     });
@@ -294,56 +546,12 @@ function renderCustomPages() {
           resetPreviewSelectionFallback();
         }
         renderCustomPages();
-        renderCatalog();
+        renderGroupedSections();
         markDirty();
       },
     });
     container.appendChild(el("div", { class: "item-row" }, [enabledCb, titleInput, styleSel, delBtn]));
   });
-}
-
-function renderCatalog() {
-  const container = $("#page-catalog");
-  container.innerHTML = "";
-  const groups = new Map();
-  for (const item of state.pageCatalog) {
-    if (!groups.has(item.group)) groups.set(item.group, []);
-    groups.get(item.group).push(item);
-  }
-  const customs = (state.config?.options?.custom_pages || []).filter((c) => c.enabled !== false);
-  if (customs.length > 0) {
-    groups.set(
-      "Custom Pages",
-      customs.map((c) => ({ id: `custom:${c.slug}`, label: c.title, group: "Custom Pages" })),
-    );
-  }
-
-  const reqTarget = $("#req-target");
-  const prevTarget = reqTarget.value;
-  reqTarget.innerHTML = "";
-
-  for (const [groupName, items] of groups.entries()) {
-    const btns = items.map((it) => {
-      reqTarget.appendChild(el("option", { value: it.id, text: `${groupName}: ${it.label}` }));
-      return el("button", {
-        class: `cat-btn${state.selectedPage === it.id ? " active" : ""}`,
-        text: it.label,
-        onclick: () => {
-          state.selectedPage = it.id;
-          $("#preview-title").textContent = it.label;
-          renderCatalog();
-          renderPreview();
-        },
-      });
-    });
-    container.appendChild(
-      el("div", {}, [
-        el("div", { class: "catalog-group-title", text: groupName }),
-        el("div", { class: "catalog-buttons" }, btns),
-      ]),
-    );
-  }
-  if (prevTarget) reqTarget.value = prevTarget;
 }
 
 function renderAreasEditor() {
@@ -388,6 +596,7 @@ function renderAreasEditor() {
         }
         renderAreasEditor();
         renderProjectsEditor();
+        renderGroupedSections();
         markDirty();
       },
     });
@@ -414,6 +623,7 @@ function renderAreasEditor() {
         }
         renderAreasEditor();
         renderProjectsEditor();
+        renderGroupedSections();
         markDirty();
       },
     });
@@ -438,7 +648,19 @@ function renderProjectsEditor() {
       onchange: (e) => {
         const cur = state.config.projects.items[idx];
         if (!cur) return;
-        cur.slug = slugify(e.target.value);
+        const oldSlug = cur.slug;
+        const nextSlug = slugify(e.target.value);
+        if (nextSlug.startsWith("spare-")) {
+          showToast("Project slug cannot start with reserved prefix 'spare-'", true);
+          e.target.value = oldSlug;
+          return;
+        }
+        if (state.config.projects.items.some((other, j) => j !== idx && other.slug === nextSlug)) {
+          showToast(`Duplicate project slug '${nextSlug}'`, true);
+          e.target.value = oldSlug;
+          return;
+        }
+        cur.slug = nextSlug;
         e.target.value = cur.slug;
         markDirty();
       },
@@ -474,6 +696,7 @@ function renderProjectsEditor() {
       onclick: () => {
         state.config.projects.items.splice(idx, 1);
         renderProjectsEditor();
+        renderGroupedSections();
         markDirty();
       },
     });
@@ -611,7 +834,6 @@ function renderProfileEditor(name) {
   container.appendChild(marginsGrid);
 }
 
-// Targeted refreshers so builds/feedback/requests NEVER overwrite unsaved state.config drafts!
 async function refreshBuilds() {
   const res = await fetch("/api/builds");
   if (res.ok) {
@@ -833,7 +1055,6 @@ async function saveConfig() {
     showToast((data.errors && data.errors.join("; ")) || data.error || "Save failed", true);
     return false;
   }
-  // Only replace state & clear dirty if no newer edits occurred while PUT was in flight
   if (state.editRev === revAtSend) {
     state.config = data.config;
     state.dirty = false;
@@ -882,12 +1103,20 @@ function wireEvents() {
     });
   });
 
-  $$(".seg").forEach((btn) => {
+  $$(".preview-toolbar .seg").forEach((btn) => {
     btn.addEventListener("click", () => {
-      $$(".seg").forEach((b) => b.classList.remove("active"));
+      $$(".preview-toolbar .seg").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       state.previewProfile = btn.dataset.profile;
       renderPreview();
+    });
+  });
+
+  // Week start switcher (Mon / Sun)
+  $$("#week-start-switch .seg").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.config.week_start = btn.dataset.weekStart;
+      markDirty();
     });
   });
 
@@ -912,8 +1141,73 @@ function wireEvents() {
     state.config.options.weekday_notes_page = e.target.checked;
     markDirty();
   });
-  $("#opt-weekend-lighter").addEventListener("change", (e) => {
-    state.config.options.weekend_lighter = e.target.checked;
+
+  // Group 4 & 5 quick section toggles & counts (kept in sync with Tab 2)
+  $("#inc-projects").addEventListener("change", (e) => {
+    state.config.options.include.projects = e.target.checked;
+    markDirty();
+  });
+  $("#quick-projects-count").addEventListener("change", (e) => {
+    resizeProjectsCount(parseInt(e.target.value || "0", 10));
+  });
+  $("#quick-projects-spares").addEventListener("change", (e) => {
+    const maxSpares = Math.max(0, 20 - state.config.projects.items.length);
+    state.config.projects.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.projects.spares;
+    $("#projects-spares").value = state.config.projects.spares;
+    markDirty();
+  });
+  $("#quick-projects-notes").addEventListener("change", (e) => {
+    state.config.projects.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.projects.notes_per_item;
+    $("#projects-notes").value = state.config.projects.notes_per_item;
+    markDirty();
+  });
+
+  $("#inc-areas").addEventListener("change", (e) => {
+    state.config.options.include.areas = e.target.checked;
+    markDirty();
+  });
+  $("#quick-areas-count").addEventListener("change", (e) => {
+    resizeAreasCount(parseInt(e.target.value || "0", 10));
+  });
+  $("#quick-areas-spares").addEventListener("change", (e) => {
+    const maxSpares = Math.min(16, Math.max(0, 20 - state.config.areas.items.length));
+    state.config.areas.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.areas.spares;
+    $("#areas-spares").value = state.config.areas.spares;
+    markDirty();
+  });
+  $("#quick-areas-notes").addEventListener("change", (e) => {
+    state.config.areas.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.areas.notes_per_item;
+    $("#areas-notes").value = state.config.areas.notes_per_item;
+    markDirty();
+  });
+
+  $("#inc-notes-pool").addEventListener("change", (e) => {
+    state.config.options.include.notes_pool = e.target.checked;
+    markDirty();
+  });
+  const syncPool = (kind, rawVal) => {
+    const other =
+      (kind === "dotted" ? 0 : state.config.notes_pool.dotted) +
+      (kind === "lined" ? 0 : state.config.notes_pool.lined) +
+      (kind === "blank" ? 0 : state.config.notes_pool.blank);
+    const val = Math.min(Math.max(0, 54 - other), Math.max(0, parseInt(rawVal || "0", 10)));
+    state.config.notes_pool[kind] = val;
+    $(`#quick-pool-${kind}`).value = val;
+    $(`#pool-${kind}`).value = val;
+    markDirty();
+  };
+  $("#quick-pool-dotted").addEventListener("change", (e) => syncPool("dotted", e.target.value));
+  $("#quick-pool-lined").addEventListener("change", (e) => syncPool("lined", e.target.value));
+  $("#quick-pool-blank").addEventListener("change", (e) => syncPool("blank", e.target.value));
+  $("#pool-dotted").addEventListener("change", (e) => syncPool("dotted", e.target.value));
+  $("#pool-lined").addEventListener("change", (e) => syncPool("lined", e.target.value));
+  $("#pool-blank").addEventListener("change", (e) => syncPool("blank", e.target.value));
+  $("#pool-index").addEventListener("change", (e) => {
+    state.config.notes_pool.index = e.target.checked;
     markDirty();
   });
 
@@ -928,23 +1222,33 @@ function wireEvents() {
     state.config.options.custom_pages.push({ slug, title, style, enabled: true });
     $("#new-custom-title").value = "";
     renderCustomPages();
-    renderCatalog();
+    renderGroupedSections();
     markDirty();
   });
 
+  // Tab 2 Areas & Projects controls
   $("#areas-spares").addEventListener("change", (e) => {
-    state.config.areas.spares = Math.max(0, parseInt(e.target.value || "0", 10));
+    const maxSpares = Math.min(16, Math.max(0, 20 - state.config.areas.items.length));
+    state.config.areas.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.areas.spares;
+    $("#quick-areas-spares").value = state.config.areas.spares;
     markDirty();
   });
   $("#areas-notes").addEventListener("change", (e) => {
     state.config.areas.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
     e.target.value = state.config.areas.notes_per_item;
+    $("#quick-areas-notes").value = state.config.areas.notes_per_item;
     markDirty();
   });
   $("#btn-add-area").addEventListener("click", () => {
     const title = $("#new-area-title").value.trim();
     if (!title) return;
+    if (state.config.areas.items.length + state.config.areas.spares >= 20) {
+      showToast("Max 20 total areas (active + spares)", true);
+      return;
+    }
     let slug = slugify(title);
+    if (slug.startsWith("spare-")) slug = `a-${slug}`;
     const existing = new Set(state.config.areas.items.map((a) => a.slug));
     let n = 2;
     while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
@@ -952,22 +1256,32 @@ function wireEvents() {
     $("#new-area-title").value = "";
     renderAreasEditor();
     renderProjectsEditor();
+    renderGroupedSections();
     markDirty();
   });
 
   $("#projects-spares").addEventListener("change", (e) => {
-    state.config.projects.spares = Math.max(0, parseInt(e.target.value || "0", 10));
+    const maxSpares = Math.max(0, 20 - state.config.projects.items.length);
+    state.config.projects.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
+    e.target.value = state.config.projects.spares;
+    $("#quick-projects-spares").value = state.config.projects.spares;
     markDirty();
   });
   $("#projects-notes").addEventListener("change", (e) => {
     state.config.projects.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
     e.target.value = state.config.projects.notes_per_item;
+    $("#quick-projects-notes").value = state.config.projects.notes_per_item;
     markDirty();
   });
   $("#btn-add-proj").addEventListener("click", () => {
     const title = $("#new-proj-title").value.trim();
     if (!title) return;
+    if (state.config.projects.items.length + state.config.projects.spares >= 20) {
+      showToast("Max 20 total projects (active + spares)", true);
+      return;
+    }
     let slug = slugify(title);
+    if (slug.startsWith("spare-")) slug = `p-${slug}`;
     const existing = new Set(state.config.projects.items.map((p) => p.slug));
     let n = 2;
     while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
@@ -975,23 +1289,7 @@ function wireEvents() {
     state.config.projects.items.push({ slug, title, area });
     $("#new-proj-title").value = "";
     renderProjectsEditor();
-    markDirty();
-  });
-
-  $("#pool-dotted").addEventListener("change", (e) => {
-    state.config.notes_pool.dotted = Math.max(0, parseInt(e.target.value || "0", 10));
-    markDirty();
-  });
-  $("#pool-lined").addEventListener("change", (e) => {
-    state.config.notes_pool.lined = Math.max(0, parseInt(e.target.value || "0", 10));
-    markDirty();
-  });
-  $("#pool-blank").addEventListener("change", (e) => {
-    state.config.notes_pool.blank = Math.max(0, parseInt(e.target.value || "0", 10));
-    markDirty();
-  });
-  $("#pool-index").addEventListener("change", (e) => {
-    state.config.notes_pool.index = e.target.checked;
+    renderGroupedSections();
     markDirty();
   });
 
@@ -1152,7 +1450,6 @@ function wireEvents() {
       if (!res.ok) throw new Error(data.error || "Build failed");
       status.textContent = `Build ${data.build.id} complete: ${data.build.pageCount} pages in ${(data.build.durationMs / 1000).toFixed(1)}s (parity OK).`;
       showToast("PDFs ready for download!");
-      // Preserve any unsaved draft in state.config — refresh ONLY builds history!
       await refreshBuilds();
     } catch (err) {
       status.className = "build-status error";

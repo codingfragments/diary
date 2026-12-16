@@ -31,13 +31,18 @@ export interface FixedDateItem {
   short?: string;
 }
 
+export type WorkdayVariant = "classic" | "deep-work" | "cornell" | "reflection";
+export type WeekendVariant = "plans-diary" | "open-journal" | "same-as-workday";
+
 export interface PlannerConfig {
   year: number;
-  week_start: string;
+  week_start: "monday" | "sunday";
   include_2026_w53: boolean;
   options: {
     weekday_notes_page: boolean;
     weekend_lighter: boolean;
+    workday_variant: WorkdayVariant;
+    weekend_variant: WeekendVariant;
     holiday_regions: string[];
     include: {
       year: boolean;
@@ -89,6 +94,9 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_STYLES = new Set(["dotted", "lined", "blank"]);
+const VALID_WEEK_STARTS = new Set(["monday", "sunday"]);
+const VALID_WORKDAY_VARIANTS = new Set(["classic", "deep-work", "cornell", "reflection"]);
+const VALID_WEEKEND_VARIANTS = new Set(["plans-diary", "open-journal", "same-as-workday"]);
 const FORBIDDEN_FONTS = new Set(["inter", "roboto", "arial"]);
 
 export function isValidSlug(s: unknown): s is string {
@@ -114,6 +122,9 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
   const areas = src.areas && typeof src.areas === "object" ? src.areas : {};
   const np = src.notes_pool && typeof src.notes_pool === "object" ? src.notes_pool : {};
 
+  const weekendLighter = opts.weekend_lighter ?? true;
+  const weekendVariant = opts.weekend_variant ?? (weekendLighter ? "plans-diary" : "same-as-workday");
+
   return {
     ...src,
     year: src.year ?? 2027,
@@ -121,7 +132,9 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
     include_2026_w53: src.include_2026_w53 ?? true,
     options: {
       weekday_notes_page: opts.weekday_notes_page ?? false,
-      weekend_lighter: opts.weekend_lighter ?? true,
+      weekend_lighter: weekendVariant !== "same-as-workday",
+      workday_variant: opts.workday_variant ?? "classic",
+      weekend_variant: weekendVariant,
       holiday_regions: Array.isArray(opts.holiday_regions) ? [...opts.holiday_regions] : ["DE-NRW", "US"],
       include: {
         year: inc.year ?? true,
@@ -167,7 +180,7 @@ function isLeapYear(year: number): boolean {
   return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
 }
 
-function countWeekdaysAndWeekends(year: number): { weekdays: number; weekends: number; weeks: number } {
+function countWeekdaysAndWeekends(year: number, weekStart: "monday" | "sunday"): { weekdays: number; weekends: number; weeks: number } {
   const totalDays = isLeapYear(year) ? 366 : 365;
   let weekdays = 0;
   let weekends = 0;
@@ -178,11 +191,11 @@ function countWeekdaysAndWeekends(year: number): { weekdays: number; weekends: n
     else weekdays++;
   }
   const jan1 = new Date(Date.UTC(year, 0, 1));
-  const jan1IsoWd = (jan1.getUTCDay() + 6) % 7;
-  const firstMon = Date.UTC(year, 0, 1 - jan1IsoWd);
+  const jan1Offset = weekStart === "sunday" ? jan1.getUTCDay() : (jan1.getUTCDay() + 6) % 7;
+  const firstStart = Date.UTC(year, 0, 1 - jan1Offset);
   const dec31 = Date.UTC(year, 11, 31);
   let weeks = 0;
-  for (let cur = firstMon; cur <= dec31; cur += 7 * 86400 * 1000) {
+  for (let cur = firstStart; cur <= dec31; cur += 7 * 86400 * 1000) {
     weeks++;
   }
   return { weekdays, weekends, weeks };
@@ -191,7 +204,8 @@ function countWeekdaysAndWeekends(year: number): { weekdays: number; weekends: n
 export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
   const cfg = normalizeConfig(rawCfg);
   const inc = cfg.options.include;
-  const { weekdays, weekends, weeks } = countWeekdaysAndWeekends(cfg.year);
+  const ws = cfg.week_start === "sunday" ? "sunday" : "monday";
+  const { weekdays, weekends, weeks } = countWeekdaysAndWeekends(cfg.year, ws);
 
   const yearPages = inc.year ? 1 : 0;
 
@@ -258,6 +272,15 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
 
   if (!Number.isInteger(c.year) || c.year < 2020 || c.year > 2100) {
     errors.push("year must be an integer between 2020 and 2100");
+  }
+  if (!VALID_WEEK_STARTS.has(c.week_start)) {
+    errors.push("week_start must be 'monday' or 'sunday'");
+  }
+  if (!VALID_WORKDAY_VARIANTS.has(c.options.workday_variant)) {
+    errors.push("options.workday_variant must be classic, deep-work, cornell, or reflection");
+  }
+  if (!VALID_WEEKEND_VARIANTS.has(c.options.weekend_variant)) {
+    errors.push("options.weekend_variant must be plans-diary, open-journal, or same-as-workday");
   }
 
   // Validate required templates structure so saved configs always render cleanly in Typst
@@ -518,9 +541,15 @@ export const PAGE_CATALOG = [
   { id: "month-jan", label: "Month (January)", group: "Calendar", file: "pages/month.typ" },
   { id: "month-may", label: "Month (May · 5 holidays)", group: "Calendar", file: "pages/month.typ" },
   { id: "week", label: "Week (W02)", group: "Calendar", file: "pages/week.typ" },
-  { id: "day-weekday", label: "Weekday (Fri 15 Jan)", group: "Daily", file: "pages/day.typ" },
-  { id: "day-notes", label: "Weekday Notes (Fri 15 Jan)", group: "Daily", file: "pages/day.typ" },
-  { id: "day-weekend", label: "Weekend (Sat 16 Jan)", group: "Daily", file: "pages/day.typ" },
+  { id: "day-weekday", label: "Workday (Active Variant)", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-classic", label: "Workday · Classic", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-deep-work", label: "Workday · Deep Work", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-cornell", label: "Workday · Cornell", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-workday-reflection", label: "Workday · Reflection", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-notes", label: "Weekday Notes (Paired)", group: "Daily Workday", file: "pages/day.typ" },
+  { id: "day-weekend", label: "Weekend (Active Variant)", group: "Daily Weekend", file: "pages/day.typ" },
+  { id: "day-weekend-plans-diary", label: "Weekend · Plans & Diary", group: "Daily Weekend", file: "pages/day.typ" },
+  { id: "day-weekend-open-journal", label: "Weekend · Open Journal", group: "Daily Weekend", file: "pages/day.typ" },
   { id: "projects-index", label: "Projects Index", group: "Projects & Areas", file: "pages/projects.typ" },
   { id: "project", label: "Project Overview", group: "Projects & Areas", file: "pages/projects.typ" },
   { id: "project-note", label: "Project Notes", group: "Projects & Areas", file: "pages/notes.typ" },
