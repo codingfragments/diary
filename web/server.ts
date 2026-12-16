@@ -44,6 +44,7 @@ import {
 } from "./data-home.ts";
 
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const STUDIO_BUILD_ID_RE = /^b-\d{14}-[a-f0-9]{4}$/;
 const SAFE_FILE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const VALID_CATEGORIES = new Set(["layout", "navigation", "device", "feature", "bug", "general"]);
 const VALID_DEVICES = new Set(["manta", "rmpro", "nomad", "all"]);
@@ -1083,11 +1084,17 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       if (req.method === "PUT" && selCfgMatch) {
         const name = selCfgMatch[1]!;
         if (!SAFE_NAME_RE.test(name)) return jsonRes({ error: "Invalid config name" }, 400);
-        const existing = await listConfigNames(dataPaths);
-        if (!existing.includes(name)) return jsonRes({ error: `Config '${name}' not found` }, 404);
-        await setActiveConfigName(name);
-        const config = await loadNamedConfig(dataPaths, name);
-        return jsonRes({ ok: true, activeConfig: name, config, breakdown: computePageBreakdown(config) });
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const existing = await listConfigNames(dataPaths);
+          if (!existing.includes(name)) return jsonRes({ error: `Config '${name}' not found` }, 404);
+          await setActiveConfigName(name);
+          const config = await loadNamedConfig(dataPaths, name);
+          return jsonRes({ ok: true, activeConfig: name, config, breakdown: computePageBreakdown(config) });
+        } finally {
+          workspaceBusy = false;
+        }
       }
 
       const delCfgMatch = pathname.match(/^\/api\/configs\/([^/]+)$/);
@@ -1246,7 +1253,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const valid: Array<{ id: string; createdAt: string }> = [];
         const orphanIds: string[] = [];
         for (const d of dirs) {
-          if (!d.isDirectory() || !SAFE_ID_RE.test(d.name)) continue;
+          // Only touch Studio-owned build directories (never delete CLI `cli-*` outputs)
+          if (!d.isDirectory() || !STUDIO_BUILD_ID_RE.test(d.name)) continue;
           try {
             const meta = await readJsonStore<BuildRecord | null>(path.join(buildsDir, d.name, "meta.json"), null);
             if (meta?.createdAt) valid.push({ id: d.name, createdAt: meta.createdAt });
@@ -1571,6 +1579,14 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               error: `LLM execution is disabled. Requests are saved to ${inboxRequestsDir}. Restart with --enable-llm (or 'just studio-llm') to run LLM edits.`,
             },
             403,
+          );
+        }
+        if (!dataPaths.isRepoDataDir) {
+          return jsonRes(
+            {
+              error: `Live LLM editing in separated user-home mode (${dataPaths.dataDir}) arrives in M4 (versioned private template edits). Start with '--data-dir .' to edit repo templates directly, or use offline inbox requests.`,
+            },
+            409,
           );
         }
         if (workspaceBusy || buildBusy) {

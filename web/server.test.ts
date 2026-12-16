@@ -1120,27 +1120,53 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       const delProf = await fetch(`${u}/api/profiles/kindle-scribe`, { method: "DELETE" });
       expect(delProf.status).toBe(200);
 
-      // Private template override shadows built-in during overlay render, then resets cleanly
+      // Private template override actually changes rendered PNG output vs built-in, then resets cleanly
+      const baseNotesPng = new Uint8Array(
+        await (
+          await fetch(`${u}/api/preview`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+          })
+        ).arrayBuffer(),
+      );
       const ovPath = path.join(userHome, "templates", "pages", "notes.typ");
       await mkdir(path.dirname(ovPath), { recursive: true });
       const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
-      await writeFile(ovPath, origNotes.replace('kicker: "Notes",', 'kicker: "Private Override",'), "utf8");
+      await writeFile(ovPath, origNotes.replace('kicker: "Notes",', 'kicker: "Private Override",').replace('title: "Notes",', 'title: "Shadowed Title",'), "utf8");
 
       const ovList = (await (await fetch(`${u}/api/templates-overrides`)).json()) as any;
       expect(ovList.overrides).toContain("pages/notes.typ");
 
-      const prevOv = await fetch(`${u}/api/preview`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
-      });
-      expect(prevOv.status).toBe(200);
+      const ovNotesPng = new Uint8Array(
+        await (
+          await fetch(`${u}/api/preview`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+          })
+        ).arrayBuffer(),
+      );
+      expect(Buffer.compare(Buffer.from(baseNotesPng), Buffer.from(ovNotesPng))).not.toBe(0);
 
       const resetOv = await fetch(`${u}/api/templates-overrides?path=pages/notes.typ`, { method: "DELETE" });
       expect(resetOv.status).toBe(200);
       expect(((await resetOv.json()) as any).overrides).toEqual([]);
 
-      // cf-diary doctor CLI exits 0 against isolated userHome
+      // Built-in profile override + reset back to built-in default
+      const mantaProf = structuredClone(st.profiles.manta);
+      mantaProf.colors.mid = "#555555";
+      expect((await fetch(`${u}/api/profiles/manta`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(mantaProf) })).status).toBe(200);
+      expect((await fetch(`${u}/api/profiles/manta`, { method: "DELETE" })).status).toBe(200);
+
+      // CLI build dir `cli-*` must NOT be deleted by Studio DELETE /api/builds
+      const cliDir = path.join(userHome, "builds", "cli-12345");
+      await mkdir(cliDir, { recursive: true });
+      await writeFile(path.join(cliDir, "dummy.pdf"), "%PDF-1.4", "utf8");
+      expect((await fetch(`${u}/api/builds`, { method: "DELETE" })).status).toBe(200);
+      expect(await Bun.file(path.join(cliDir, "dummy.pdf")).exists()).toBe(true);
+
+      // cf-diary CLI validation: doctor succeeds, unknown flag & empty profile rejected
       const doc = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--data-dir", userHome], {
         cwd: SRC_REPO,
         stdout: "pipe",
@@ -1148,6 +1174,11 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       });
       expect(doc.exitCode).toBe(0);
       expect(doc.stdout.toString()).toContain("nomad(builtin)");
+
+      const badDoc = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "doctor", "--bogus"], { cwd: SRC_REPO });
+      expect(badDoc.exitCode).not.toBe(0);
+      const badProf = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "build", "--data-dir", userHome, "--profile", ","], { cwd: SRC_REPO });
+      expect(badProf.exitCode).not.toBe(0);
     } finally {
       m1Srv.stop(true);
       await rm(userHome, { recursive: true, force: true });

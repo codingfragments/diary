@@ -8,7 +8,7 @@
 //   <dataDir>/builds/       generated PDFs, ZIPs, manifests, contact sheets
 //   <dataDir>/tmp/          ephemeral overlay build sandboxes
 
-import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { isValidSlug, normalizeConfig, type PlannerConfig } from "./config-utils.ts";
@@ -183,11 +183,15 @@ export async function listAllProfiles(paths: DataHomePaths): Promise<ProfileSumm
     for (const f of (await readdir(builtinDir)).filter((x) => x.endsWith(".yaml")).sort()) {
       const slug = f.slice(0, -5);
       if (!isValidSlug(slug)) continue;
-      const parsed = Bun.YAML.parse(await readFile(path.join(builtinDir, f), "utf8")) as Record<string, any>;
-      builtinMap.set(slug, parsed);
+      try {
+        const parsed = Bun.YAML.parse(await readFile(path.join(builtinDir, f), "utf8")) as Record<string, any>;
+        if (parsed && typeof parsed === "object") builtinMap.set(slug, parsed);
+      } catch (err) {
+        console.warn(`Skipping malformed built-in profile ${f}: ${err instanceof Error ? err.message : err}`);
+      }
     }
   } catch {
-    // ignore
+    // ignore missing dir
   }
 
   const userMap = new Map<string, Record<string, any>>();
@@ -196,11 +200,15 @@ export async function listAllProfiles(paths: DataHomePaths): Promise<ProfileSumm
       for (const f of (await readdir(paths.profilesDir)).filter((x) => x.endsWith(".yaml")).sort()) {
         const slug = f.slice(0, -5);
         if (!isValidSlug(slug)) continue;
-        const parsed = Bun.YAML.parse(await readFile(path.join(paths.profilesDir, f), "utf8")) as Record<string, any>;
-        userMap.set(slug, parsed);
+        try {
+          const parsed = Bun.YAML.parse(await readFile(path.join(paths.profilesDir, f), "utf8")) as Record<string, any>;
+          if (parsed && typeof parsed === "object") userMap.set(slug, parsed);
+        } catch (err) {
+          console.warn(`Skipping malformed user profile ${f}: ${err instanceof Error ? err.message : err}`);
+        }
       }
     } catch {
-      // ignore
+      // ignore missing dir
     }
   }
 
@@ -280,14 +288,21 @@ export async function resetPrivateTemplateOverride(paths: DataHomePaths, relPath
   if (paths.isRepoDataDir) return false;
   const norm = relPath.replace(/^\/+/, "").replace(/\\/g, "/");
   if (!isValidTemplateRelPath(norm)) throw new Error(`Invalid template path '${relPath}'`);
+  // Restrict strictly to currently enumerated non-symlink private overrides
+  const enumerated = await listPrivateTemplateOverrides(paths);
+  if (!enumerated.includes(norm)) return false;
+
   const target = path.resolve(paths.templatesDir, norm);
-  if (!target.startsWith(path.resolve(paths.templatesDir) + path.sep)) throw new Error("Forbidden");
-  try {
-    await stat(target);
-  } catch {
-    return false;
+  const realBase = await realpath(paths.templatesDir);
+  const lst = await lstat(target);
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw new Error("Refusing to remove symlink or non-file override");
   }
-  await rm(target, { force: true });
+  const realTarget = await realpath(target);
+  if (!realTarget.startsWith(realBase + path.sep)) {
+    throw new Error("Refusing to remove file outside templates directory");
+  }
+  await rm(realTarget, { force: true });
   return true;
 }
 

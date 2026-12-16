@@ -57,7 +57,8 @@ function extractFlag(argv: string[], flag: string): { value: string | null; rest
 
 async function cmdInit(appRoot: string, args: string[]) {
   const def = defaultStudioCliConfig();
-  const { value: dataArg } = extractFlag(args, "--data-dir");
+  const { value: dataArg, rest } = extractFlag(args, "--data-dir");
+  if (rest.length > 0) throw new Error(`Unknown init flags: ${rest.join(" ")}`);
   const dataDir = dataArg ? path.resolve(expandHome(dataArg)) : def.dataDir;
   const paths = resolveDataHomePaths(appRoot, dataDir);
   const res = await ensureDataHomeInitialized(paths);
@@ -71,7 +72,8 @@ async function cmdInit(appRoot: string, args: string[]) {
 
 async function cmdDoctor(appRoot: string, args: string[]) {
   const def = defaultStudioCliConfig();
-  const { value: dataArg } = extractFlag(args, "--data-dir");
+  const { value: dataArg, rest } = extractFlag(args, "--data-dir");
+  if (rest.length > 0) throw new Error(`Unknown doctor flags: ${rest.join(" ")}`);
   const dataDir = dataArg ? path.resolve(expandHome(dataArg)) : def.dataDir;
   const paths = resolveDataHomePaths(appRoot, dataDir);
   let ok = true;
@@ -144,7 +146,8 @@ async function cmdBuild(appRoot: string, args: string[]) {
     throw new Error(`Invalid --mode '${mode}' (expected full|sampler|templates|templates-all)`);
   }
   const allProfs = await listAllProfiles(paths);
-  const profNames = fProf.value ? fProf.value.split(",").map((s) => s.trim()).filter(Boolean) : ["manta", "rmpro"];
+  const profNames = fProf.value !== null ? fProf.value.split(",").map((s) => s.trim()).filter(Boolean) : ["manta", "rmpro"];
+  if (profNames.length === 0) throw new Error("--profile must specify at least one profile name");
   const knownSet = new Set(allProfs.map((p) => p.name));
   for (const pn of profNames) {
     if (!knownSet.has(pn)) throw new Error(`Unknown profile '${pn}'. Available: ${[...knownSet].join(", ")}`);

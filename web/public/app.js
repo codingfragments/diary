@@ -1167,9 +1167,17 @@ function renderAllProfilesTab() {
             if (!res.ok) showToast(data.error || "Failed", true);
             else {
               state.profileList = data.profileList || [];
-              state.profiles = {};
-              for (const item of state.profileList) state.profiles[item.name] = item.profile;
-              state.profileDirty[name] = false;
+              const nextMap = {};
+              for (const item of state.profileList) {
+                // Preserve unsaved drafts on other profiles!
+                if (item.name !== name && state.profileDirty[item.name] && state.profiles[item.name]) {
+                  nextMap[item.name] = state.profiles[item.name];
+                } else {
+                  nextMap[item.name] = item.profile;
+                }
+              }
+              state.profiles = nextMap;
+              delete state.profileDirty[name];
               renderDynamicProfileSelectors();
               renderAllProfilesTab();
               renderPreview();
@@ -1814,9 +1822,21 @@ function renderBuildsHistory() {
   }
 }
 
+function clearConfigLocalState() {
+  state.stashedProjects = [];
+  state.stashedAreas = [];
+  state.detachedAreaLinks = {};
+  if (state.selectedPage.startsWith("custom:")) {
+    const slug = state.selectedPage.slice(7);
+    const exists = (state.config?.options?.custom_pages || []).some((c) => c.slug === slug && c.enabled !== false);
+    if (!exists) resetPreviewSelectionFallback();
+  }
+}
+
 async function saveConfig() {
   const revAtSend = state.editRev;
-  const res = await fetch("/api/config", {
+  const cfgAtSend = state.activeConfig;
+  const res = await fetch(`/api/config?name=${encodeURIComponent(cfgAtSend)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(state.config),
@@ -1826,13 +1846,13 @@ async function saveConfig() {
     showToast((data.errors && data.errors.join("; ")) || data.error || "Save failed", true);
     return false;
   }
-  if (state.editRev === revAtSend) {
+  if (state.editRev === revAtSend && state.activeConfig === cfgAtSend) {
     state.config = data.config;
     state.dirty = false;
     $("#dirty-badge").classList.add("hidden");
     renderAllConfigEditors();
   }
-  showToast(`Saved config/2027.yaml (${data.breakdown.total} pages)`);
+  showToast(`Saved ${cfgAtSend}.yaml (${data.breakdown.total} pages)`);
   return true;
 }
 
@@ -2178,13 +2198,18 @@ function wireEvents() {
     state.activeConfig = data.activeConfig;
     state.config = data.config;
     state.dirty = false;
+    state.editRev += 1;
     $("#dirty-badge").classList.add("hidden");
+    clearConfigLocalState();
     renderAllConfigEditors();
     renderPreview();
     showToast(`Switched to ${data.activeConfig}.yaml`);
   });
 
   $("#btn-new-config").addEventListener("click", async () => {
+    if (state.dirty && !window.confirm(`You have unsaved edits in '${state.activeConfig}.yaml'. Create a new config from the last saved version and discard unsaved edits?`)) {
+      return;
+    }
     const raw = window.prompt("New configuration name (e.g. work-2027):", "");
     if (!raw || !raw.trim()) return;
     const res = await fetch("/api/configs", {
@@ -2201,7 +2226,9 @@ function wireEvents() {
     state.configNames = data.configNames;
     state.config = data.config;
     state.dirty = false;
+    state.editRev += 1;
     $("#dirty-badge").classList.add("hidden");
+    clearConfigLocalState();
     renderConfigSwitcher();
     renderAllConfigEditors();
     renderPreview();
