@@ -472,10 +472,19 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     ];
     const mdPath = path.join(inboxRequestsDir, `${item.id}.md`);
     const jsonPath = path.join(inboxRequestsDir, `${item.id}.json`);
-    await Promise.all([
+    // Await both writes independently: if either fails, the caller can derive BOTH paths
+    // for cleanup from item.id without relying on which write succeeded.
+    const [mdRes, jsonRes] = await Promise.allSettled([
       atomicWrite(mdPath, mdLines.join("\n")),
       atomicWrite(jsonPath, JSON.stringify(item, null, 2)),
     ]);
+    if (mdRes.status === "rejected" || jsonRes.status === "rejected") {
+      const firstErr = mdRes.status === "rejected" ? mdRes.reason : jsonRes.reason;
+      // Best-effort cleanup of whichever file may have been written before the failure
+      await rm(mdPath, { force: true }).catch(() => undefined);
+      await rm(jsonPath, { force: true }).catch(() => undefined);
+      throw firstErr instanceof Error ? firstErr : new Error(String(firstErr));
+    }
     return mdPath;
   }
 
@@ -1297,12 +1306,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
           });
         } catch (persistErr) {
-          // Roll back BOTH the annotation dir AND any inbox files on request persistence failure
+          // Roll back annotation dir AND BOTH inbox paths derived independently from the request id
           await rm(annDir, { recursive: true, force: true }).catch(() => undefined);
-          if (annRequest.savedPath) {
-            await rm(annRequest.savedPath, { force: true }).catch(() => undefined);
-            await rm(annRequest.savedPath.replace(/\.md$/, ".json"), { force: true }).catch(() => undefined);
-          }
+          const mdPath = path.join(inboxRequestsDir, `${annRequest.id}.md`);
+          const jsonPath = path.join(inboxRequestsDir, `${annRequest.id}.json`);
+          await rm(mdPath, { force: true }).catch(() => undefined);
+          await rm(jsonPath, { force: true }).catch(() => undefined);
           throw persistErr;
         }
         return jsonRes(

@@ -43,6 +43,7 @@ const state = {
   previewSeq: 0,
   previewLoaded: false,
   previewPageType: null,
+  previewProfileUsed: null,
   previewAbort: null,
   stashedProjects: [],
   stashedAreas: [],
@@ -235,9 +236,12 @@ function updatePageCountBadges() {
 
 function schedulePreview() {
   clearTimeout(state.previewTimer);
-  // Invalidate immediately: any in-flight render's result must NOT be marked as loaded
+  // Invalidate immediately AND advance the sequence so any in-flight render's
+  // late success can never mark the stale preview as loaded
   state.previewLoaded = false;
   state.previewPageType = null;
+  state.previewSeq += 1;
+  if (state.previewAbort) state.previewAbort.abort();
   const pageType = state.selectedPage;
   const profile = state.previewProfile;
   state.previewTimer = setTimeout(() => renderPreview(pageType, profile), 200);
@@ -281,6 +285,7 @@ async function renderPreview(reqPageType, reqProfile) {
     if (state.previewObjectUrl) URL.revokeObjectURL(state.previewObjectUrl);
     state.previewObjectUrl = URL.createObjectURL(blob);
     state.previewPageType = pageType;
+    state.previewProfileUsed = profile;
     state.previewLoaded = true;
     img.src = state.previewObjectUrl;
     img.classList.remove("hidden");
@@ -1436,7 +1441,7 @@ function openAnnotator() {
   }
   ANN.previewUrl = state.previewObjectUrl;
   ANN.annPageType = state.previewPageType || state.selectedPage;
-  ANN.annProfile = state.previewProfile;
+  ANN.annProfile = state.previewProfileUsed || state.previewProfile;
   ANN.marks = [];
   ANN.history = [];
   ANN.redoStack = [];
