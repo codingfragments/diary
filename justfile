@@ -91,9 +91,21 @@ check: check-fonts check-docs calibration sampler test-web
     @just check-links {{out_dir}}/planner-2027-sampler-manta.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-rmpro.pdf
 
-# Start Diary 2027 Studio web app on http://127.0.0.1:4270
+# Start Diary 2027 Studio web app on http://127.0.0.1:4270 (LLM OFF by default; saves requests to ~/.local/cf-diary/requests)
 studio port="4270":
-    PORT={{port}} bun run web/server.ts
+    bun run web/server.ts --port {{port}}
+
+# Start Diary 2027 Studio with bare headless pi LLM enabled via AI Gateway
+studio-llm model="" thinking="low" port="4270":
+    @if [ -n "{{model}}" ]; then \
+        bun run web/server.ts --port {{port}} --enable-llm --llm-mode pi --llm-model "{{model}}" --llm-thinking "{{thinking}}"; \
+    else \
+        bun run web/server.ts --port {{port}} --enable-llm --llm-mode pi --llm-thinking "{{thinking}}"; \
+    fi
+
+# Start Diary 2027 Studio with Direct OpenAI-compatible AI Gateway HTTP runner
+studio-gateway model="openai/gpt-5.4" url="https://ai-gateway.us1.ddbuild.io/v1" key_env="OPENAI_API_KEY" port="4270":
+    bun run web/server.ts --port {{port}} --enable-llm --llm-mode gateway --llm-gateway "{{url}}" --llm-model "{{model}}" --llm-api-key-env "{{key_env}}"
 
 # Run Diary Studio web server & config validation tests
 test-web:

@@ -54,6 +54,14 @@ justfile               renders all profiles, sampler, manifest parity, PNG previ
 - [ ] Tune per profile: grays, line weights, hour height, margins
 - [ ] Full year build, check page-turn speed and link tap reliability on both devices
 
+## Studio Web App & Configurable LLM Runner
+
+- [x] Local Diary 2027 Studio web app (`web/`): grouped section picker, 4 workday + 3 weekend layout variants, Mon/Sun week start, direct counts, live Typst preview, PDF downloads, feedback log
+- [ ] CLI switches (`--enable-llm`, `--llm-mode pi|gateway`, `--llm-model`, `--llm-thinking`, `--llm-gateway`, `--llm-api-key-env`, `--inbox-dir`) with LLM disabled by default
+- [ ] Offline request inbox (`~/.local/cf-diary/requests/`) saving structured Markdown and JSON when LLM execution is disabled (and as an audit copy when enabled)
+- [ ] Dual LLM runner: bare `pi` headless (`--no-extensions --no-mcp --no-skills --no-session --mode json`) using AI Gateway by default, plus configurable Direct OpenAI-compatible AI Gateway HTTP tool-calling runner
+- [ ] Real-time SSE progress bar (0 to 100 percent), elapsed timer, live streaming log console, and Cancel button for both LLM runs and PDF builds
+
 ## Phase 6: Freeze (by 30 Dec)
 
 - [ ] Build writes `manifest.json` (page label to page number)

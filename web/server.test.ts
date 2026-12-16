@@ -10,11 +10,14 @@ import {
   validateProfile,
   type PlannerConfig,
 } from "./config-utils.ts";
+import { parseStudioCliArgs, validateLlmConfig } from "./cli-config.ts";
+import { parsePiJsonEvent } from "./llm-runner.ts";
 import { createApp } from "./server.ts";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
 
 let fixtureRoot = "";
+let fixtureInbox = "";
 let server: ReturnType<typeof Bun.serve>;
 let baseUrl = "";
 
@@ -25,12 +28,14 @@ async function loadFixtureConfig(): Promise<PlannerConfig> {
 
 beforeAll(async () => {
   fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "diary-studio-test-"));
+  fixtureInbox = path.join(fixtureRoot, "inbox");
   for (const dir of ["lib", "pages", "config", "profiles", "web/public"]) {
     await cp(path.join(SRC_REPO, dir), path.join(fixtureRoot, dir), { recursive: true });
   }
   await cp(path.join(SRC_REPO, "planner.typ"), path.join(fixtureRoot, "planner.typ"));
 
-  const app = createApp(fixtureRoot);
+  // Main test server has llmEnabled: true so conflict/run tests work cleanly; offline mode tested separately below
+  const app = createApp(fixtureRoot, { llmEnabled: true, inboxDir: fixtureInbox });
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.handleRequest });
   baseUrl = `http://127.0.0.1:${server.port}`;
 });
@@ -416,4 +421,220 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(runRes.status).toBe(409);
     expect(((await runRes.json()) as any).conflicts).toContain("planner.typ");
   });
+
+  test("CLI switch parser, LLM config validation, and pi NDJSON parser", () => {
+    const def = parseStudioCliArgs([], {});
+    expect(def.ok).toBe(true);
+    if (def.ok) {
+      expect(def.config.llmEnabled).toBe(false);
+      expect(def.config.llm.mode).toBe("pi");
+      expect(def.config.llm.thinking).toBe("low");
+      expect(def.config.llm.gatewayUrl).toBe("https://ai-gateway.us1.ddbuild.io/v1");
+      expect(def.config.inboxDir.endsWith(path.join(".local", "cf-diary"))).toBe(true);
+    }
+
+    const gw = parseStudioCliArgs([
+      "--enable-llm",
+      "--llm-mode",
+      "gateway",
+      "--llm-model",
+      "openai/gpt-5.4",
+      "--llm-gateway",
+      "https://example.internal/v1/",
+      "--llm-api-key-env",
+      "DD_GW_TOKEN",
+      "--inbox-dir",
+      "/tmp/custom-inbox",
+    ]);
+    expect(gw.ok).toBe(true);
+    if (gw.ok) {
+      expect(gw.config.llmEnabled).toBe(true);
+      expect(gw.config.llm.mode).toBe("gateway");
+      expect(gw.config.llm.gatewayUrl).toBe("https://example.internal/v1");
+      expect(gw.config.llm.apiKeyEnv).toBe("DD_GW_TOKEN");
+      expect(gw.config.inboxDir).toBe(path.resolve("/tmp/custom-inbox"));
+    }
+
+    expect(parseStudioCliArgs(["--llm-mode", "gateway"]).ok).toBe(false); // gateway requires --llm-model
+    expect(parseStudioCliArgs(["--bogus"]).ok).toBe(false);
+    expect(validateLlmConfig({ mode: "gateway", model: "x", gatewayUrl: "ftp://bad", apiKeyEnv: "OK" }).ok).toBe(false);
+    expect(validateLlmConfig({ mode: "pi", model: "", gatewayUrl: "https://a.test/v1", apiKeyEnv: "bad-name" }).ok).toBe(false);
+
+    expect(parsePiJsonEvent(JSON.stringify({ type: "turn_start" })).kind).toBe("turn_start");
+    const toolEv = parsePiJsonEvent(JSON.stringify({ type: "tool_execution_start", toolName: "edit", args: { path: "pages/day.typ" } }));
+    expect(toolEv.kind).toBe("tool_start");
+    expect(toolEv.logLine).toContain("pages/day.typ");
+    const msgEv = parsePiJsonEvent(
+      JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Done." }] } }),
+    );
+    expect(msgEv.assistantText).toBe("Done.");
+  });
+
+  test("offline mode (default llmEnabled=false) saves requests to inbox dir and returns 403 on run/config", async () => {
+    const offInbox = path.join(fixtureRoot, "offline-inbox");
+    const offApp = createApp(fixtureRoot, { llmEnabled: false, inboxDir: offInbox });
+    const offSrv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: offApp.handleRequest });
+    const offUrl = `http://127.0.0.1:${offSrv.port}`;
+    try {
+      const st = (await (await fetch(`${offUrl}/api/state`)).json()) as any;
+      expect(st.studio.llmEnabled).toBe(false);
+
+      const cr = await fetch(`${offUrl}/api/requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "change",
+          targetPage: "day-notes",
+          profile: "rmpro",
+          title: "Offline saved request",
+          prompt: "Add a date pill on the right",
+        }),
+      });
+      expect(cr.status).toBe(201);
+      const data = (await cr.json()) as any;
+      expect(data.request.status).toBe("saved");
+      expect(data.request.savedPath).toContain(path.join("offline-inbox", "requests"));
+      const md = await readFile(data.request.savedPath, "utf8");
+      expect(md).toContain("Offline saved request");
+      expect(md).toContain("Add a date pill on the right");
+
+      const runAttempt = await fetch(`${offUrl}/api/requests/${data.request.id}/run`, { method: "POST" });
+      expect(runAttempt.status).toBe(403);
+
+      const cfgAttempt = await fetch(`${offUrl}/api/llm-config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "pi", model: "", thinking: "low", gatewayUrl: "https://a.test/v1", apiKeyEnv: "OPENAI_API_KEY", timeoutMs: 60000 }),
+      });
+      expect(cfgAttempt.status).toBe(403);
+    } finally {
+      offSrv.stop(true);
+    }
+  });
+
+  test("POST /api/build/start streams live SSE progress events and completes cleanly", async () => {
+    const startRes = await fetch(`${baseUrl}/api/build/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "sampler", profiles: ["rmpro"], config: await loadFixtureConfig() }),
+    });
+    expect(startRes.status).toBe(202);
+    const { runId } = (await startRes.json()) as any;
+
+    const sseRes = await fetch(`${baseUrl}/api/runs/${runId}/events`);
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+    const rawSse = await sseRes.text();
+    const events = rawSse
+      .split("\n\n")
+      .filter((chunk) => chunk.startsWith("data: "))
+      .map((chunk) => JSON.parse(chunk.slice(6)));
+    expect(events.some((e) => e.type === "progress")).toBe(true);
+    expect(events.some((e) => e.type === "log")).toBe(true);
+    const doneEv = events.find((e) => e.type === "done");
+    expect(doneEv).toBeTruthy();
+    expect(doneEv.payload.build.pageCount).toBe(12);
+  }, 60_000);
+
+  test("Direct AI Gateway HTTP runner executes tool-calling loop, streams SSE, renders preview, and reverts cleanly", async () => {
+    let gwTurn = 0;
+    const mockGw = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname === "/v1/chat/completions") {
+          gwTurn += 1;
+          if (gwTurn === 1) {
+            return Response.json({
+              choices: [
+                {
+                  message: {
+                    role: "assistant",
+                    content: null,
+                    tool_calls: [
+                      {
+                        id: "tc_1",
+                        type: "function",
+                        function: {
+                          name: "edit_file",
+                          arguments: JSON.stringify({
+                            path: "pages/notes.typ",
+                            old_text: 'kicker: "Notes",',
+                            new_text: 'kicker: "Studio Notes",',
+                          }),
+                        },
+                      },
+                      {
+                        id: "tc_2",
+                        type: "function",
+                        function: { name: "compile_typst", arguments: "{}" },
+                      },
+                    ],
+                  },
+                },
+              ],
+            });
+          }
+          return Response.json({
+            choices: [{ message: { role: "assistant", content: "Updated default kicker in pages/notes.typ." } }],
+          });
+        }
+        return new Response("Not found", { status: 404 });
+      },
+    });
+
+    const gwApp = createApp(fixtureRoot, {
+      llmEnabled: true,
+      inboxDir: path.join(fixtureRoot, "gw-inbox"),
+      llm: {
+        mode: "gateway",
+        model: "mock/gpt-test",
+        thinking: "low",
+        gatewayUrl: `http://127.0.0.1:${mockGw.port}/v1`,
+        apiKeyEnv: "OPENAI_API_KEY",
+        timeoutMs: 60_000,
+      },
+    });
+    const gwSrv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: gwApp.handleRequest });
+    const gwBase = `http://127.0.0.1:${gwSrv.port}`;
+    const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
+
+    try {
+      const cr = await fetch(`${gwBase}/api/requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "change",
+          targetPage: "notes-dotted",
+          profile: "rmpro",
+          title: "Gateway edit test",
+          prompt: "Change default kicker in pages/notes.typ",
+        }),
+      });
+      const reqId = ((await cr.json()) as any).request.id;
+
+      const runRes = await fetch(`${gwBase}/api/requests/${reqId}/run`, { method: "POST" });
+      expect(runRes.status).toBe(202);
+      const { runId } = (await runRes.json()) as any;
+
+      const sseText = await (await fetch(`${gwBase}/api/runs/${runId}/events`)).text();
+      const events = sseText
+        .split("\n\n")
+        .filter((c) => c.startsWith("data: "))
+        .map((c) => JSON.parse(c.slice(6)));
+      const doneEv = events.find((e) => e.type === "done");
+      expect(doneEv).toBeTruthy();
+      expect(doneEv.payload.request.status).toBe("preview_ready");
+      expect(doneEv.payload.request.iterations[0].afterPreviewUrl).toContain("/api/previews/");
+      expect(await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8")).toContain('kicker: "Studio Notes"');
+
+      // Revert restores exact original file
+      const rev = await fetch(`${gwBase}/api/requests/${reqId}/revert`, { method: "POST" });
+      expect(rev.status).toBe(200);
+      expect(await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8")).toBe(origNotes);
+    } finally {
+      gwSrv.stop(true);
+      mockGw.stop(true);
+    }
+  }, 60_000);
 });

@@ -33,6 +33,13 @@ const state = {
   stashedProjects: [],
   stashedAreas: [],
   detachedAreaLinks: {}, // projectSlug -> areaSlug remembered whenever an area is temporarily removed
+  studio: {
+    llmEnabled: false,
+    inboxDir: "~/.local/cf-diary/requests",
+    llmConfig: null,
+    apiKeyPresent: false,
+    availableModels: [],
+  },
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -898,6 +905,140 @@ function renderProfileEditor(name) {
   container.appendChild(marginsGrid);
 }
 
+function streamRunEvents(runId, ui, onFinished) {
+  const { panel, stageEl, timerEl, pctEl, barEl, logEl, cancelBtn } = ui;
+  panel.classList.remove("hidden");
+  barEl.className = "progress-fill";
+  barEl.style.width = "4%";
+  pctEl.textContent = "4%";
+  stageEl.textContent = "Connecting...";
+  logEl.textContent = "";
+  cancelBtn.disabled = false;
+  cancelBtn.classList.remove("hidden");
+
+  const startedAt = Date.now();
+  const ticker = setInterval(() => {
+    timerEl.textContent = `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
+  }, 150);
+
+  const es = new EventSource(`/api/runs/${runId}/events`);
+  let finished = false;
+  const cleanup = () => {
+    clearInterval(ticker);
+    es.close();
+    cancelBtn.disabled = true;
+    cancelBtn.classList.add("hidden");
+  };
+
+  cancelBtn.onclick = async () => {
+    cancelBtn.disabled = true;
+    stageEl.textContent = "Cancelling...";
+    await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => undefined);
+  };
+
+  es.onmessage = (msg) => {
+    let ev;
+    try {
+      ev = JSON.parse(msg.data);
+    } catch {
+      return;
+    }
+    if (typeof ev.pct === "number") {
+      barEl.style.width = `${ev.pct}%`;
+      pctEl.textContent = `${ev.pct}%`;
+    }
+    if (ev.stage) stageEl.textContent = ev.stage;
+    if (ev.line) {
+      const ts = ev.ts ? ev.ts.slice(11, 19) : "";
+      logEl.textContent += `[${ts}] ${ev.line}\n`;
+      logEl.scrollTop = logEl.scrollHeight;
+    }
+    if (ev.type === "done") {
+      finished = true;
+      barEl.style.width = "100%";
+      pctEl.textContent = "100%";
+      barEl.className = "progress-fill done";
+      cleanup();
+      onFinished(null, ev.payload);
+    } else if (ev.type === "error") {
+      finished = true;
+      barEl.className = "progress-fill error";
+      stageEl.textContent = ev.error || "Run failed";
+      if (ev.error) {
+        logEl.textContent += `ERROR: ${ev.error}\n`;
+        logEl.scrollTop = logEl.scrollHeight;
+      }
+      cleanup();
+      onFinished(new Error(ev.error || "Run failed"), null);
+    }
+  };
+
+  es.onerror = () => {
+    if (finished) return;
+    finished = true;
+    barEl.className = "progress-fill error";
+    cleanup();
+    onFinished(new Error("Live event stream disconnected"), null);
+  };
+}
+
+function renderStudioMode() {
+  const s = state.studio;
+  const pill = $("#llm-mode-pill");
+  const banner = $("#llm-disabled-banner");
+  const cfgCard = $("#llm-config-card");
+  const formHint = $("#studio-form-hint");
+  const createBtn = $("#btn-create-request");
+
+  $("#inbox-dir-display").textContent = s.inboxDir || "~/.local/cf-diary/requests";
+
+  if (!s.llmEnabled) {
+    pill.textContent = "LLM: Off (Inbox)";
+    pill.className = "pill-muted mono";
+    banner.classList.remove("hidden");
+    cfgCard.classList.add("hidden");
+    formHint.textContent = `Saves to ${s.inboxDir || "~/.local/cf-diary/requests"}`;
+    createBtn.textContent = "Save Request to Inbox";
+    return;
+  }
+
+  const cfg = s.llmConfig || { mode: "pi", model: "", thinking: "low", gatewayUrl: "", apiKeyEnv: "OPENAI_API_KEY", timeoutMs: 300000 };
+  pill.textContent = cfg.mode === "gateway" ? `LLM: gateway (${cfg.model || "unset"})` : `LLM: pi (${cfg.thinking})`;
+  pill.className = "pill-muted active mono";
+  banner.classList.add("hidden");
+  cfgCard.classList.remove("hidden");
+  formHint.textContent = `Runner: ${cfg.mode === "gateway" ? "Direct AI Gateway HTTP" : "Bare pi headless"}`;
+  createBtn.textContent = "Create Request";
+
+  $("#llm-cfg-mode").value = cfg.mode;
+  $("#llm-cfg-model").value = cfg.model || "";
+  $("#llm-cfg-thinking").value = cfg.thinking || "low";
+  $("#llm-cfg-gateway").value = cfg.gatewayUrl || "";
+  $("#llm-cfg-key-env").value = cfg.apiKeyEnv || "OPENAI_API_KEY";
+  $("#llm-cfg-timeout").value = Math.round((cfg.timeoutMs || 300000) / 1000);
+  $("#llm-key-badge").textContent = cfg.mode === "gateway"
+    ? `${cfg.apiKeyEnv}: ${s.apiKeyPresent ? "set" : "unset"}`
+    : "Auth: pi AI Gateway";
+
+  const dl = $("#llm-model-options");
+  dl.innerHTML = "";
+  for (const m of s.availableModels || []) {
+    dl.appendChild(el("option", { value: m }));
+  }
+}
+
+async function fetchLlmModelsIfEnabled() {
+  if (!state.studio.llmEnabled) return;
+  const res = await fetch("/api/llm-config");
+  if (res.ok) {
+    const data = await res.json();
+    state.studio.availableModels = data.availableModels || [];
+    state.studio.llmConfig = data.llmConfig;
+    state.studio.apiKeyPresent = !!data.apiKeyPresent;
+    renderStudioMode();
+  }
+}
+
 async function refreshBuilds() {
   const res = await fetch("/api/builds");
   if (res.ok) {
@@ -943,6 +1084,10 @@ function renderRequests() {
       el("div", { class: "small", text: r.prompt }),
     ];
 
+    if (r.savedPath) {
+      cardChildren.push(el("div", { class: "saved-path", text: `Saved: ${r.savedPath}` }));
+    }
+
     if (r.beforePreviewUrl || lastIter?.afterPreviewUrl) {
       const ba = el("div", { class: "before-after" }, [
         el("div", {}, [
@@ -961,65 +1106,103 @@ function renderRequests() {
       cardChildren.push(el("pre", { class: "code-box", text: `${lastIter.diffStat}\n\n${lastIter.output}` }));
     }
 
-    const followIn = el("input", { type: "text", placeholder: "Follow-up refinement prompt for next iteration..." });
-    const runBtn = el("button", {
-      class: "btn primary small",
-      text: r.iterations.length === 0 ? "Run LLM Loop" : "Run Next Iteration",
-      onclick: async () => {
-        runBtn.disabled = true;
-        runBtn.textContent = "Running LLM...";
-        try {
-          const res = await fetch(`/api/requests/${r.id}/run`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ followupPrompt: followIn.value }),
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || "LLM run failed");
-          showToast(`Iteration ${data.request.iterations.length} complete (${data.request.status})`);
-          await refreshRequests();
-          if (!state.dirty) await loadInitialState();
-          else renderPreview();
-        } catch (err) {
-          showToast(String(err.message || err), true);
-          await refreshRequests();
-        }
-      },
-    });
-    const acceptBtn = el("button", {
+    const copyBtn = el("button", {
       class: "btn secondary small",
-      text: "Accept",
+      text: "Copy Prompt",
       onclick: async () => {
-        const res = await fetch(`/api/requests/${r.id}/accept`, { method: "POST" });
-        if (res.ok) {
-          showToast("Request marked applied");
-          await refreshRequests();
-        }
-      },
-    });
-    const revertBtn = el("button", {
-      class: "btn danger small",
-      text: "Revert Files",
-      onclick: async () => {
-        const res = await fetch(`/api/requests/${r.id}/revert`, { method: "POST" });
-        const data = await res.json();
-        if (!res.ok) showToast(data.error || "Revert failed", true);
-        else {
-          showToast(`Restored ${data.restoredFiles.length} file(s)`);
-          await refreshRequests();
-          if (!state.dirty) await loadInitialState();
-          else renderPreview();
+        try {
+          await navigator.clipboard.writeText(r.prompt);
+          showToast("Prompt copied to clipboard");
+        } catch {
+          showToast("Copy unavailable in this browser context", true);
         }
       },
     });
 
-    cardChildren.push(
-      el("div", { class: "inline-form" }, [
-        followIn,
-        runBtn,
-        ...(r.iterations.length > 0 ? [acceptBtn, revertBtn] : []),
-      ]),
-    );
+    if (!state.studio.llmEnabled) {
+      cardChildren.push(el("div", { class: "inline-meta" }, [copyBtn]));
+    } else {
+      const followIn = el("input", { type: "text", placeholder: "Follow-up refinement prompt for next iteration..." });
+      const runBtn = el("button", {
+        class: "btn primary small",
+        text: r.iterations.length === 0 ? "Run LLM Loop" : "Run Next Iteration",
+        onclick: async () => {
+          runBtn.disabled = true;
+          runBtn.textContent = "Running...";
+          try {
+            const res = await fetch(`/api/requests/${r.id}/run`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ followupPrompt: followIn.value }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "LLM run failed");
+
+            streamRunEvents(
+              data.runId,
+              {
+                panel: $("#llm-live-panel"),
+                stageEl: $("#llm-live-stage"),
+                timerEl: $("#llm-live-timer"),
+                pctEl: $("#llm-live-pct"),
+                barEl: $("#llm-live-bar"),
+                logEl: $("#llm-live-log"),
+                cancelBtn: $("#btn-cancel-llm"),
+              },
+              async (err, payload) => {
+                if (err) {
+                  showToast(String(err.message || err), true);
+                } else {
+                  const st = payload?.request?.status ?? "done";
+                  showToast(`Iteration complete (${st})`);
+                }
+                await refreshRequests();
+                if (!state.dirty) await loadInitialState();
+                else renderPreview();
+              },
+            );
+          } catch (err) {
+            showToast(String(err.message || err), true);
+            await refreshRequests();
+          }
+        },
+      });
+      const acceptBtn = el("button", {
+        class: "btn secondary small",
+        text: "Accept",
+        onclick: async () => {
+          const res = await fetch(`/api/requests/${r.id}/accept`, { method: "POST" });
+          if (res.ok) {
+            showToast("Request marked applied");
+            await refreshRequests();
+          }
+        },
+      });
+      const revertBtn = el("button", {
+        class: "btn danger small",
+        text: "Revert Files",
+        onclick: async () => {
+          const res = await fetch(`/api/requests/${r.id}/revert`, { method: "POST" });
+          const data = await res.json();
+          if (!res.ok) showToast(data.error || "Revert failed", true);
+          else {
+            showToast(`Restored ${data.restoredFiles.length} file(s)`);
+            await refreshRequests();
+            if (!state.dirty) await loadInitialState();
+            else renderPreview();
+          }
+        },
+      });
+
+      cardChildren.push(
+        el("div", { class: "inline-form" }, [
+          followIn,
+          runBtn,
+          copyBtn,
+          ...(r.iterations.length > 0 ? [acceptBtn, revertBtn] : []),
+        ]),
+      );
+    }
     container.appendChild(el("div", { class: "req-card stack-sm" }, cardChildren));
   }
 }
@@ -1138,6 +1321,10 @@ async function loadInitialState() {
   state.builds = data.builds;
   state.requests = data.requests;
   state.feedback = data.feedback;
+  if (data.studio) {
+    state.studio = { ...state.studio, ...data.studio };
+    renderStudioMode();
+  }
   if (!state.config || (!state.dirty && state.editRev === revAtFetch)) {
     state.config = data.config;
     state.dirty = false;
@@ -1418,6 +1605,31 @@ function wireEvents() {
     });
   });
 
+  $("#btn-save-llm-cfg").addEventListener("click", async () => {
+    const payload = {
+      mode: $("#llm-cfg-mode").value,
+      model: $("#llm-cfg-model").value.trim(),
+      thinking: $("#llm-cfg-thinking").value,
+      gatewayUrl: $("#llm-cfg-gateway").value.trim(),
+      apiKeyEnv: $("#llm-cfg-key-env").value.trim() || "OPENAI_API_KEY",
+      timeoutMs: Math.round(Number($("#llm-cfg-timeout").value || "300") * 1000),
+    };
+    const res = await fetch("/api/llm-config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast((data.errors && data.errors.join("; ")) || data.error || "Could not save LLM config", true);
+      return;
+    }
+    state.studio.llmConfig = data.llmConfig;
+    state.studio.apiKeyPresent = !!data.apiKeyPresent;
+    renderStudioMode();
+    showToast(`LLM runner saved (${data.llmConfig.mode})`);
+  });
+
   $("#form-new-request").addEventListener("submit", async (e) => {
     e.preventDefault();
     const kind = $("#req-kind").value;
@@ -1441,7 +1653,11 @@ function wireEvents() {
     $("#req-title").value = "";
     $("#req-prompt").value = "";
     $("#req-new-slug").value = "";
-    showToast("Request created — click Run LLM Loop to iterate");
+    showToast(
+      data.llmEnabled
+        ? "Request created — click Run LLM Loop to iterate"
+        : `Saved to ${data.request.savedPath}`,
+    );
     await refreshRequests();
   });
 
@@ -1495,29 +1711,55 @@ function wireEvents() {
     const status = $("#build-status");
     btn.disabled = true;
     btn.textContent = "Building PDFs...";
-    status.className = "build-status";
-    status.textContent = `Running typst compile (${mode}) for ${profiles.join(", ")}...`;
+    status.classList.add("hidden");
 
     try {
-      const res = await fetch("/api/build", {
+      const res = await fetch("/api/build/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode, profiles, config: state.config }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Build failed");
-      status.textContent = `Build ${data.build.id} complete: ${data.build.pageCount} pages in ${(data.build.durationMs / 1000).toFixed(1)}s (parity OK).`;
-      showToast("PDFs ready for download!");
-      await refreshBuilds();
+
+      streamRunEvents(
+        data.runId,
+        {
+          panel: $("#build-live-panel"),
+          stageEl: $("#build-live-stage"),
+          timerEl: $("#build-live-timer"),
+          pctEl: $("#build-live-pct"),
+          barEl: $("#build-live-bar"),
+          logEl: $("#build-live-log"),
+          cancelBtn: $("#btn-cancel-build"),
+        },
+        async (err, payload) => {
+          btn.disabled = false;
+          btn.textContent = "Create PDFs";
+          if (err) {
+            status.className = "build-status error";
+            status.textContent = String(err.message || err);
+            return;
+          }
+          const b = payload?.build;
+          if (b) {
+            status.className = "build-status";
+            status.textContent = `Build ${b.id} complete: ${b.pageCount} pages in ${(b.durationMs / 1000).toFixed(1)}s (parity OK).`;
+          }
+          showToast("PDFs ready for download!");
+          await refreshBuilds();
+        },
+      );
     } catch (err) {
-      status.className = "build-status error";
-      status.textContent = String(err.message || err);
-    } finally {
       btn.disabled = false;
       btn.textContent = "Create PDFs";
+      status.className = "build-status error";
+      status.textContent = String(err.message || err);
     }
   });
 }
 
 wireEvents();
-loadInitialState().catch((err) => showToast(`Failed to load studio: ${err}`, true));
+loadInitialState()
+  .then(() => fetchLlmModelsIfEnabled())
+  .catch((err) => showToast(`Failed to load studio: ${err}`, true));

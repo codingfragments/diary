@@ -25,6 +25,7 @@
       </nav>
     </div>
     <div class="topbar-right">
+      <span id="llm-mode-pill" class="pill-muted mono">LLM: Off</span>
       <span id="page-count-pill" class="pill mono">524 pages</span>
       <span id="dirty-badge" class="badge hidden">Unsaved</span>
       <button id="btn-save-config" class="btn secondary">Save Config</button>
@@ -273,11 +274,79 @@
 
     <!-- TAB 4: LLM PAGE STUDIO -->
     <section id="tab-studio" class="tab-panel">
+      <!-- Offline banner when server started without --enable-llm -->
+      <div id="llm-disabled-banner" class="info-banner hidden">
+        <div>
+          <strong>LLM execution is disabled (offline inbox mode)</strong>
+          <div class="small muted">
+            Page requests are saved cleanly as Markdown &amp; JSON to <code id="inbox-dir-display">~/.local/cf-diary/requests</code>.
+            To enable live LLM execution, restart with <code>just studio-llm</code> or <code>bun run web/server.ts --enable-llm</code>.
+          </div>
+        </div>
+      </div>
+
+      <!-- Configurable LLM Runner panel when --enable-llm is active -->
+      <div id="llm-config-card" class="card hidden" style="margin-bottom:16px">
+        <div class="card-head">
+          <h2>LLM Runner Configuration</h2>
+          <div class="inline-meta">
+            <span id="llm-key-badge" class="mono muted small"></span>
+            <button id="btn-save-llm-cfg" class="btn secondary small">Save Runner Config</button>
+          </div>
+        </div>
+        <div class="runner-grid">
+          <label class="field">Runner backend
+            <select id="llm-cfg-mode">
+              <option value="pi">Bare pi headless (AI Gateway via pi auth)</option>
+              <option value="gateway">Direct AI Gateway HTTP (OpenAI-compatible)</option>
+            </select>
+          </label>
+          <label class="field">Model (AI Gateway)
+            <input type="text" id="llm-cfg-model" list="llm-model-options" placeholder="Default (pi) or e.g. openai/gpt-5.4" />
+            <datalist id="llm-model-options"></datalist>
+          </label>
+          <label class="field">Thinking level (pi)
+            <select id="llm-cfg-thinking">
+              <option value="off">off</option>
+              <option value="minimal">minimal</option>
+              <option value="low" selected>low (fast)</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>
+          </label>
+          <label class="field">Gateway base URL
+            <input type="text" id="llm-cfg-gateway" placeholder="https://ai-gateway.us1.ddbuild.io/v1" />
+          </label>
+          <label class="field">API Key Env Var (gateway)
+            <input type="text" id="llm-cfg-key-env" placeholder="OPENAI_API_KEY" />
+          </label>
+          <label class="field">Timeout (sec)
+            <input type="number" id="llm-cfg-timeout" min="15" max="900" value="300" />
+          </label>
+        </div>
+      </div>
+
+      <!-- Live LLM Run Progress Bar & Streaming Log Console -->
+      <div id="llm-live-panel" class="card live-panel hidden" style="margin-bottom:16px">
+        <div class="card-head">
+          <div>
+            <strong id="llm-live-stage">Starting LLM run...</strong>
+            <span id="llm-live-timer" class="mono muted small" style="margin-left:8px">0.0s</span>
+          </div>
+          <div class="inline-meta">
+            <span id="llm-live-pct" class="mono small">0%</span>
+            <button id="btn-cancel-llm" class="btn danger small">Cancel</button>
+          </div>
+        </div>
+        <div class="progress-track"><div id="llm-live-bar" class="progress-fill" style="width:0%"></div></div>
+        <pre id="llm-live-log" class="code-box live-log"></pre>
+      </div>
+
       <div class="two-col studio-layout">
         <div class="card">
           <div class="card-head">
             <h2>Request New Page or Change Existing</h2>
-            <span class="mono muted">Iterative local LLM loop (`pi`)</span>
+            <span class="mono muted" id="studio-form-hint">Saved to inbox</span>
           </div>
           <form id="form-new-request" class="stack-md">
             <div class="form-grid">
@@ -303,11 +372,11 @@
             <label class="field">Short title
               <input type="text" id="req-title" required placeholder="e.g. Add water tracker to Weekday page" />
             </label>
-            <label class="field">Instructions for the LLM
+            <label class="field">Instructions
               <textarea id="req-prompt" rows="4" required placeholder="Describe the exact layout change, blocks, spacing, or new page template you want..."></textarea>
             </label>
             <div class="form-actions">
-              <button type="submit" class="btn primary">Create Request</button>
+              <button type="submit" id="btn-create-request" class="btn primary">Save Request</button>
             </div>
           </form>
         </div>
@@ -315,7 +384,7 @@
         <div class="card">
           <div class="card-head">
             <h2>Requests &amp; Iterations</h2>
-            <span class="mono muted">Auto-snapshots before edits; Revert anytime</span>
+            <span class="mono muted">Saved to inbox · Auto-snapshot on LLM runs</span>
           </div>
           <div id="requests-list" class="stack-md"></div>
         </div>
@@ -421,6 +490,20 @@
           <button id="btn-run-build" class="btn primary">Create PDFs</button>
         </div>
         <div id="build-status" class="build-status hidden"></div>
+        <div id="build-live-panel" class="live-panel hidden">
+          <div class="card-head" style="margin-bottom:6px">
+            <div>
+              <strong id="build-live-stage">Starting build...</strong>
+              <span id="build-live-timer" class="mono muted small" style="margin-left:8px">0.0s</span>
+            </div>
+            <div class="inline-meta">
+              <span id="build-live-pct" class="mono small">0%</span>
+              <button id="btn-cancel-build" class="btn danger small">Cancel</button>
+            </div>
+          </div>
+          <div class="progress-track"><div id="build-live-bar" class="progress-fill" style="width:0%"></div></div>
+          <pre id="build-live-log" class="code-box live-log"></pre>
+        </div>
         <div id="builds-history" class="stack-sm"></div>
       </div>
     </div>
