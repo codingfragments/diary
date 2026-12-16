@@ -1,0 +1,143 @@
+name: Release cf-diary (Homebrew & Mise)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-14
+            os: macos
+            arch: arm64
+            target: bun-darwin-arm64
+          - runner: macos-15-intel
+            os: macos
+            arch: x64
+            target: bun-darwin-x64
+          - runner: ubuntu-latest
+            os: linux
+            arch: x64
+            target: bun-linux-x64
+          - runner: ubuntu-24.04-arm
+            os: linux
+            arch: arm64
+            target: bun-linux-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out exact release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Build release archive
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          bun run scripts/build-release.ts \
+            --version "$TAG" \
+            --os "${{ matrix.os }}" \
+            --arch "${{ matrix.arch }}" \
+            --target "${{ matrix.target }}" \
+            --out dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cf-diary-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/cf-diary-*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out exact release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Assemble SHA256SUMS.txt and Formula/cf-diary.rb
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          cat dist-all/*.sha256 | sort > dist-all/SHA256SUMS.txt
+          bun -e '
+            import { readFileSync, writeFileSync } from "node:fs";
+            import { renderHomebrewFormula } from "./scripts/build-release.ts";
+            const sums = readFileSync("dist-all/SHA256SUMS.txt", "utf8");
+            const pick = (suffix: string) => sums.split("\n").find((l) => l.includes(suffix))?.split(/\s+/)[0];
+            const rb = renderHomebrewFormula({
+              version: process.env.TAG!,
+              repo: process.env.REPO!,
+              darwinArm64Sha: pick("macos-arm64.tar.gz"),
+              darwinX64Sha: pick("macos-x64.tar.gz"),
+              linuxArm64Sha: pick("linux-arm64.tar.gz"),
+              linuxX64Sha: pick("linux-x64.tar.gz"),
+            });
+            writeFileSync("dist-all/cf-diary.rb", rb, "utf8");
+          '
+          cat dist-all/SHA256SUMS.txt
+
+      - name: Publish GitHub Release (Mise-compatible archives + Homebrew formula)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading/overwriting assets only."
+            gh release upload "$TAG" dist-all/*.tar.gz dist-all/SHA256SUMS.txt dist-all/cf-diary.rb --clobber
+          else
+            gh release create "$TAG" dist-all/*.tar.gz dist-all/SHA256SUMS.txt dist-all/cf-diary.rb \
+              --verify-tag \
+              --title "cf-diary $TAG" \
+              --generate-notes
+          fi
+
+      - name: Bump codingfragments/homebrew-tap formula (when HOMEBREW_TAP_TOKEN secret is set)
+        if: ${{ env.TAP_TOKEN != '' }}
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/codingfragments/homebrew-tap.git" /tmp/homebrew-tap
+          mkdir -p /tmp/homebrew-tap/Formula
+          cp dist-all/cf-diary.rb /tmp/homebrew-tap/Formula/cf-diary.rb
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "bump/cf-diary-${TAG}"
+          git add Formula/cf-diary.rb
+          git commit -m "cf-diary ${TAG}"
+          git push -u origin "bump/cf-diary-${TAG}"
+          GH_TOKEN="$TAP_TOKEN" gh pr create --base main --head "bump/cf-diary-${TAG}" \
+            --title "cf-diary ${TAG}" \
+            --body "Automated Homebrew formula update for cf-diary ${TAG}."

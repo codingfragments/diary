@@ -12,6 +12,8 @@ import {
 } from "./config-utils.ts";
 import { parseStudioCliArgs, validateLlmConfig } from "./cli-config.ts";
 import { parsePiJsonEvent } from "./llm-runner.ts";
+import { renderTypstContactSheet } from "./contact-sheet.ts";
+import { renderHomebrewFormula } from "../scripts/build-release.ts";
 import { createApp } from "./server.ts";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
@@ -1120,35 +1122,42 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       const delProf = await fetch(`${u}/api/profiles/kindle-scribe`, { method: "DELETE" });
       expect(delProf.status).toBe(200);
 
-      // Private template override actually changes rendered PNG output vs built-in, then resets cleanly
-      const baseNotesRes = await fetch(`${u}/api/preview`, {
+      // Private template override actually changes rendered output vs built-in, then resets cleanly.
+      // NOTE: `notes-dotted` renders emit-pool-note in planner.typ; shadow pages/notes.typ's
+      // section-label so the notes-index page type measurably differs instead.
+      const baseIdxRes = await fetch(`${u}/api/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+        body: JSON.stringify({ profile: "nomad", pageType: "notes-index" }),
       });
-      expect(baseNotesRes.status).toBe(200);
-      expect(baseNotesRes.headers.get("content-type")).toBe("image/png");
-      const baseNotesPng = new Uint8Array(await baseNotesRes.arrayBuffer());
-      expect([baseNotesPng[0], baseNotesPng[1], baseNotesPng[2], baseNotesPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      expect(baseIdxRes.status).toBe(200);
+      expect(baseIdxRes.headers.get("content-type")).toBe("image/png");
+      const baseIdxPng = new Uint8Array(await baseIdxRes.arrayBuffer());
+      expect([baseIdxPng[0], baseIdxPng[1], baseIdxPng[2], baseIdxPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
       const ovPath = path.join(userHome, "templates", "pages", "notes.typ");
       await mkdir(path.dirname(ovPath), { recursive: true });
       const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
-      await writeFile(ovPath, origNotes.replace('kicker: "Notes",', 'kicker: "Private Override",').replace('title: "Notes",', 'title: "Shadowed Title",'), "utf8");
+      const marker = 'OVERRIDE MARKER XXL';
+      const marked = origNotes.replace('section-label(prof, "Index")', `section-label(prof, "${marker}")`);
+      if (marked === origNotes) {
+        throw new Error("Test setup failed: could not inject override marker into notes.typ copy");
+      }
+      await writeFile(ovPath, marked, "utf8");
 
       const ovList = (await (await fetch(`${u}/api/templates-overrides`)).json()) as any;
       expect(ovList.overrides).toContain("pages/notes.typ");
 
-      const ovNotesRes = await fetch(`${u}/api/preview`, {
+      const ovIdxRes = await fetch(`${u}/api/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile: "nomad", pageType: "notes-dotted" }),
+        body: JSON.stringify({ profile: "nomad", pageType: "notes-index" }),
       });
-      expect(ovNotesRes.status).toBe(200);
-      expect(ovNotesRes.headers.get("content-type")).toBe("image/png");
-      const ovNotesPng = new Uint8Array(await ovNotesRes.arrayBuffer());
-      expect([ovNotesPng[0], ovNotesPng[1], ovNotesPng[2], ovNotesPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
-      expect(Buffer.compare(Buffer.from(baseNotesPng), Buffer.from(ovNotesPng))).not.toBe(0);
+      expect(ovIdxRes.status).toBe(200);
+      expect(ovIdxRes.headers.get("content-type")).toBe("image/png");
+      const ovIdxPng = new Uint8Array(await ovIdxRes.arrayBuffer());
+      expect([ovIdxPng[0], ovIdxPng[1], ovIdxPng[2], ovIdxPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      expect(Buffer.compare(Buffer.from(baseIdxPng), Buffer.from(ovIdxPng))).not.toBe(0);
 
       const resetOv = await fetch(`${u}/api/templates-overrides?path=pages/notes.typ`, { method: "DELETE" });
       expect(resetOv.status).toBe(200);
@@ -1190,4 +1199,42 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       await rm(userHome, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("M2 native Typst contact sheet (zero ImageMagick) and Homebrew formula renderer", async () => {
+    // Render 2 real preview PNGs, then stitch with pure Typst contact sheet
+    const p1Res = await fetch(`${baseUrl}/api/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: "rmpro", pageType: "day-weekday" }),
+    });
+    const p2Res = await fetch(`${baseUrl}/api/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: "manta", pageType: "week" }),
+    });
+    const csDir = path.join(fixtureRoot, "cs-test");
+    await mkdir(csDir, { recursive: true });
+    const f1 = path.join(csDir, "p1.png");
+    const f2 = path.join(csDir, "p2.png");
+    const outCs = path.join(csDir, "contact-sheet.png");
+    await writeFile(f1, new Uint8Array(await p1Res.arrayBuffer()));
+    await writeFile(f2, new Uint8Array(await p2Res.arrayBuffer()));
+
+    const cs = await renderTypstContactSheet(SRC_REPO, [f1, f2], outCs, 2);
+    expect(cs.ok).toBe(true);
+    const bytes = new Uint8Array(await readFile(outCs));
+    expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    const rb = renderHomebrewFormula({
+      version: "v0.1.0",
+      repo: "codingfragments/diary",
+      darwinArm64Sha: "a".repeat(64),
+      linuxX64Sha: "b".repeat(64),
+    });
+    expect(rb).toContain('depends_on "typst"');
+    expect(rb).toContain('depends_on "poppler"');
+    expect(rb).toContain("cf-diary-v0.1.0-macos-arm64.tar.gz");
+    expect(rb).toContain("cf-diary-v0.1.0-linux-x64.tar.gz");
+    expect(rb).toContain("CF_DIARY_APP_ROOT: pkgshare");
+  }, 45_000);
 });
