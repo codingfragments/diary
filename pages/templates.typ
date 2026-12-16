@@ -114,14 +114,14 @@
           inset: (x: 10pt),
           radius: 5pt,
           stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-          grid(
+          align(horizon, grid(
             columns: (auto, 1fr, auto),
             column-gutter: 7pt,
             align: (left + horizon, left + horizon, right + horizon),
             mono(prof, size: 7pt, weight: "bold", color: "accent")[#pad2(idx + 1)],
             sans(prof, size: 8.5pt, weight: "medium", color: "ink")[#title],
             mono(prof, size: 5.5pt, color: "line")[#upper(grp) ›],
-          )
+          ))
         )
       )
     )
