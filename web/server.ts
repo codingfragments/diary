@@ -54,6 +54,7 @@ import { annotationsToPromptText, validateAnnotationSession, type AnnotationSess
 import {
   compareTemplateVersions,
   listVersionedTemplates,
+  loadVersionMeta as loadVersionMetaFor,
   readTemplateVersionContent,
   saveTemplateVersion,
   switchTemplateVersion,
@@ -1907,6 +1908,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               }
 
               const pageMeta = PAGE_CATALOG.find((p) => p.id === currentReq.targetPage);
+              const isAnnotationRequest = currentReq.id.startsWith("req-ann-") || currentReq.prompt.includes("Annotated page:");
               const scopedPrompt = [
                 "You are editing the Diary 2027 Typst planner inside this repository.",
                 "Strict invariants from AGENTS.md and docs/SETUP.md:",
@@ -1924,66 +1926,88 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 iterPrompt,
               ].join("\n");
 
-              const isAnnotationRequest = currentReq.id.startsWith("req-ann-") || currentReq.prompt.includes("Annotated page:");
-
-              // For annotation requests in separated mode, run the LLM inside the OVERLAY workspace
-              // so template edits become versioned private templates afterward.
-              const annotationWorkRoot = isAnnotationRequest && !dataPaths.isRepoDataDir
-                ? await withTypstOverlay(dataPaths, (wsRoot) => Promise.resolve(wsRoot))
-                : null;
-              const effectiveRoot = annotationWorkRoot ?? repoRoot;
-
-              const llmRes = await runLlmRequest(
-                effectiveRoot,
-                scopedPrompt,
-                llmCfg,
-                {
-                  onLog: (line) => emitRunEvent(run, { type: "log", line }),
-                  onProgress: (pct, stage) => emitRunEvent(run, { type: "progress", pct, stage }),
-                },
-                run.abortController.signal,
-              );
-
-              // For annotation requests in separated mode: diff workspace templates against built-ins
-              // and save each changed file as a NEW VERSIONED private template
+              // For annotation requests in separated mode, run the ENTIRE LLM + diff + version-save
+              // cycle inside the overlay callback (the workspace is cleaned up in withTypstOverlay's finally)
+              let llmRes: { exitCode: number; output: string; aborted: boolean } = { exitCode: 0, output: "(no-op)", aborted: false };
               let versionedCount = 0;
-              if (annotationWorkRoot && llmRes.exitCode === 0 && !llmRes.aborted) {
-                emitRunEvent(run, { type: "progress", pct: 78, stage: "Saving versioned private templates..." });
-                for (const root of ["pages", "lib"]) {
-                  const wsDir = path.join(annotationWorkRoot, root);
-                  const entries = await listRelativeFiles(wsDir, root);
-                  for (const rel of entries) {
-                    if (!rel.endsWith(".typ")) continue;
-                    const wsContent = await readFile(path.join(annotationWorkRoot, rel), "utf8");
-                    let builtinContent: string;
-                    try {
-                      builtinContent = await readFile(path.join(repoRoot, rel), "utf8");
-                    } catch {
-                      builtinContent = "";
-                    }
-                    if (wsContent !== builtinContent) {
-                      await saveTemplateVersion(
-                        dataPaths,
-                        rel,
-                        wsContent,
-                        currentReq.id,
-                        currentReq.id.startsWith("req-ann-") ? currentReq.id.replace("req-", "") : null,
-                        currentReq.title,
-                      );
-                      versionedCount += 1;
-                      emitRunEvent(run, { type: "log", line: `Saved versioned template: ${rel}` });
+
+              if (isAnnotationRequest && !dataPaths.isRepoDataDir) {
+                await withTypstOverlay(dataPaths, async (wsRoot) => {
+                  emitRunEvent(run, { type: "progress", pct: 20, stage: "Running Vision LLM in overlay workspace..." });
+
+                  // Capture PRE-run snapshot of all .typ files in the workspace for change detection
+                  const preRunContent = new Map<string, string>();
+                  for (const root of ["pages", "lib"]) {
+                    const wsDir = path.join(wsRoot, root);
+                    const entries = await listRelativeFiles(wsDir, root);
+                    for (const rel of entries) {
+                      if (rel.endsWith(".typ")) {
+                        preRunContent.set(rel, await readFile(path.join(wsRoot, rel), "utf8"));
+                      }
                     }
                   }
-                }
-                if (versionedCount > 0) {
-                  // Activate the new versions so subsequent overlay renders reflect them
-                  const versioned = await listVersionedTemplates(dataPaths);
-                  for (const meta of versioned) {
-                    if (meta.versions.length > 0 && meta.activeVersion === 0) {
-                      await switchTemplateVersion(dataPaths, meta.templatePath, meta.versions[meta.versions.length - 1].version);
+                  // Also snapshot planner.typ
+                  try {
+                    preRunContent.set("planner.typ", await readFile(path.join(wsRoot, "planner.typ"), "utf8"));
+                  } catch { /* optional */ }
+
+                  llmRes = await runLlmRequest(
+                    wsRoot,
+                    scopedPrompt,
+                    llmCfg,
+                    {
+                      onLog: (line) => emitRunEvent(run, { type: "log", line }),
+                      onProgress: (pct, stage) => emitRunEvent(run, { type: "progress", pct, stage }),
+                    },
+                    run.abortController.signal,
+                  );
+
+                  // After the LLM run, diff POST-run workspace against the PRE-run snapshot
+                  // (NOT against built-ins) so only THIS run's edits become versions
+                  if (llmRes.exitCode === 0 && !llmRes.aborted) {
+                    emitRunEvent(run, { type: "progress", pct: 78, stage: "Saving versioned private templates..." });
+                    const savedTemplatePaths: string[] = [];
+                    for (const [rel, preContent] of preRunContent) {
+                      let postContent: string;
+                      try {
+                        postContent = await readFile(path.join(wsRoot, rel), "utf8");
+                      } catch {
+                        continue;
+                      }
+                      if (postContent !== preContent) {
+                        await saveTemplateVersion(
+                          dataPaths,
+                          rel,
+                          postContent,
+                          currentReq.id,
+                          currentReq.id.startsWith("req-ann-") ? currentReq.id.replace("req-", "") : null,
+                          currentReq.title,
+                        );
+                        savedTemplatePaths.push(rel);
+                        versionedCount += 1;
+                        emitRunEvent(run, { type: "log", line: `Saved versioned template: ${rel}` });
+                      }
+                    }
+                    // Activate ONLY the newly saved versions (never touch previously rolled-back ones)
+                    for (const rel of savedTemplatePaths) {
+                      const meta = await loadVersionMetaFor(dataPaths, rel);
+                      if (meta && meta.versions.length > 0) {
+                        await switchTemplateVersion(dataPaths, rel, meta.versions[meta.versions.length - 1].version);
+                      }
                     }
                   }
-                }
+                });
+              } else {
+                llmRes = await runLlmRequest(
+                  repoRoot,
+                  scopedPrompt,
+                  llmCfg,
+                  {
+                    onLog: (line) => emitRunEvent(run, { type: "log", line }),
+                    onProgress: (pct, stage) => emitRunEvent(run, { type: "progress", pct, stage }),
+                  },
+                  run.abortController.signal,
+                );
               }
 
               emitRunEvent(run, { type: "progress", pct: 82, stage: "Recording changed files & verifying Typst..." });

@@ -5,7 +5,7 @@
 import { copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
-import { atomicWriteFile, listPrivateTemplateOverrides, type DataHomePaths } from "./data-home.ts";
+import { atomicWriteFile, listRelFiles, type DataHomePaths } from "./data-home.ts";
 
 export interface TemplateVersion {
   version: number; // 1, 2, 3...
@@ -22,31 +22,34 @@ export interface TemplateVersionMeta {
   updatedAt: string;
 }
 
-const VERSION_RE = /^v(\d{2,3})\.typ$/;
-const META_RE = /^versions\.json$/;
+// Versioned template history is stored in <templatesDir>/.versions/<base>/ alongside active overrides.
+// The .versions/ prefix is excluded from listPrivateTemplateOverrides so history never leaks
+// into the editable overlay or the Reset UI.
+const VERSIONS_DIR = ".versions";
 
 export async function listVersionedTemplates(paths: DataHomePaths): Promise<TemplateVersionMeta[]> {
   if (paths.isRepoDataDir) return [];
   await mkdir(paths.templatesDir, { recursive: true });
 
-  // Walk all .typ files under templates/ looking for version siblings (vNN.typ + versions.json)
-  const overrides = await listPrivateTemplateOverrides(paths);
-  const candidates = new Set<string>();
-  for (const rel of overrides) {
-    if (!rel.endsWith(".typ")) continue;
-    const dir = path.dirname(rel);
-    const base = path.basename(rel);
-    // Both "day.typ" (active or seed) and "day.v01.typ" are candidates
-    candidates.add(path.join(dir, base.replace(/\.v\d{2,3}\.typ$/, ".typ")));
-    const m = base.match(/^(.+)\.v(\d{2,3})\.typ$/);
-    if (m) candidates.add(path.join(dir, `${m[1]}.typ`));
-  }
-
+  // Scan for *.versions.json metadata files directly (version .typ files live in .versions/ subdirs
+  // which are excluded from listPrivateTemplateOverrides)
+  const all = await listRelFiles(paths.templatesDir);
   const metas: TemplateVersionMeta[] = [];
-  for (const rel of [...candidates].sort()) {
-    const meta = await loadVersionMeta(paths, rel);
-    if (meta) metas.push(meta);
+  for (const rel of all) {
+    if (!rel.endsWith(".versions.json")) continue;
+    const metaPath = path.join(paths.templatesDir, rel);
+    try {
+      const raw = await readFile(metaPath, "utf8");
+      const meta = JSON.parse(raw) as TemplateVersionMeta;
+      if (meta?.templatePath && Array.isArray(meta.versions)) {
+        metas.push(meta);
+      }
+    } catch {
+      // skip malformed metadata
+    }
   }
+  // Sort by template path for deterministic UI ordering
+  metas.sort((a, b) => a.templatePath.localeCompare(b.templatePath));
   return metas;
 }
 
@@ -101,7 +104,8 @@ export async function saveTemplateVersion(
 
   const nextVersion = meta.versions.length + 1;
   const versionFile = `${base}.v${String(nextVersion).padStart(2, "0")}.typ`;
-  const versionPath = path.join(paths.templatesDir, dir, versionFile);
+  // Store history inside .versions/ subdirectory (excluded from listPrivateTemplateOverrides)
+  const versionPath = path.join(paths.templatesDir, dir, VERSIONS_DIR, versionFile);
   await mkdir(path.dirname(versionPath), { recursive: true });
   await atomicWriteFile(versionPath, content);
 
@@ -139,7 +143,7 @@ export async function switchTemplateVersion(
     const dir = path.dirname(norm);
     const base = path.basename(norm).replace(/\.typ$/, "");
     const versionFile = `${base}.v${String(version).padStart(2, "0")}.typ`;
-    const versionPath = path.join(paths.templatesDir, dir, versionFile);
+    const versionPath = path.join(paths.templatesDir, dir, VERSIONS_DIR, versionFile);
     const content = await readFile(versionPath, "utf8");
     await mkdir(path.dirname(activePath), { recursive: true });
     await atomicWriteFile(activePath, content);
@@ -166,7 +170,7 @@ export async function readTemplateVersionContent(
   }
   const dir = path.dirname(norm);
   const base = path.basename(norm).replace(/\.typ$/, "");
-  const versionPath = path.join(paths.templatesDir, dir, `${base}.v${String(version).padStart(2, "0")}.typ`);
+  const versionPath = path.join(paths.templatesDir, dir, VERSIONS_DIR, `${base}.v${String(version).padStart(2, "0")}.typ`);
   return readFile(versionPath, "utf8");
 }
 
