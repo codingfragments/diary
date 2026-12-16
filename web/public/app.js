@@ -740,11 +740,12 @@ function renderProjectsEditor() {
     });
     const titleIn = el("input", {
       type: "text",
-      value: p.title,
+      value: p.title ?? "",
+      placeholder: "(blank — hand-write on tablet)",
       onchange: (e) => {
         const cur = state.config.projects.items[idx];
         if (!cur) return;
-        cur.title = e.target.value.trim() || cur.title;
+        cur.title = e.target.value.trim();
         markDirty();
       },
     });
@@ -1612,13 +1613,22 @@ function wireEvents() {
   });
   $("#btn-add-proj").addEventListener("click", () => {
     const title = $("#new-proj-title").value.trim();
-    if (!title) return;
     if (state.config.projects.items.length + state.config.projects.spares >= 20) {
       showToast("Max 20 total projects (active + spares)", true);
       return;
     }
     const existing = new Set(state.config.projects.items.map((p) => p.slug));
-    const slug = makeUniqueSlug(title, existing, "p");
+    let slug;
+    if (title) {
+      slug = makeUniqueSlug(title, existing, "p");
+    } else {
+      let n = state.config.projects.items.length + 1;
+      slug = pad2(n);
+      while (existing.has(slug)) {
+        n += 1;
+        slug = pad2(n);
+      }
+    }
     const area = $("#new-proj-area").value || null;
     state.config.projects.items.push({ slug, title, area });
     $("#new-proj-title").value = "";

@@ -145,6 +145,11 @@ describe("config-utils & normalization", () => {
     sunCfg.week_start = "sunday";
     expect(validateConfig(sunCfg).ok).toBe(true);
     expect(computePageBreakdown(sunCfg).total).toBe(524);
+
+    // Empty project titles are allowed (hand-writable on tablet)
+    const blankProj = structuredClone(cfg);
+    blankProj.projects.items[0]!.title = "";
+    expect(validateConfig(blankProj).ok).toBe(true);
   });
 });
 
@@ -194,6 +199,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
   test("POST /api/preview renders weekday notes and max-capacity templates cleanly", async () => {
     const cfg = await loadFixtureConfig();
     cfg.options.weekday_notes_page = true;
+    cfg.projects.items[0]!.title = ""; // verify blank project title renders cleanly across project, index, notes, area
     cfg.projects.notes_per_item = 4;
     cfg.areas.notes_per_item = 4;
     cfg.templates.week.blocks.find((b: any) => b.type === "habit_tracker").rows = 6;
