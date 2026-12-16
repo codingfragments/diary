@@ -30,6 +30,8 @@ const state = {
   previewTimer: null,
   previewSeq: 0,
   previewAbort: null,
+  stashedProjects: [],
+  stashedAreas: [],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -433,45 +435,98 @@ function renderAllConfigEditors() {
   renderNotesAndTemplateFields();
 }
 
-function resizeProjectsCount(targetCount) {
+function makeUniqueSlug(rawTitle, existingSet, prefixIfSpare) {
+  let base = slugify(rawTitle);
+  if (base.startsWith("spare-")) base = `${prefixIfSpare}-${base}`;
+  base = base.slice(0, 44).replace(/-+$/, "") || prefixIfSpare;
+  if (!existingSet.has(base)) return base;
+  let n = 2;
+  while (existingSet.has(`${base}-${n}`)) n += 1;
+  return `${base}-${n}`.slice(0, 48);
+}
+
+function resizeProjectsCount(rawValue, inputEl) {
+  const trimmed = String(rawValue ?? "").trim();
+  const parsed = Number(trimmed);
+  if (trimmed === "" || !Number.isInteger(parsed)) {
+    if (inputEl) inputEl.value = state.config.projects.items.length;
+    return;
+  }
   const maxActive = Math.max(0, 20 - (state.config.projects.spares || 0));
-  const desired = Math.min(maxActive, Math.max(0, targetCount));
+  const desired = Math.min(maxActive, Math.max(0, parsed));
   const items = state.config.projects.items;
   if (desired < items.length) {
-    items.splice(desired);
+    const removed = items.splice(desired);
+    // Retain removed items in undo stash so stepping down & back up never destroys customized names
+    state.stashedProjects.unshift(...removed);
   } else {
     const used = new Set(items.map((p) => p.slug));
-    const defaultArea = state.config.areas.items[0]?.slug || null;
+    const validAreas = new Set(state.config.areas.items.map((a) => a.slug));
     let n = items.length + 1;
     while (items.length < desired) {
+      if (state.stashedProjects.length > 0) {
+        const restored = state.stashedProjects.shift();
+        if (!used.has(restored.slug)) {
+          if (restored.area && !validAreas.has(restored.area)) restored.area = null;
+          used.add(restored.slug);
+          items.push(restored);
+          continue;
+        }
+      }
       let slug = pad2(n);
       while (used.has(slug)) {
         n += 1;
         slug = pad2(n);
       }
       used.add(slug);
-      items.push({ slug, title: `Project ${pad2(n)}`, area: defaultArea });
+      // Default to area: null (consistent with manual editor and prevents crowding Area 01)
+      items.push({ slug, title: `Project ${pad2(n)}`, area: null });
       n += 1;
     }
   }
+  if (inputEl) inputEl.value = items.length;
   renderProjectsEditor();
   renderGroupedSections();
   markDirty();
 }
 
-function resizeAreasCount(targetCount) {
+function resizeAreasCount(rawValue, inputEl) {
+  const trimmed = String(rawValue ?? "").trim();
+  const parsed = Number(trimmed);
+  if (trimmed === "" || !Number.isInteger(parsed)) {
+    if (inputEl) inputEl.value = state.config.areas.items.length;
+    return;
+  }
   const maxActive = Math.max(0, 20 - (state.config.areas.spares || 0));
-  const desired = Math.min(maxActive, Math.max(0, targetCount));
+  const desired = Math.min(maxActive, Math.max(0, parsed));
   const items = state.config.areas.items;
   if (desired < items.length) {
-    const removedSlugs = new Set(items.splice(desired).map((a) => a.slug));
+    const removed = items.splice(desired);
+    const removedSlugs = new Set(removed.map((a) => a.slug));
+    const affectedProjects = [];
     for (const p of state.config.projects.items) {
-      if (p.area && removedSlugs.has(p.area)) p.area = null;
+      if (p.area && removedSlugs.has(p.area)) {
+        affectedProjects.push({ slug: p.slug, area: p.area });
+        p.area = null;
+      }
     }
+    state.stashedAreas.unshift(...removed.map((a) => ({ area: a, affectedProjects: affectedProjects.filter((ap) => ap.area === a.slug) })));
   } else {
     const used = new Set(items.map((a) => a.slug));
     let n = items.length + 1;
     while (items.length < desired) {
+      if (state.stashedAreas.length > 0) {
+        const entry = state.stashedAreas.shift();
+        if (!used.has(entry.area.slug)) {
+          used.add(entry.area.slug);
+          items.push(entry.area);
+          for (const ap of entry.affectedProjects) {
+            const proj = state.config.projects.items.find((p) => p.slug === ap.slug);
+            if (proj && !proj.area) proj.area = ap.area;
+          }
+          continue;
+        }
+      }
       let slug = pad2(n);
       while (used.has(slug)) {
         n += 1;
@@ -482,6 +537,7 @@ function resizeAreasCount(targetCount) {
       n += 1;
     }
   }
+  if (inputEl) inputEl.value = items.length;
   renderAreasEditor();
   renderProjectsEditor();
   renderGroupedSections();
@@ -1148,7 +1204,7 @@ function wireEvents() {
     markDirty();
   });
   $("#quick-projects-count").addEventListener("change", (e) => {
-    resizeProjectsCount(parseInt(e.target.value || "0", 10));
+    resizeProjectsCount(e.target.value, e.target);
   });
   $("#quick-projects-spares").addEventListener("change", (e) => {
     const maxSpares = Math.max(0, 20 - state.config.projects.items.length);
@@ -1169,7 +1225,7 @@ function wireEvents() {
     markDirty();
   });
   $("#quick-areas-count").addEventListener("change", (e) => {
-    resizeAreasCount(parseInt(e.target.value || "0", 10));
+    resizeAreasCount(e.target.value, e.target);
   });
   $("#quick-areas-spares").addEventListener("change", (e) => {
     const maxSpares = Math.min(16, Math.max(0, 20 - state.config.areas.items.length));
@@ -1247,11 +1303,8 @@ function wireEvents() {
       showToast("Max 20 total areas (active + spares)", true);
       return;
     }
-    let slug = slugify(title);
-    if (slug.startsWith("spare-")) slug = `a-${slug}`;
     const existing = new Set(state.config.areas.items.map((a) => a.slug));
-    let n = 2;
-    while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
+    const slug = makeUniqueSlug(title, existing, "a");
     state.config.areas.items.push({ slug, title });
     $("#new-area-title").value = "";
     renderAreasEditor();
@@ -1280,11 +1333,8 @@ function wireEvents() {
       showToast("Max 20 total projects (active + spares)", true);
       return;
     }
-    let slug = slugify(title);
-    if (slug.startsWith("spare-")) slug = `p-${slug}`;
     const existing = new Set(state.config.projects.items.map((p) => p.slug));
-    let n = 2;
-    while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
+    const slug = makeUniqueSlug(title, existing, "p");
     const area = $("#new-proj-area").value || null;
     state.config.projects.items.push({ slug, title, area });
     $("#new-proj-title").value = "";

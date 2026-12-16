@@ -219,33 +219,42 @@
   // Top: Purpose & Standards
   lined-block(prof, ml, body-top, body-w, label-text: "Purpose & Standards", lines: purpose-lines, spacing: 21pt)
 
-  // Middle: Active Projects (linked chips + writable extra lines)
+  // Middle: Active Projects (wrapping 3-col grid so even 10+ projects never overflow horizontally)
   let proj-y = body-top + 22pt + purpose-lines * 21pt + 14pt
   place(top + left, dx: ml, dy: proj-y, section-label(prof, "Active Projects"))
-  if linked-projs.len() > 0 {
+  let shown-projs = linked-projs.slice(0, calc.min(linked-projs.len(), 12))
+  let chip-rows = if shown-projs.len() > 0 { calc.ceil(shown-projs.len() / 3) } else { 0 }
+  if shown-projs.len() > 0 {
     place(top + left, dx: ml, dy: proj-y + 15pt,
-      stack(dir: ltr, spacing: 6pt,
-        ..linked-projs.map(p =>
-          safe-link(lbl-project(p.slug), available,
-            box(
-              height: 20pt,
-              inset: (x: 8pt),
-              radius: 4.5pt,
-              stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "accent"),
-              align(center + horizon, mono(prof, size: 6.8pt, weight: "bold", color: "accent")[#p.title ›])
+      box(width: body-w,
+        grid(
+          columns: (1fr, 1fr, 1fr),
+          column-gutter: 6pt,
+          row-gutter: 6pt,
+          ..shown-projs.map(p =>
+            safe-link(lbl-project(p.slug), available,
+              box(
+                width: 100%,
+                height: 20pt,
+                inset: (x: 6pt),
+                radius: 4.5pt,
+                stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "accent"),
+                align(center + horizon, mono(prof, size: 6.4pt, weight: "bold", color: "accent")[#p.title ›])
+              )
             )
           )
         )
       )
     )
   }
-  let extra-start = proj-y + (if linked-projs.len() > 0 { 48pt } else { 24pt })
-  for i in range(3) {
+  let extra-start = proj-y + (if chip-rows > 0 { 22pt + chip-rows * 26pt } else { 24pt })
+  let extra-lines = calc.max(1, calc.min(3, calc.floor((body-bot - extra-start - 90pt) / 20pt)))
+  for i in range(extra-lines) {
     hrule(prof, ml, pw - mr, extra-start + i * 20pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
   }
 
   // Bottom: Dotted Notes
-  let notes-y = extra-start + 3 * 20pt + 10pt
+  let notes-y = extra-start + extra-lines * 20pt + 10pt
   dot-notes-block(prof, ml, notes-y, body-w, body-bot - notes-y, label-text: "Notes")
 
   page-footer(

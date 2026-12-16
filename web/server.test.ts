@@ -237,7 +237,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     fullCfg.week_start = "sunday";
     fullCfg.options.workday_variant = "cornell";
     fullCfg.options.weekend_variant = "open-journal";
-    fullCfg.options.include.days = false; // fast full build: 159 pages (Sunday week start)
+    // Full 524-page Sunday-start build (including all 365 days, Jan 1-3 & Dec 31 boundaries)
     const fullRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -246,7 +246,29 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(fullRes.status).toBe(200);
     const fData = (await fullRes.json()) as any;
     expect(fData.build.parityOk).toBe(true);
-    expect(fData.build.pageCount).toBe(159);
+    expect(fData.build.pageCount).toBe(524);
+
+    // Verify Sunday-start manifest boundaries (week-2027-W01, week-2027-W53, day-2027-01-01, day-2027-12-31)
+    const manArt = fData.build.artifacts.find((a: any) => a.filename === "manifest.json");
+    const manRes = await fetch(`${baseUrl}${manArt.url}`);
+    const manifest = (await manRes.json()) as Array<{ id: string; page: number }>;
+    const ids = new Set(manifest.map((x) => x.id));
+    expect(ids.has("week-2027-W01")).toBe(true);
+    expect(ids.has("week-2027-W53")).toBe(true);
+    expect(ids.has("day-2027-01-01")).toBe(true);
+    expect(ids.has("day-2027-12-31")).toBe(true);
+
+    // Verify Area page wraps 10 assigned projects cleanly without crashing
+    const crowdedCfg = await loadFixtureConfig();
+    for (let i = 7; i <= 14; i++) {
+      crowdedCfg.projects.items.push({ slug: `p${i}`, title: `Project ${i}`, area: "01" });
+    }
+    const areaRes = await fetch(`${baseUrl}/api/preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile: "rmpro", pageType: "area", config: crowdedCfg }),
+    });
+    expect(areaRes.status).toBe(200);
 
     const pdfArt = fData.build.artifacts.find((a: any) => a.filename.endsWith("-rmpro.pdf"));
     const dl = await fetch(`${baseUrl}${pdfArt.url}`);

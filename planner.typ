@@ -259,10 +259,19 @@
   }
 }
 
+// Derive a real Friday & Saturday in January of `year` (for 2027: Fri 15 Jan / Sat 16 Jan; works for any year).
+#let sample-weekend-pair(year) = {
+  let jan10 = datetime(year: year, month: 1, day: 10)
+  let to-fri = calc.rem(5 - jan10.weekday() + 7, 7)
+  let d-fri = jan10 + duration(days: to-fri)
+  (fri: d-fri, sat: d-fri + duration(days: 1))
+}
+
 #if build-mode == "page" {
   // Single-page fast preview for Diary Studio web app
-  let d-fri = datetime(year: year, month: 1, day: 15)
-  let d-sat = datetime(year: year, month: 1, day: 16)
+  let pair = sample-weekend-pair(year)
+  let d-fri = pair.fri
+  let d-sat = pair.sat
   let w02 = week-info(d-fri, year: year, week-start: week-start)
   let p1 = if proj-list.len() > 0 { proj-list.at(0) } else { (num: 1, slug: "01", title: "Project 01", area: none, is_spare: false) }
   let a1 = if area-list.len() > 0 { area-list.at(0) } else { (num: 1, slug: "01", title: "Area 01", is_spare: false) }
@@ -335,8 +344,9 @@
   // Sampler: one of every active page type with working cross-links
   let p1 = if proj-list.len() > 0 { proj-list.at(0) } else { none }
   let a1 = if area-list.len() > 0 { area-list.at(0) } else { none }
-  let d-fri = datetime(year: year, month: 1, day: 15)
-  let d-sat = datetime(year: year, month: 1, day: 16)
+  let pair = sample-weekend-pair(year)
+  let d-fri = pair.fri
+  let d-sat = pair.sat
   let w02 = week-info(d-fri, year: year, week-start: week-start)
   let lined-pool = if pool-list.len() > 20 { pool-list.at(20) } else if pool-list.len() > 0 { pool-list.at(0) } else { none }
 

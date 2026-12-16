@@ -2,7 +2,7 @@
 
 #import "../lib/calendar.typ": (
   MONTH_NAMES, MONTH_SHORT, weekday-letters, is-weekend-col, pad2,
-  month-calendar-rows, week-info, iso-date,
+  month-calendar-rows, week-info, year-weeks, days-in-year, iso-date,
 )
 #import "../lib/nav.typ": (
   lbl-year, lbl-month, lbl-week, lbl-day,
@@ -45,8 +45,11 @@
   place(top + left, dx: ml + 148pt, dy: 68pt,
     sans(prof, size: 14pt, weight: "medium", color: "ink")[Year Overview]
   )
+  let wk-cnt = year-weeks(year, week-start: ws).len()
+  let day-cnt = days-in-year(year)
+  let wk-meta = if ws == "sunday" { str(wk-cnt) + " WEEKS (SUN START)" } else { str(wk-cnt) + " ISO WEEKS" }
   place(top + left, dx: ml + 148pt, dy: 89pt,
-    mono(prof, size: 6.8pt, color: "mid")[53 ISO WEEKS · 365 DAYS · #total-pages PAGES]
+    mono(prof, size: 6.8pt, color: "mid")[#wk-meta · #day-cnt DAYS · #total-pages PAGES]
   )
 
   // Quick-jump index pills (Projects, Areas, Notes — each 20 pt = 7 mm tall)
