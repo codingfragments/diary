@@ -38,6 +38,7 @@
   </header>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <div id="action-toast" class="action-toast hidden" role="status" aria-live="polite"></div>
 
   <main class="main">
     <!-- TAB 1: PAGES & PREVIEW -->
@@ -598,25 +599,63 @@
             </label>
             <label class="mini-field check-inline"><input type="checkbox" id="ann-grid" /> 10 mm grid</label>
             <span class="ann-sep"></span>
+            <div class="zoom-controls" aria-label="Annotator zoom">
+              <button id="btn-ann-zoom-out" class="btn secondary small" title="Zoom out (-)">−</button>
+              <button id="btn-ann-zoom-reset" class="btn secondary small mono" title="Reset zoom to Fit (0)">100%</button>
+              <button id="btn-ann-zoom-in" class="btn secondary small" title="Zoom in (+)">+</button>
+            </div>
+            <span class="ann-sep"></span>
             <button id="btn-ann-undo" class="btn secondary small" title="Undo (⌘Z)">↶ Undo</button>
             <button id="btn-ann-redo" class="btn secondary small" title="Redo (⇧⌘Z)">↷ Redo</button>
             <button id="btn-ann-clear" class="btn danger small">Clear</button>
           </div>
-          <div class="annotator-stage">
-            <img id="ann-base-img" alt="Page under annotation" draggable="false" />
-            <svg id="ann-grid-overlay" class="ann-overlay hidden" xmlns="http://www.w3.org/2000/svg"></svg>
-            <svg id="ann-svg" class="ann-overlay" xmlns="http://www.w3.org/2000/svg"></svg>
-            <canvas id="ann-freehand-canvas" class="ann-overlay"></canvas>
+          <div class="annotator-stage" id="annotator-stage">
+            <div class="annotator-zoom-inner" id="annotator-zoom-inner">
+              <img id="ann-base-img" alt="Page under annotation" draggable="false" />
+              <svg id="ann-grid-overlay" class="ann-overlay hidden" xmlns="http://www.w3.org/2000/svg"></svg>
+              <svg id="ann-svg" class="ann-overlay" xmlns="http://www.w3.org/2000/svg"></svg>
+              <canvas id="ann-freehand-canvas" class="ann-overlay"></canvas>
+            </div>
           </div>
         </div>
         <div class="annotator-sidebar">
           <div class="sub-group-head"><strong>Comments</strong><span class="mono muted small" id="ann-count">0 marks</span></div>
           <div id="ann-comments-list" class="stack-sm ann-comments"></div>
-          <div class="form-actions" style="margin-top:auto">
+          <div class="form-actions ann-save-actions" style="margin-top:auto">
             <button id="btn-ann-save" class="btn primary">Save Markup</button>
+            <button id="btn-ann-save-run" class="btn secondary hidden">Save &amp; Start LLM</button>
           </div>
-          <div class="muted small" style="margin-top:6px">Saved to the offline inbox; run it later from the LLM Page Studio.</div>
+          <div id="ann-save-hint" class="muted small" style="margin-top:6px">Saved to the offline inbox; view results in the LLM Page Studio tab.</div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ZOOMABLE SCREENSHOT LIGHTBOX POPUP -->
+  <div id="img-lightbox-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="modal-backdrop" id="lightbox-backdrop"></div>
+    <div class="modal-box lightbox-box">
+      <div class="modal-head lightbox-head">
+        <div>
+          <h2 id="lightbox-title">Page Preview</h2>
+          <p class="muted small" id="lightbox-subtitle">Scroll or use +/- to zoom; drag to pan when zoomed in.</p>
+        </div>
+        <div class="lightbox-actions">
+          <div id="lightbox-compare-toggle" class="segmented hidden" role="group" aria-label="Compare Before and After">
+            <button id="btn-lightbox-before" class="btn secondary small">Before</button>
+            <button id="btn-lightbox-after" class="btn secondary small">After</button>
+          </div>
+          <div class="zoom-controls" aria-label="Lightbox zoom">
+            <button id="btn-lightbox-zoom-out" class="btn secondary small" title="Zoom out (-)">−</button>
+            <button id="btn-lightbox-zoom-reset" class="btn secondary small mono" title="Fit to window (0)">Fit</button>
+            <button id="btn-lightbox-zoom-in" class="btn secondary small" title="Zoom in (+)">+</button>
+            <button id="btn-lightbox-zoom-100" class="btn secondary small mono" title="Native 1:1 pixels">1:1</button>
+          </div>
+          <button id="btn-close-lightbox" class="btn ghost small">Close</button>
+        </div>
+      </div>
+      <div class="lightbox-stage" id="lightbox-stage">
+        <img id="lightbox-img" alt="Zoomed preview" draggable="false" />
       </div>
     </div>
   </div>

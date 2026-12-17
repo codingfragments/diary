@@ -334,14 +334,16 @@
       }
     }
     // Shade non-working exclusion bands subtly (legible on e-paper, light enough to still write over)
+    // Start at x + 28pt (aligned with half-hour ticks) so the working-hours T-bracket at x + 17..26pt stays clear
     let excl-fill = if prof.at("color", default: false) { rgb("#eef1f6") } else { rgb("#ededed") }
+    let excl-x = 28pt
     let cursor = min-start
     for w in merged {
       if w.s > cursor {
         let y1 = min-to-y(cursor)
         let y2 = min-to-y(w.s)
-        place(top + left, dx: x + 17pt, dy: y1,
-          rect(width: width - 17pt, height: y2 - y1, fill: excl-fill, stroke: none)
+        place(top + left, dx: x + excl-x, dy: y1,
+          rect(width: width - excl-x, height: y2 - y1, fill: excl-fill, stroke: none)
         )
       }
       cursor = calc.max(cursor, w.e)
@@ -349,8 +351,8 @@
     if cursor < min-end {
       let y1 = min-to-y(cursor)
       let y2 = min-to-y(min-end)
-      place(top + left, dx: x + 17pt, dy: y1,
-        rect(width: width - 17pt, height: y2 - y1, fill: excl-fill, stroke: none)
+      place(top + left, dx: x + excl-x, dy: y1,
+        rect(width: width - excl-x, height: y2 - y1, fill: excl-fill, stroke: none)
       )
     }
 
@@ -400,9 +402,9 @@
   for i in range(count) {
     let ty = y + 18pt + i * spacing
     place(top + left, dx: x, dy: ty - 5pt,
-      sans(prof, size: 12.5pt, weight: "light", color: "line")[#pad2(i + 1)]
+      sans(prof, size: 12.5pt, weight: "light", color: "line")[#(i + 1)]
     )
-    hrule(prof, x + 21pt, x + width, ty + 8pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
+    hrule(prof, x + 15pt, x + width, ty + 8pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
   }
 }
 
