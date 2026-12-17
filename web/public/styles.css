@@ -871,11 +871,15 @@ textarea { resize: vertical; }
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
-  padding: 8px 10px;
+  gap: 5px;
+  padding: 6px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #fbfcfe;
+}
+
+.annotator-toolbar .btn.small {
+  padding: 4px 8px;
 }
 
 .ann-tool.active {

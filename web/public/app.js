@@ -1565,11 +1565,9 @@ function annSizeOverlayToImage() {
   for (const ov of [ANN.svgEl, $("#ann-grid-overlay"), $("#ann-freehand-canvas")]) {
     if (!ov) continue;
     ov.style.position = "absolute";
-    ov.style.left = "0px";
-    ov.style.top = "0px";
+    ov.style.inset = "0";
     ov.style.width = `${ir.width}px`;
     ov.style.height = `${ir.height}px`;
-    ov.style.inset = "auto";
   }
   ANN.svgEl.setAttribute("viewBox", `0 0 ${ir.width} ${ir.height}`);
   const canvas = $("#ann-freehand-canvas");
