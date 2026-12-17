@@ -1,4 +1,18 @@
 // Diary 2027 Studio frontend (vanilla ES module, zero build step, DOM-safe rendering).
+import {
+  DEFAULT_ANN_COLOR,
+  DEFAULT_ANN_TOOL,
+  DEFAULT_BUILD_MODE,
+  DEFAULT_CONFIG,
+  DEFAULT_FB_STATUS,
+  DEFAULT_PAGE,
+  DEFAULT_PROFILE,
+  DEFAULT_REQ_KIND,
+  DEFAULT_TAB,
+  STUDIO_TABS,
+  buildStudioUrl,
+  parseStudioUrl,
+} from "./url-state.js";
 
 const WORKDAY_VARIANTS = [
   { id: "classic", title: "Classic Schedule", desc: "07–21 timeline · Top 3 · 7 tasks · dotted notes" },
@@ -33,8 +47,17 @@ const state = {
   builds: [],
   requests: [],
   feedback: [],
-  selectedPage: "day-weekday",
-  previewProfile: "rmpro",
+  selectedPage: DEFAULT_PAGE,
+  previewProfile: DEFAULT_PROFILE,
+  activeTab: DEFAULT_TAB,
+  focusedReqId: null,
+  focusedProfile: null,
+  buildModalOpen: false,
+  buildMode: DEFAULT_BUILD_MODE,
+  buildProfiles: null,
+  urlReady: false,
+  applyingUrlDepth: 0,
+  lastSyncedUrl: null,
   dirty: false,
   editRev: 0,
   profileDirty: {},
@@ -253,14 +276,244 @@ function computeClientBreakdown(cfg) {
   };
 }
 
-function selectPreviewPage(pageId, label, { immediate = true } = {}) {
+const TAB_TITLES = {
+  pages: "Pages & Preview",
+  content: "Projects, Areas & Config",
+  profiles: "Device Profiles",
+  studio: "LLM Page Studio",
+  feedback: "Feedback",
+};
+
+function isValidClientPageId(pageId) {
+  if (!pageId || typeof pageId !== "string") return false;
+  if ((state.pageCatalog || []).some((p) => p.id === pageId)) return true;
+  if (pageId.startsWith("tpl:")) {
+    const slug = pageId.slice(4);
+    return (state.templateCatalog || []).some((t) => t.slug === slug);
+  }
+  if (pageId.startsWith("tpl-bare:")) {
+    const slug = pageId.slice(9);
+    return (state.templateCatalog || []).some((t) => t.slug === slug);
+  }
+  if (pageId.startsWith("custom:")) {
+    const slug = pageId.slice(7);
+    const list = state.config?.options?.custom_pages || [];
+    return list.some((c) => c.slug === slug && c.enabled !== false);
+  }
+  return false;
+}
+
+function resolvePageLabel(pageId) {
+  const cat = (state.pageCatalog || []).find((p) => p.id === pageId);
+  if (cat) return cat.label;
+  if (pageId.startsWith("tpl-bare:")) {
+    const slug = pageId.slice(9);
+    const meta = (state.templateCatalog || []).find((t) => t.slug === slug);
+    return `${meta ? meta.title : slug} (No Header)`;
+  }
+  if (pageId.startsWith("tpl:")) {
+    const slug = pageId.slice(4);
+    const meta = (state.templateCatalog || []).find((t) => t.slug === slug);
+    return meta ? meta.title : slug;
+  }
+  if (pageId.startsWith("custom:")) {
+    const slug = pageId.slice(7);
+    const cp = (state.config?.options?.custom_pages || []).find((c) => c.slug === slug);
+    return cp ? cp.title : slug;
+  }
+  return pageId || "Workday (Active Variant)";
+}
+
+function getDefaultProfileName() {
+  const list = state.profileList || [];
+  if (list.some((p) => p.name === DEFAULT_PROFILE)) return DEFAULT_PROFILE;
+  return list[0]?.name || DEFAULT_PROFILE;
+}
+
+function getDefaultBuildProfiles() {
+  const names = (state.profileList || []).map((p) => p.name);
+  const std = ["manta", "rmpro"].filter((n) => names.includes(n));
+  if (std.length > 0) return std;
+  return names.length > 0 ? [names[0]] : ["manta", "rmpro"];
+}
+
+function getSelectedBuildProfilesFromDom() {
+  const box = $("#build-profiles-list");
+  if (!box) return getDefaultBuildProfiles();
+  const inputs = Array.from(box.querySelectorAll("input[data-build-prof]"));
+  if (inputs.length === 0) return getDefaultBuildProfiles();
+  return inputs.filter((inp) => inp.checked).map((inp) => inp.dataset.buildProf);
+}
+
+function applyBuildProfilesToDom(profilesList) {
+  const box = $("#build-profiles-list");
+  if (!box) return;
+  const target = Array.isArray(profilesList) ? new Set(profilesList) : new Set(getDefaultBuildProfiles());
+  for (const inp of box.querySelectorAll("input[data-build-prof]")) {
+    inp.checked = target.has(inp.dataset.buildProf);
+  }
+}
+
+function getCurrentActiveModal() {
+  if (LIGHTBOX.open) return "lightbox";
+  if (ANN.open) return "annotator";
+  if (state.buildModalOpen) return "build";
+  return null;
+}
+
+function getCurrentUiStateForUrl() {
+  const modal = getCurrentActiveModal();
+  const reqTargetEl = $("#req-target");
+  const reqProfileEl = $("#req-profile");
+  const reqKindEl = $("#req-kind");
+  const fbFilterEl = $("#fb-filter");
+  const buildModeEl = $("#build-mode");
+  const gridEl = $("#ann-grid");
+  const activeLbItem = LIGHTBOX.open ? LIGHTBOX.items[LIGHTBOX.activeIndex] : null;
+
+  return {
+    tab: state.activeTab,
+    config: state.activeConfig,
+    page: state.selectedPage,
+    profile: state.previewProfile,
+    bare: Boolean(state.tplPreviewBare),
+    focusProfile: state.focusedProfile,
+    reqKind: reqKindEl?.value || DEFAULT_REQ_KIND,
+    reqTarget: reqTargetEl?.value || null,
+    reqProfile: reqProfileEl?.value || getDefaultProfileName(),
+    req: state.focusedReqId,
+    fbStatus: fbFilterEl?.value || DEFAULT_FB_STATUS,
+    modal,
+    buildMode: buildModeEl?.value || state.buildMode || DEFAULT_BUILD_MODE,
+    buildProfiles: state.buildModalOpen ? getSelectedBuildProfilesFromDom() : state.buildProfiles,
+    annTool: ANN.tool,
+    annColor: ANN.color,
+    annGrid: Boolean(gridEl?.checked),
+    annZoom: ANN.zoom,
+    lightboxReq: LIGHTBOX.open ? LIGHTBOX.reqId : null,
+    lightboxView: LIGHTBOX.open && LIGHTBOX.reqId ? activeLbItem?.view || null : null,
+    lightboxZoomMode: LIGHTBOX.open ? LIGHTBOX.mode : "fit",
+    lightboxZoom: LIGHTBOX.open ? LIGHTBOX.zoom : 1,
+  };
+}
+
+function updateDocumentTitle() {
+  const tabTitle = TAB_TITLES[state.activeTab] || "Diary 2027 Studio";
+  const modal = getCurrentActiveModal();
+  let prefix = tabTitle;
+  if (modal === "annotator") {
+    prefix = `Annotate ${resolvePageLabel(state.selectedPage)}`;
+  } else if (modal === "lightbox") {
+    prefix = LIGHTBOX.title ? `Preview: ${LIGHTBOX.title}` : `Preview: ${resolvePageLabel(state.selectedPage)}`;
+  } else if (modal === "build") {
+    prefix = "Build & Download PDFs";
+  } else if (state.activeTab === "pages" && state.selectedPage) {
+    prefix = `${resolvePageLabel(state.selectedPage)} (${state.previewProfile})`;
+  }
+  document.title = `${prefix} · Diary 2027 Studio`;
+}
+
+function syncUrlFromState(mode = "replace") {
+  if (!state.urlReady || state.applyingUrlDepth > 0) return;
+  const ui = getCurrentUiStateForUrl();
+  const defaultReqTarget = state.pageCatalog?.[0]?.id || null;
+  const nextUrl = buildStudioUrl(ui, {
+    defaultProfile: getDefaultProfileName(),
+    defaultPage: DEFAULT_PAGE,
+    defaultReqTarget,
+    defaultBuildProfiles: getDefaultBuildProfiles(),
+    multiConfig: (state.configNames || []).length > 1,
+  });
+  const currentUrl = `${window.location.pathname}${window.location.search}`;
+  state.lastSyncedUrl = nextUrl;
+  updateDocumentTitle();
+  if (nextUrl === currentUrl) return;
+  try {
+    if (mode === "push") {
+      window.history.pushState({ studioUrl: nextUrl }, "", nextUrl);
+    } else {
+      window.history.replaceState({ studioUrl: nextUrl }, "", nextUrl);
+    }
+  } catch {
+    // Ignore history API restrictions in opaque origins
+  }
+}
+
+function setActiveTab(tabName, { historyMode = "push" } = {}) {
+  const next = STUDIO_TABS.includes(tabName) ? tabName : DEFAULT_TAB;
+  state.activeTab = next;
+  $$(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === next));
+  $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${next}`));
+  if (historyMode) syncUrlFromState(historyMode);
+}
+
+function openBuildModal({ historyMode = "push" } = {}) {
+  updatePageCountBadges();
+  renderBuildsHistory();
+  if (state.buildMode && $("#build-mode")) {
+    $("#build-mode").value = state.buildMode;
+  }
+  if (Array.isArray(state.buildProfiles)) {
+    applyBuildProfilesToDom(state.buildProfiles);
+  }
+  state.buildModalOpen = true;
+  $("#build-modal").classList.remove("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+}
+
+function closeBuildModal({ historyMode = "push" } = {}) {
+  if (!state.buildModalOpen && $("#build-modal").classList.contains("hidden")) return;
+  state.buildModalOpen = false;
+  $("#build-modal").classList.add("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+}
+
+async function switchConfigByName(targetName, { skipConfirm = false, historyMode = "push", renderPreviewAfter = true } = {}) {
+  const switcher = $("#config-switcher");
+  if (!targetName || targetName === state.activeConfig) return true;
+  if (
+    !skipConfirm &&
+    state.dirty &&
+    !window.confirm(`Switch to '${targetName}.yaml' and discard unsaved edits in '${state.activeConfig}.yaml'?`)
+  ) {
+    if (switcher) switcher.value = state.activeConfig;
+    return false;
+  }
+  const res = await fetch(`/api/configs/${encodeURIComponent(targetName)}/select`, { method: "PUT" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.error || "Could not switch config", true);
+    if (switcher) switcher.value = state.activeConfig;
+    return false;
+  }
+  state.activeConfig = data.activeConfig;
+  state.config = data.config;
+  state.dirty = false;
+  state.editRev += 1;
+  $("#dirty-badge").classList.add("hidden");
+  clearConfigLocalState();
+  renderConfigSwitcher();
+  renderAllConfigEditors();
+  if (!isValidClientPageId(state.selectedPage)) {
+    state.selectedPage = DEFAULT_PAGE;
+    $("#preview-title").textContent = resolvePageLabel(DEFAULT_PAGE);
+  }
+  if (historyMode) syncUrlFromState(historyMode);
+  if (renderPreviewAfter) await renderPreview();
+  return true;
+}
+
+function selectPreviewPage(pageId, label, { immediate = true, historyMode = "push" } = {}) {
+  const nextLabel = label || resolvePageLabel(pageId);
+  const changed = state.selectedPage !== pageId;
   state.selectedPage = pageId;
-  $("#preview-title").textContent = label;
+  $("#preview-title").textContent = nextLabel;
+  if (changed && historyMode) syncUrlFromState(historyMode);
   if (immediate) renderPreview();
 }
 
 function resetPreviewSelectionFallback() {
-  selectPreviewPage("day-weekday", "Workday (Active Variant)");
+  selectPreviewPage(DEFAULT_PAGE, resolvePageLabel(DEFAULT_PAGE), { historyMode: "replace" });
 }
 
 function markDirty() {
@@ -1140,8 +1393,10 @@ function renderDynamicProfileSelectors() {
           "data-profile": p.name,
           text: shortLbl,
           onclick: () => {
+            if (state.previewProfile === p.name) return;
             state.previewProfile = p.name;
             renderDynamicProfileSelectors();
+            syncUrlFromState("push");
             renderPreview();
           },
         }),
@@ -1152,18 +1407,26 @@ function renderDynamicProfileSelectors() {
   // 2. Build Modal target device checkboxes
   const buildBox = $("#build-profiles-list");
   if (buildBox) {
-    const prevChecked = new Set(
-      Array.from(buildBox.querySelectorAll("input[data-build-prof]:checked")).map((el) => el.dataset.buildProf),
-    );
-    const hasPrev = buildBox.querySelectorAll("input[data-build-prof]").length > 0;
+    const prevChecked = Array.isArray(state.buildProfiles)
+      ? new Set(state.buildProfiles)
+      : new Set(
+          Array.from(buildBox.querySelectorAll("input[data-build-prof]:checked")).map((el) => el.dataset.buildProf),
+        );
+    const hasPrev = Array.isArray(state.buildProfiles) || buildBox.querySelectorAll("input[data-build-prof]").length > 0;
     buildBox.innerHTML = "";
     for (const p of list) {
       const checked = hasPrev ? prevChecked.has(p.name) : (p.name === "manta" || p.name === "rmpro");
+      const cb = el("input", {
+        type: "checkbox",
+        "data-build-prof": p.name,
+        checked,
+        onchange: () => {
+          state.buildProfiles = getSelectedBuildProfilesFromDom();
+          if (state.buildModalOpen) syncUrlFromState("replace");
+        },
+      });
       buildBox.appendChild(
-        el("label", { class: "check-chip" }, [
-          el("input", { type: "checkbox", "data-build-prof": p.name, checked }),
-          p.device,
-        ]),
+        el("label", { class: "check-chip" }, [cb, p.device]),
       );
     }
   }
@@ -1442,10 +1705,20 @@ function renderAllProfilesTab() {
     body.appendChild(el("div", { class: "catalog-group-title", text: "Margins (Calibrated)" }));
     body.appendChild(marginsGrid);
 
+    const isFocused = state.focusedProfile === name;
     grid.appendChild(
-      el("div", { class: "card" }, [
+      el("div", { class: `card${isFocused ? " focused-card" : ""}`, "data-profile-card": name }, [
         el("div", { class: "card-head" }, [
-          el("h2", { text: `${prof.device || name} (${name})` }),
+          el("h2", {
+            class: "card-focus-trigger",
+            title: "Click to focus & update deep URL",
+            text: `${prof.device || name} (${name})`,
+            onclick: () => {
+              state.focusedProfile = state.focusedProfile === name ? null : name;
+              renderAllProfilesTab();
+              syncUrlFromState("push");
+            },
+          }),
           el("div", { class: "inline-meta" }, headActions),
         ]),
         body,
@@ -1531,7 +1804,20 @@ function annComputeBaseFitWidth() {
   return Math.max(180, Math.min(availW, availH * (PT_W / PT_H)));
 }
 
-function annApplyZoom(nextZoom, keepScrollCenter = true) {
+function setAnnTool(tool, { syncUrl = true } = {}) {
+  ANN.tool = tool || DEFAULT_ANN_TOOL;
+  $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === ANN.tool));
+  if (syncUrl && ANN.open) syncUrlFromState("replace");
+}
+
+function setAnnColor(color, { syncUrl = true } = {}) {
+  ANN.color = color || DEFAULT_ANN_COLOR;
+  const sel = $("#ann-color");
+  if (sel) sel.value = ANN.color;
+  if (syncUrl && ANN.open) syncUrlFromState("replace");
+}
+
+function annApplyZoom(nextZoom, keepScrollCenter = true, { syncUrl = true } = {}) {
   const stage = $("#annotator-stage");
   const clamped = Math.min(ANN_ZOOM_MAX, Math.max(ANN_ZOOM_MIN, Math.round(nextZoom * 100) / 100));
   let ratioX = 0.5;
@@ -1555,6 +1841,7 @@ function annApplyZoom(nextZoom, keepScrollCenter = true) {
     stage.scrollLeft = Math.max(0, ratioX * stage.scrollWidth - stage.clientWidth / 2);
     stage.scrollTop = Math.max(0, ratioY * stage.scrollHeight - stage.clientHeight / 2);
   }
+  if (syncUrl && ANN.open) syncUrlFromState("replace");
 }
 
 // Overlay sits inside .annotator-zoom-inner directly over #ann-base-img at 0,0.
@@ -1610,11 +1897,18 @@ function annRedo() {
   renderAnnComments();
 }
 
-function openAnnotator() {
+function openAnnotator(opts = {}) {
+  const {
+    tool,
+    color,
+    grid,
+    zoom,
+    historyMode = "push",
+  } = opts && !(opts instanceof Event) ? opts : {};
   // Only annotate a successfully rendered preview; metadata binds to the rendered URL
   if (!state.previewObjectUrl || !state.previewLoaded) {
     showToast("Wait for the live preview to render first", true);
-    return;
+    return false;
   }
   ANN.previewUrl = state.previewObjectUrl;
   ANN.annPageType = state.previewPageType || state.selectedPage;
@@ -1626,7 +1920,13 @@ function openAnnotator() {
   ANN.draft = null;
   ANN.drawing = false;
   ANN.saving = false;
-  ANN.zoom = 1;
+  const initialZoom = typeof zoom === "number" && Number.isFinite(zoom) ? zoom : 1;
+  ANN.zoom = initialZoom;
+  if (tool) setAnnTool(tool, { syncUrl: false });
+  if (color) setAnnColor(color, { syncUrl: false });
+  if (typeof grid === "boolean" && $("#ann-grid")) {
+    $("#ann-grid").checked = grid;
+  }
   $("#annotator-modal").classList.remove("hidden");
   ANN.open = true;
 
@@ -1646,7 +1946,7 @@ function openAnnotator() {
   ANN.baseImgEl = $("#ann-base-img");
   ANN.svgEl = $("#ann-svg");
   const onImgLoad = () => {
-    annApplyZoom(1, false);
+    annApplyZoom(initialZoom, false, { syncUrl: false });
     renderAnnComments();
   };
   if (ANN.baseImgEl.complete && ANN.baseImgEl.src === ANN.previewUrl) {
@@ -1655,10 +1955,13 @@ function openAnnotator() {
     ANN.baseImgEl.addEventListener("load", onImgLoad, { once: true });
     ANN.baseImgEl.src = ANN.previewUrl;
   }
+  if (historyMode) syncUrlFromState(historyMode);
   $("#btn-close-annotator").focus();
+  return true;
 }
 
-function forceCloseAnnotator() {
+function forceCloseAnnotator({ historyMode = "push" } = {}) {
+  const wasOpen = ANN.open || !$("#annotator-modal").classList.contains("hidden");
   ANN.open = false;
   ANN.saving = false;
   ANN.draft = null;
@@ -1668,12 +1971,13 @@ function forceCloseAnnotator() {
   ANN.redoStack = [];
   ANN.pinCounter = 0;
   $("#annotator-modal").classList.add("hidden");
+  if (wasOpen && historyMode) syncUrlFromState(historyMode);
 }
 
 function closeAnnotator() {
   if (ANN.saving) return;
   if (ANN.marks.length > 0 && !window.confirm("Discard unsaved annotations?")) return;
-  forceCloseAnnotator();
+  forceCloseAnnotator({ historyMode: "push" });
 }
 
 function updateAnnGridOverlay() {
@@ -1883,13 +2187,16 @@ function renderAnnComments() {
   }
 }
 
-function openStudioTabAndFocusRequests() {
-  $$(".tab").find((b) => b.dataset.tab === "studio")?.click();
-  $("#requests-list")?.scrollIntoView({ behavior: "smooth", block: "start" });
+function openStudioTabAndFocusRequests(reqId = null) {
+  if (reqId) state.focusedReqId = reqId;
+  setActiveTab("studio", { historyMode: "push" });
+  renderRequests();
+  const target = reqId ? document.querySelector(`[data-req-id="${CSS.escape(reqId)}"]`) : $("#requests-list");
+  target?.scrollIntoView({ behavior: "smooth", block: reqId ? "center" : "start" });
 }
 
 async function startLlmForRequest(reqId, title) {
-  openStudioTabAndFocusRequests();
+  openStudioTabAndFocusRequests(reqId);
   if (!state.studio.llmEnabled) {
     showToast("LLM runner is disabled (start cf-diary studio --enable-llm to run automatically)", true);
     return;
@@ -2074,7 +2381,7 @@ async function saveAnnotations(opts = {}) {
     actions.push({
       label: "Open LLM Page Studio",
       className: "btn secondary small",
-      onClick: () => openStudioTabAndFocusRequests(),
+      onClick: () => openStudioTabAndFocusRequests(savedReq?.id || null),
     });
     showActionToast(title, detail, actions);
   } finally {
@@ -2088,23 +2395,20 @@ async function saveAnnotations(opts = {}) {
 }
 
 function wireAnnotator() {
-  $("#btn-annotate-page").addEventListener("click", openAnnotator);
+  $("#btn-annotate-page").addEventListener("click", () => openAnnotator());
   $("#btn-close-annotator").addEventListener("click", closeAnnotator);
   $("#annotator-backdrop").addEventListener("click", closeAnnotator);
 
   $$(".ann-tool").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $$(".ann-tool").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      ANN.tool = btn.dataset.annTool;
-    });
+    btn.addEventListener("click", () => setAnnTool(btn.dataset.annTool));
   });
 
-  $("#ann-color").addEventListener("change", (e) => {
-    ANN.color = e.target.value;
-  });
+  $("#ann-color").addEventListener("change", (e) => setAnnColor(e.target.value));
 
-  $("#ann-grid").addEventListener("change", updateAnnGridOverlay);
+  $("#ann-grid").addEventListener("change", () => {
+    updateAnnGridOverlay();
+    if (ANN.open) syncUrlFromState("replace");
+  });
 
   $("#btn-ann-zoom-in").addEventListener("click", () => annApplyZoom(ANN.zoom + ANN_ZOOM_STEP));
   $("#btn-ann-zoom-out").addEventListener("click", () => annApplyZoom(ANN.zoom - ANN_ZOOM_STEP));
@@ -2138,14 +2442,14 @@ function wireAnnotator() {
   if (typeof ResizeObserver !== "undefined") {
     const ro = new ResizeObserver(() => {
       if (ANN.open) {
-        annApplyZoom(ANN.zoom, false);
+        annApplyZoom(ANN.zoom, false, { syncUrl: false });
       }
     });
     ro.observe($("#annotator-stage"));
   }
   window.addEventListener("resize", () => {
     if (ANN.open) {
-      annApplyZoom(ANN.zoom, false);
+      annApplyZoom(ANN.zoom, false, { syncUrl: false });
     }
   });
 
@@ -2228,11 +2532,9 @@ function wireAnnotator() {
     const keyMap = { r: "box", a: "arrow", p: "freehand" };
     const k = e.key.toLowerCase();
     if (keyMap[k]) {
-      ANN.tool = keyMap[k];
-      $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === ANN.tool));
+      setAnnTool(keyMap[k]);
     } else if (k === "#") {
-      ANN.tool = "pin";
-      $$(".ann-tool").forEach((b) => b.classList.toggle("active", b.dataset.annTool === "pin"));
+      setAnnTool("pin");
     } else if (e.key === "+" || e.key === "=") {
       e.preventDefault();
       annApplyZoom(ANN.zoom + ANN_ZOOM_STEP);
@@ -2255,9 +2557,10 @@ const LIGHTBOX = {
   open: false,
   zoom: 1,
   mode: "fit", // "fit" | "custom" | "native"
-  items: [],   // [{ label, src }]
+  items: [],   // [{ label, src, view? }]
   activeIndex: 0,
   title: "",
+  reqId: null, // null for live preview, or request id for Studio Before/After lightbox
   panning: false,
   panStartX: 0,
   panStartY: 0,
@@ -2277,7 +2580,7 @@ function lightboxFitWidth() {
   return Math.max(180, Math.min(availW, availH * aspect));
 }
 
-function lightboxApplyZoom(nextZoom, mode = "custom", keepScrollCenter = true) {
+function lightboxApplyZoom(nextZoom, mode = "custom", keepScrollCenter = true, { syncUrl = true } = {}) {
   const stage = $("#lightbox-stage");
   const img = $("#lightbox-img");
   if (!stage || !img) return;
@@ -2319,11 +2622,13 @@ function lightboxApplyZoom(nextZoom, mode = "custom", keepScrollCenter = true) {
     stage.scrollLeft = Math.max(0, ratioX * stage.scrollWidth - stage.clientWidth / 2);
     stage.scrollTop = Math.max(0, ratioY * stage.scrollHeight - stage.clientHeight / 2);
   }
+  if (syncUrl && LIGHTBOX.open) syncUrlFromState("replace");
 }
 
-function lightboxShowItem(index, preserveZoom = false) {
+function lightboxShowItem(index, preserveZoom = false, { syncUrl = true } = {}) {
   const item = LIGHTBOX.items[index];
   if (!item) return;
+  const changed = LIGHTBOX.activeIndex !== index;
   LIGHTBOX.activeIndex = index;
   const img = $("#lightbox-img");
   const titleEl = $("#lightbox-title");
@@ -2344,8 +2649,8 @@ function lightboxShowItem(index, preserveZoom = false) {
     }
   }
   const onLoad = () => {
-    if (preserveZoom) lightboxApplyZoom(LIGHTBOX.zoom, LIGHTBOX.mode, false);
-    else lightboxApplyZoom(1, "fit", false);
+    if (preserveZoom) lightboxApplyZoom(LIGHTBOX.zoom, LIGHTBOX.mode, false, { syncUrl: false });
+    else lightboxApplyZoom(1, "fit", false, { syncUrl: false });
   };
   if (img.complete && img.src === item.src) {
     onLoad();
@@ -2353,31 +2658,86 @@ function lightboxShowItem(index, preserveZoom = false) {
     img.addEventListener("load", onLoad, { once: true });
     img.src = item.src;
   }
+  if (syncUrl && changed && LIGHTBOX.open) syncUrlFromState("push");
 }
 
-function openLightbox({ title = "", items = [], activeIndex = 0 }) {
-  if (!items || items.length === 0) return;
+function openLightbox({
+  title = "",
+  items = [],
+  activeIndex = 0,
+  reqId = null,
+  initialZoomMode = "fit",
+  initialZoom = 1,
+  historyMode = "push",
+}) {
+  if (!items || items.length === 0) return false;
   LIGHTBOX.title = title;
   LIGHTBOX.items = items;
   LIGHTBOX.activeIndex = Math.min(Math.max(activeIndex, 0), items.length - 1);
+  LIGHTBOX.reqId = reqId;
   LIGHTBOX.open = true;
-  LIGHTBOX.zoom = 1;
-  LIGHTBOX.mode = "fit";
+  LIGHTBOX.mode = initialZoomMode === "native" || initialZoomMode === "custom" ? initialZoomMode : "fit";
+  LIGHTBOX.zoom = LIGHTBOX.mode === "custom" ? initialZoom : 1;
   $("#img-lightbox-modal").classList.remove("hidden");
-  lightboxShowItem(LIGHTBOX.activeIndex, false);
+  lightboxShowItem(LIGHTBOX.activeIndex, LIGHTBOX.mode !== "fit", { syncUrl: false });
+  if (historyMode) syncUrlFromState(historyMode);
   $("#btn-close-lightbox").focus();
+  return true;
 }
 
-function closeLightbox() {
+function openLivePreviewLightbox({ initialZoomMode = "fit", initialZoom = 1, historyMode = "push" } = {}) {
+  if (!state.previewObjectUrl || !state.previewLoaded) return false;
+  const pageLabel = state.previewPageType || state.selectedPage || "Page";
+  const profLabel = state.previewProfileUsed || state.previewProfile || "";
+  return openLightbox({
+    title: `${pageLabel} (${profLabel})`,
+    items: [{ label: "Live Preview", src: state.previewObjectUrl }],
+    activeIndex: 0,
+    reqId: null,
+    initialZoomMode,
+    initialZoom,
+    historyMode,
+  });
+}
+
+function openRequestLightbox(req, view = "before", { initialZoomMode = "fit", initialZoom = 1, historyMode = "push" } = {}) {
+  if (!req) return false;
+  const lastIter = req.iterations?.[req.iterations.length - 1];
+  const ts = Date.now();
+  const beforeSrc = req.beforePreviewUrl ? `${req.beforePreviewUrl}?t=${ts}` : null;
+  const afterSrc = lastIter?.afterPreviewUrl ? `${lastIter.afterPreviewUrl}?t=${ts}` : null;
+  const afterLabel = `After (iter ${lastIter?.iter ?? 0})`;
+  const lbItems = [];
+  if (beforeSrc) lbItems.push({ label: "Before", src: beforeSrc, view: "before" });
+  if (afterSrc) lbItems.push({ label: afterLabel, src: afterSrc, view: "after" });
+  if (lbItems.length === 0) return false;
+  const idx = lbItems.findIndex((it) => it.view === view);
+  state.focusedReqId = req.id;
+  renderRequests();
+  return openLightbox({
+    title: req.title,
+    items: lbItems,
+    activeIndex: idx >= 0 ? idx : 0,
+    reqId: req.id,
+    initialZoomMode,
+    initialZoom,
+    historyMode,
+  });
+}
+
+function closeLightbox({ historyMode = "push" } = {}) {
+  const wasOpen = LIGHTBOX.open || !$("#img-lightbox-modal").classList.contains("hidden");
   LIGHTBOX.open = false;
   LIGHTBOX.panning = false;
+  LIGHTBOX.reqId = null;
   $("#lightbox-stage")?.classList.remove("panning");
   $("#img-lightbox-modal").classList.add("hidden");
+  if (wasOpen && historyMode) syncUrlFromState(historyMode);
 }
 
 function wireLightbox() {
-  $("#btn-close-lightbox").addEventListener("click", closeLightbox);
-  $("#lightbox-backdrop").addEventListener("click", closeLightbox);
+  $("#btn-close-lightbox").addEventListener("click", () => closeLightbox());
+  $("#lightbox-backdrop").addEventListener("click", () => closeLightbox());
   $("#btn-lightbox-before").addEventListener("click", () => lightboxShowItem(0, true));
   $("#btn-lightbox-after").addEventListener("click", () => lightboxShowItem(1, true));
   $("#btn-lightbox-zoom-in").addEventListener("click", () => lightboxApplyZoom(LIGHTBOX.zoom + 0.35, "custom"));
@@ -2425,7 +2785,7 @@ function wireLightbox() {
   stage.addEventListener("pointercancel", stopPan);
 
   window.addEventListener("resize", () => {
-    if (LIGHTBOX.open) lightboxApplyZoom(LIGHTBOX.zoom, LIGHTBOX.mode, false);
+    if (LIGHTBOX.open) lightboxApplyZoom(LIGHTBOX.zoom, LIGHTBOX.mode, false, { syncUrl: false });
   });
 
   document.addEventListener("keydown", (e) => {
@@ -2450,14 +2810,7 @@ function wireLightbox() {
 
   // Live preview image also opens in the zoomable lightbox when clicked
   $("#preview-img").addEventListener("click", () => {
-    if (!state.previewObjectUrl || !state.previewLoaded) return;
-    const pageLabel = state.previewPageType || state.selectedPage || "Page";
-    const profLabel = state.previewProfileUsed || state.previewProfile || "";
-    openLightbox({
-      title: `${pageLabel} (${profLabel})`,
-      items: [{ label: "Live Preview", src: state.previewObjectUrl }],
-      activeIndex: 0,
-    });
+    openLivePreviewLightbox();
   });
 }
 
@@ -2704,9 +3057,18 @@ function renderRequests() {
 
   for (const r of state.requests) {
     const lastIter = r.iterations[r.iterations.length - 1];
+    const isFocused = state.focusedReqId === r.id;
     const cardChildren = [
       el("div", { class: "req-head" }, [
-        el("div", {}, [
+        el("div", {
+          class: "card-focus-trigger",
+          title: "Click to focus & update deep URL",
+          onclick: () => {
+            state.focusedReqId = state.focusedReqId === r.id ? null : r.id;
+            renderRequests();
+            syncUrlFromState("push");
+          },
+        }, [
           el("strong", { text: r.title }),
           el("div", { class: "mono muted small", text: `${r.kind} · target: ${r.targetPage} · ${r.profile}` }),
         ]),
@@ -2724,14 +3086,6 @@ function renderRequests() {
       const beforeSrc = r.beforePreviewUrl ? `${r.beforePreviewUrl}?t=${ts}` : null;
       const afterSrc = lastIter?.afterPreviewUrl ? `${lastIter.afterPreviewUrl}?t=${ts}` : null;
       const afterLabel = `After (iter ${lastIter?.iter ?? 0})`;
-      const lbItems = [];
-      if (beforeSrc) lbItems.push({ label: "Before", src: beforeSrc });
-      if (afterSrc) lbItems.push({ label: afterLabel, src: afterSrc });
-
-      const openReqLightbox = (label) => {
-        const idx = lbItems.findIndex((it) => it.label === label);
-        openLightbox({ title: r.title, items: lbItems, activeIndex: idx >= 0 ? idx : 0 });
-      };
 
       const ba = el("div", { class: "before-after" }, [
         el("div", {}, [
@@ -2741,7 +3095,7 @@ function renderRequests() {
                 src: beforeSrc,
                 alt: "Before preview",
                 title: "Click to open zoomable popup",
-                onclick: () => openReqLightbox("Before"),
+                onclick: () => openRequestLightbox(r, "before"),
               })
             : el("div", { class: "muted small", text: "N/A (new page)" }),
         ]),
@@ -2752,7 +3106,7 @@ function renderRequests() {
                 src: afterSrc,
                 alt: "After preview",
                 title: "Click to open zoomable popup",
-                onclick: () => openReqLightbox(afterLabel),
+                onclick: () => openRequestLightbox(r, "after"),
               })
             : el("div", { class: "muted small", text: "Not rendered yet" }),
         ]),
@@ -2785,6 +3139,10 @@ function renderRequests() {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) showToast(data.error || "Could not delete request", true);
         else {
+          if (state.focusedReqId === r.id) {
+            state.focusedReqId = null;
+            syncUrlFromState("replace");
+          }
           showToast("Request removed");
           await refreshRequests();
         }
@@ -2873,7 +3231,9 @@ function renderRequests() {
         ]),
       );
     }
-    container.appendChild(el("div", { class: "req-card stack-sm" }, cardChildren));
+    container.appendChild(
+      el("div", { class: `req-card stack-sm${isFocused ? " focused-card" : ""}`, "data-req-id": r.id }, cardChildren),
+    );
   }
 }
 
@@ -3017,7 +3377,248 @@ async function saveConfig() {
   return true;
 }
 
-async function loadInitialState() {
+async function applyUrlState(parsed, { isInitial = false } = {}) {
+  // Popstate guards: ask before discarding unsaved annotations or unsaved config edits
+  if (!isInitial) {
+    const leavingAnnotator =
+      ANN.open &&
+      (parsed.modal !== "annotator" ||
+        (parsed.page && parsed.page !== ANN.annPageType) ||
+        (parsed.profile && parsed.profile !== ANN.annProfile));
+    if (leavingAnnotator && ANN.marks.length > 0) {
+      if (!window.confirm("Discard unsaved annotations?")) {
+        if (state.lastSyncedUrl) {
+          try {
+            window.history.pushState({ studioUrl: state.lastSyncedUrl }, "", state.lastSyncedUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+    }
+    if (
+      parsed.config &&
+      parsed.config !== state.activeConfig &&
+      (state.configNames || []).includes(parsed.config) &&
+      state.dirty
+    ) {
+      if (!window.confirm(`Switch to '${parsed.config}.yaml' and discard unsaved edits in '${state.activeConfig}.yaml'?`)) {
+        if (state.lastSyncedUrl) {
+          try {
+            window.history.pushState({ studioUrl: state.lastSyncedUrl }, "", state.lastSyncedUrl);
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  state.applyingUrlDepth += 1;
+  try {
+    // 1. Named configuration
+    let configChanged = false;
+    if (parsed.config && parsed.config !== state.activeConfig) {
+      if ((state.configNames || []).includes(parsed.config)) {
+        const ok = await switchConfigByName(parsed.config, {
+          skipConfirm: true,
+          historyMode: null,
+          renderPreviewAfter: false,
+        });
+        if (ok) configChanged = true;
+      } else if (isInitial) {
+        showToast(`Config '${parsed.config}' not found; showing '${state.activeConfig}'`, true);
+      }
+    }
+
+    // 2. Active tab
+    setActiveTab(parsed.tab, { historyMode: null });
+
+    // 3. Preview page, profile & bare mode
+    const prevPage = state.selectedPage;
+    const prevProfile = state.previewProfile;
+    const prevBare = state.tplPreviewBare;
+
+    const targetProfile =
+      parsed.profile && (state.profileList || []).some((p) => p.name === parsed.profile)
+        ? parsed.profile
+        : getDefaultProfileName();
+    state.previewProfile = targetProfile;
+
+    let targetPage = DEFAULT_PAGE;
+    if (parsed.page && isValidClientPageId(parsed.page)) {
+      targetPage = parsed.page;
+    } else if (parsed.page && isInitial) {
+      showToast(`Page '${parsed.page}' not found; showing default preview`, true);
+    }
+
+    const targetBare = Boolean(parsed.bare || targetPage.startsWith("tpl-bare:"));
+    state.tplPreviewBare = targetBare;
+    const bareCb = $("#tpl-preview-bare");
+    if (bareCb) bareCb.checked = targetBare;
+
+    state.selectedPage = targetPage;
+    $("#preview-title").textContent = resolvePageLabel(targetPage);
+
+    if (prevProfile !== state.previewProfile) {
+      renderDynamicProfileSelectors();
+    }
+    if (prevBare !== state.tplPreviewBare) {
+      renderGroupedSections();
+    }
+
+    // 4. Device profiles tab focus
+    const validFocusProfile =
+      parsed.focusProfile && (state.profileList || []).some((p) => p.name === parsed.focusProfile)
+        ? parsed.focusProfile
+        : null;
+    if (state.focusedProfile !== validFocusProfile) {
+      state.focusedProfile = validFocusProfile;
+      renderAllProfilesTab();
+    }
+
+    // 5. Studio form & focused request
+    const reqKindEl = $("#req-kind");
+    if (reqKindEl) {
+      reqKindEl.value = parsed.reqKind || DEFAULT_REQ_KIND;
+      const isNew = reqKindEl.value === "new_page";
+      $("#req-target-wrap")?.classList.toggle("hidden", isNew);
+      $("#req-new-slug-wrap")?.classList.toggle("hidden", !isNew);
+    }
+    const reqTargetEl = $("#req-target");
+    if (reqTargetEl && parsed.reqTarget && Array.from(reqTargetEl.options).some((o) => o.value === parsed.reqTarget)) {
+      reqTargetEl.value = parsed.reqTarget;
+    }
+    const reqProfileEl = $("#req-profile");
+    if (reqProfileEl && parsed.reqProfile && (state.profileList || []).some((p) => p.name === parsed.reqProfile)) {
+      reqProfileEl.value = parsed.reqProfile;
+    }
+
+    const matchedReq = parsed.req ? (state.requests || []).find((r) => r.id === parsed.req) : null;
+    const nextFocusedReq = matchedReq ? matchedReq.id : null;
+    if (state.focusedReqId !== nextFocusedReq) {
+      state.focusedReqId = nextFocusedReq;
+      renderRequests();
+    }
+
+    // 6. Feedback filter
+    const fbFilterEl = $("#fb-filter");
+    if (fbFilterEl && fbFilterEl.value !== parsed.fbStatus) {
+      fbFilterEl.value = parsed.fbStatus || DEFAULT_FB_STATUS;
+      renderFeedback();
+    }
+
+    // 7. Build modal options
+    state.buildMode = parsed.buildMode || DEFAULT_BUILD_MODE;
+    if ($("#build-mode")) $("#build-mode").value = state.buildMode;
+    if (Array.isArray(parsed.buildProfiles)) {
+      const validNames = new Set((state.profileList || []).map((p) => p.name));
+      state.buildProfiles = parsed.buildProfiles.filter((n) => validNames.has(n));
+      applyBuildProfilesToDom(state.buildProfiles);
+    } else if (parsed.modal === "build") {
+      state.buildProfiles = null;
+      applyBuildProfilesToDom(getDefaultBuildProfiles());
+    }
+
+    // 8. Close any modals not matching parsed.modal
+    if (parsed.modal !== "build") {
+      closeBuildModal({ historyMode: null });
+    }
+    if (parsed.modal !== "annotator" && ANN.open) {
+      forceCloseAnnotator({ historyMode: null });
+    }
+    if (parsed.modal !== "lightbox" && LIGHTBOX.open) {
+      closeLightbox({ historyMode: null });
+    }
+
+    // 9. Render live preview when needed (and await before opening annotator or live-preview lightbox)
+    const needsLivePreviewForModal =
+      parsed.modal === "annotator" || (parsed.modal === "lightbox" && !parsed.req);
+    const previewChanged =
+      prevPage !== state.selectedPage || prevProfile !== state.previewProfile || configChanged;
+    const previewMatchesNow =
+      state.previewLoaded &&
+      state.previewObjectUrl &&
+      state.previewPageType === state.selectedPage &&
+      state.previewProfileUsed === state.previewProfile;
+
+    if (needsLivePreviewForModal) {
+      if (!previewMatchesNow) {
+        await renderPreview();
+      }
+    } else if (isInitial || previewChanged) {
+      await renderPreview();
+    }
+
+    // 10. Open / update target modal
+    if (parsed.modal === "build") {
+      openBuildModal({ historyMode: null });
+    } else if (parsed.modal === "annotator") {
+      if (ANN.open && ANN.annPageType === state.selectedPage && ANN.annProfile === state.previewProfile) {
+        setAnnTool(parsed.annTool, { syncUrl: false });
+        setAnnColor(parsed.annColor, { syncUrl: false });
+        if ($("#ann-grid")) $("#ann-grid").checked = Boolean(parsed.annGrid);
+        annApplyZoom(parsed.annZoom, false, { syncUrl: false });
+      } else if (state.previewLoaded && state.previewObjectUrl) {
+        openAnnotator({
+          tool: parsed.annTool,
+          color: parsed.annColor,
+          grid: parsed.annGrid,
+          zoom: parsed.annZoom,
+          historyMode: null,
+        });
+      }
+    } else if (parsed.modal === "lightbox") {
+      if (parsed.req && matchedReq) {
+        const targetView = parsed.lightboxView || "before";
+        if (LIGHTBOX.open && LIGHTBOX.reqId === matchedReq.id) {
+          const idx = LIGHTBOX.items.findIndex((it) => it.view === targetView);
+          LIGHTBOX.mode = parsed.lightboxZoomMode;
+          LIGHTBOX.zoom = parsed.lightboxZoom;
+          if (idx >= 0 && idx !== LIGHTBOX.activeIndex) {
+            lightboxShowItem(idx, true, { syncUrl: false });
+          } else {
+            lightboxApplyZoom(parsed.lightboxZoom, parsed.lightboxZoomMode, false, { syncUrl: false });
+          }
+        } else {
+          openRequestLightbox(matchedReq, targetView, {
+            initialZoomMode: parsed.lightboxZoomMode,
+            initialZoom: parsed.lightboxZoom,
+            historyMode: null,
+          });
+        }
+      } else if (!parsed.req && state.previewLoaded && state.previewObjectUrl) {
+        if (LIGHTBOX.open && !LIGHTBOX.reqId) {
+          lightboxApplyZoom(parsed.lightboxZoom, parsed.lightboxZoomMode, false, { syncUrl: false });
+        } else {
+          openLivePreviewLightbox({
+            initialZoomMode: parsed.lightboxZoomMode,
+            initialZoom: parsed.lightboxZoom,
+            historyMode: null,
+          });
+        }
+      }
+    }
+
+    // 11. Scroll focused card into view on deep links
+    if (parsed.tab === "studio" && state.focusedReqId && !parsed.modal) {
+      const card = document.querySelector(`[data-req-id="${CSS.escape(state.focusedReqId)}"]`);
+      card?.scrollIntoView({ behavior: isInitial ? "auto" : "smooth", block: "center" });
+    } else if (parsed.tab === "profiles" && state.focusedProfile && !parsed.modal) {
+      const card = document.querySelector(`[data-profile-card="${CSS.escape(state.focusedProfile)}"]`);
+      card?.scrollIntoView({ behavior: isInitial ? "auto" : "smooth", block: "center" });
+    }
+  } finally {
+    state.applyingUrlDepth -= 1;
+  }
+
+  state.urlReady = true;
+  syncUrlFromState("replace");
+}
+
+async function loadInitialState({ fromUrl = false } = {}) {
   const revAtFetch = state.editRev;
   const profRevs = { ...state.profileRev };
   const res = await fetch("/api/state");
@@ -3026,7 +3627,7 @@ async function loadInitialState() {
   state.pageCatalog = data.pageCatalog;
   state.templateCatalog = data.templateCatalog || [];
   state.profileList = data.profileList || [];
-      state.templateOverrides = data.templateOverrides || [];
+  state.templateOverrides = data.templateOverrides || [];
   state.templateVersions = data.templateVersions || [];
   state.builds = data.builds;
   state.requests = data.requests;
@@ -3058,25 +3659,18 @@ async function loadInitialState() {
   renderRequests();
   renderFeedback();
   renderBuildsHistory();
-  await renderPreview();
+  if (fromUrl) {
+    const parsed = parseStudioUrl(window.location.pathname, window.location.search);
+    await applyUrlState(parsed, { isInitial: true });
+  } else {
+    await renderPreview();
+  }
 }
 
 function wireEvents() {
   $$(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      $$(".tab").forEach((b) => b.classList.remove("active"));
-      $$(".tab-panel").forEach((p) => p.classList.remove("active"));
-      btn.classList.add("active");
-      $(`#tab-${btn.dataset.tab}`).classList.add("active");
-    });
-  });
-
-  $$(".preview-toolbar .seg").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $$(".preview-toolbar .seg").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      state.previewProfile = btn.dataset.profile;
-      renderPreview();
+      setActiveTab(btn.dataset.tab, { historyMode: "push" });
     });
   });
 
@@ -3097,9 +3691,11 @@ function wireEvents() {
     $("#req-kind").value = "change";
     $("#req-target-wrap").classList.remove("hidden");
     $("#req-new-slug-wrap").classList.add("hidden");
-    $("#req-target").value = state.selectedPage;
+    if (Array.from($("#req-target").options).some((o) => o.value === state.selectedPage)) {
+      $("#req-target").value = state.selectedPage;
+    }
     $("#req-profile").value = state.previewProfile;
-    $$(".tab").find((b) => b.dataset.tab === "studio")?.click();
+    setActiveTab("studio", { historyMode: "push" });
     $("#req-title").focus();
   });
 
@@ -3107,7 +3703,10 @@ function wireEvents() {
     const isNew = e.target.value === "new_page";
     $("#req-target-wrap").classList.toggle("hidden", isNew);
     $("#req-new-slug-wrap").classList.toggle("hidden", !isNew);
+    syncUrlFromState("replace");
   });
+  $("#req-target").addEventListener("change", () => syncUrlFromState("replace"));
+  $("#req-profile").addEventListener("change", () => syncUrlFromState("replace"));
 
   $("#opt-weekday-notes").addEventListener("change", (e) => {
     state.config.options.weekday_notes_page = e.target.checked;
@@ -3349,26 +3948,8 @@ function wireEvents() {
   // Named config switcher & creation (M1)
   $("#config-switcher").addEventListener("change", async (e) => {
     const targetName = e.target.value;
-    if (state.dirty && !window.confirm(`Switch to '${targetName}.yaml' and discard unsaved edits in '${state.activeConfig}.yaml'?`)) {
-      e.target.value = state.activeConfig;
-      return;
-    }
-    const res = await fetch(`/api/configs/${encodeURIComponent(targetName)}/select`, { method: "PUT" });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || "Could not switch config", true);
-      e.target.value = state.activeConfig;
-      return;
-    }
-    state.activeConfig = data.activeConfig;
-    state.config = data.config;
-    state.dirty = false;
-    state.editRev += 1;
-    $("#dirty-badge").classList.add("hidden");
-    clearConfigLocalState();
-    renderAllConfigEditors();
-    renderPreview();
-    showToast(`Switched to ${data.activeConfig}.yaml`);
+    const ok = await switchConfigByName(targetName, { historyMode: "push" });
+    if (ok) showToast(`Switched to ${state.activeConfig}.yaml`);
   });
 
   $("#btn-new-config").addEventListener("click", async () => {
@@ -3396,6 +3977,7 @@ function wireEvents() {
     clearConfigLocalState();
     renderConfigSwitcher();
     renderAllConfigEditors();
+    syncUrlFromState("push");
     renderPreview();
     showToast(`Created ${data.activeConfig}.yaml`);
   });
@@ -3572,17 +4154,28 @@ function wireEvents() {
     showToast("Feedback logged");
     await refreshFeedback();
   });
-  $("#fb-filter").addEventListener("change", () => renderFeedback());
+  $("#fb-filter").addEventListener("change", () => {
+    renderFeedback();
+    syncUrlFromState("push");
+  });
 
-  const openModal = () => {
-    updatePageCountBadges();
-    renderBuildsHistory();
-    $("#build-modal").classList.remove("hidden");
-  };
-  const closeModal = () => $("#build-modal").classList.add("hidden");
-  $("#btn-open-build").addEventListener("click", openModal);
-  $("#btn-close-build").addEventListener("click", closeModal);
-  $("#build-backdrop").addEventListener("click", closeModal);
+  $("#btn-open-build").addEventListener("click", () => openBuildModal({ historyMode: "push" }));
+  $("#btn-close-build").addEventListener("click", () => closeBuildModal({ historyMode: "push" }));
+  $("#build-backdrop").addEventListener("click", () => closeBuildModal({ historyMode: "push" }));
+  $("#build-mode").addEventListener("change", (e) => {
+    state.buildMode = e.target.value;
+    if (state.buildModalOpen) syncUrlFromState("replace");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.buildModalOpen && !ANN.open && !LIGHTBOX.open) {
+      closeBuildModal({ historyMode: "push" });
+    }
+  });
+  window.addEventListener("popstate", () => {
+    if (!state.urlReady) return;
+    const parsed = parseStudioUrl(window.location.pathname, window.location.search);
+    applyUrlState(parsed, { isInitial: false }).catch((err) => showToast(`Navigation failed: ${err}`, true));
+  });
 
   $("#btn-tpl-all").addEventListener("click", () => {
     state.config.options.enabled_templates = (state.templateCatalog || []).map((t) => t.slug);
@@ -3603,7 +4196,10 @@ function wireEvents() {
       selectPreviewPage(
         `${state.tplPreviewBare ? "tpl-bare:" : "tpl:"}${slug}`,
         `${meta ? meta.title : slug}${state.tplPreviewBare ? " (No Header)" : ""}`,
+        { historyMode: "push" },
       );
+    } else {
+      syncUrlFromState("push");
     }
     renderGroupedSections();
   });
@@ -3694,6 +4290,6 @@ function wireEvents() {
 wireAnnotator();
 wireLightbox();
 wireEvents();
-loadInitialState()
+loadInitialState({ fromUrl: true })
   .then(() => fetchLlmModelsIfEnabled())
   .catch((err) => showToast(`Failed to load studio: ${err}`, true));

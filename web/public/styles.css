@@ -491,6 +491,19 @@ textarea { resize: vertical; }
   background: #fbfcfe;
 }
 
+.focused-card {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(45, 92, 168, 0.16);
+}
+
+.card-focus-trigger {
+  cursor: pointer;
+}
+
+.card-focus-trigger:hover strong {
+  color: var(--accent);
+}
+
 .req-head, .fb-head, .build-head {
   display: flex;
   justify-content: space-between;

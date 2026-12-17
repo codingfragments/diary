@@ -16,7 +16,8 @@ import { resolveDataHomePaths } from "./data-home.ts";
 import { parsePiJsonEvent } from "./llm-runner.ts";
 import { renderTypstContactSheet } from "./contact-sheet.ts";
 import { renderHomebrewFormula } from "../scripts/build-release.ts";
-import { createApp } from "./server.ts";
+import { SPA_TAB_ROUTES, createApp } from "./server.ts";
+import { buildStudioUrl, parseStudioUrl, STUDIO_TABS } from "./public/url-state.js";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
 
@@ -1444,4 +1445,207 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(rb).toContain("cf-diary-v0.1.0-linux-x64.tar.gz");
     expect(rb).toContain("CF_DIARY_APP_ROOT: pkgshare");
   }, 45_000);
+
+  test("serves index.html for clean SPA tab routes and rejects unknown routes / missing assets", async () => {
+    for (const route of ["/pages", "/content", "/profiles", "/studio", "/feedback", "/pages/", "/studio?req=r1&modal=lightbox"]) {
+      const res = await fetch(`${baseUrl}${route}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("text/html");
+      const html = await res.text();
+      expect(html).toContain("Diary 2027 Studio");
+      expect(html).toContain('type="module" src="/app.js"');
+    }
+
+    expect(SPA_TAB_ROUTES.size).toBe(STUDIO_TABS.length + 1);
+
+    const jsRes = await fetch(`${baseUrl}/url-state.js`);
+    expect(jsRes.status).toBe(200);
+    expect(jsRes.headers.get("content-type")).toContain("javascript");
+
+    const unknownTab = await fetch(`${baseUrl}/does-not-exist`);
+    expect(unknownTab.status).toBe(404);
+
+    const missingAsset = await fetch(`${baseUrl}/missing-bundle.js`);
+    expect(missingAsset.status).toBe(404);
+
+    const unknownApi = await fetch(`${baseUrl}/api/nonexistent`);
+    expect(unknownApi.status).toBe(404);
+  });
+});
+
+describe("Deep URL state codec (url-state.js)", () => {
+  test("parses all 5 tab paths, trailing slashes, and falls back safely on unknown paths", () => {
+    expect(parseStudioUrl("/").tab).toBe("pages");
+    expect(parseStudioUrl("/pages").tab).toBe("pages");
+    expect(parseStudioUrl("/pages/").tab).toBe("pages");
+    expect(parseStudioUrl("/content").tab).toBe("content");
+    expect(parseStudioUrl("/profiles").tab).toBe("profiles");
+    expect(parseStudioUrl("/studio").tab).toBe("studio");
+    expect(parseStudioUrl("/feedback").tab).toBe("feedback");
+    expect(parseStudioUrl("/unknown-section").tab).toBe("pages");
+  });
+
+  test("omits defaults for clean canonical URLs and includes non-default state", () => {
+    expect(
+      buildStudioUrl({
+        tab: "pages",
+        config: "2027",
+        page: "day-weekday",
+        profile: "rmpro",
+        bare: false,
+        modal: null,
+      }),
+    ).toBe("/pages");
+
+    // Multi-config always includes config param even for 2027
+    expect(
+      buildStudioUrl(
+        { tab: "pages", config: "2027", page: "week", profile: "manta", bare: false, modal: null },
+        { multiConfig: true },
+      ),
+    ).toBe("/pages?config=2027&page=week&profile=manta");
+
+    // Non-default config included even when multiConfig is false
+    expect(
+      buildStudioUrl({ tab: "content", config: "work-2027", modal: null }),
+    ).toBe("/content?config=work-2027");
+  });
+
+  test("round-trips preview bare templates, profiles focus, studio form/focus, and feedback status", () => {
+    const bareUrl = buildStudioUrl({
+      tab: "pages",
+      config: "2027",
+      page: "tpl-bare:meeting-notes",
+      profile: "nomad",
+      bare: true,
+      modal: null,
+    });
+    expect(bareUrl).toBe("/pages?page=tpl-bare%3Ameeting-notes&profile=nomad&bare=1");
+    const parsedBare = parseStudioUrl("/pages", bareUrl.split("?")[1]);
+    expect(parsedBare.page).toBe("tpl-bare:meeting-notes");
+    expect(parsedBare.profile).toBe("nomad");
+    expect(parsedBare.bare).toBe(true);
+
+    const profUrl = buildStudioUrl({ tab: "profiles", focusProfile: "manta", modal: null });
+    expect(profUrl).toBe("/profiles?focus=manta");
+    expect(parseStudioUrl("/profiles", profUrl.split("?")[1]).focusProfile).toBe("manta");
+
+    const studioUrl = buildStudioUrl(
+      {
+        tab: "studio",
+        reqKind: "change",
+        reqTarget: "month-jan",
+        reqProfile: "manta",
+        req: "req-42",
+        modal: null,
+      },
+      { defaultReqTarget: "year" },
+    );
+    expect(studioUrl).toBe("/studio?reqTarget=month-jan&reqProfile=manta&req=req-42");
+    const parsedStudio = parseStudioUrl("/studio", studioUrl.split("?")[1]);
+    expect(parsedStudio.reqKind).toBe("change");
+    expect(parsedStudio.reqTarget).toBe("month-jan");
+    expect(parsedStudio.reqProfile).toBe("manta");
+    expect(parsedStudio.req).toBe("req-42");
+
+    const fbUrl = buildStudioUrl({ tab: "feedback", fbStatus: "open", modal: null });
+    expect(fbUrl).toBe("/feedback?status=open");
+    expect(parseStudioUrl("/feedback", fbUrl.split("?")[1]).fbStatus).toBe("open");
+  });
+
+  test("round-trips all 3 modals and their internal controls cleanly", () => {
+    // 1. Build modal
+    const buildUrl = buildStudioUrl({
+      tab: "content",
+      modal: "build",
+      buildMode: "sampler",
+      buildProfiles: ["manta", "nomad"],
+    });
+    expect(buildUrl).toBe("/content?modal=build&buildMode=sampler&buildProfiles=manta%2Cnomad");
+    const parsedBuild = parseStudioUrl("/content", buildUrl.split("?")[1]);
+    expect(parsedBuild.modal).toBe("build");
+    expect(parsedBuild.buildMode).toBe("sampler");
+    expect(parsedBuild.buildProfiles).toEqual(["manta", "nomad"]);
+
+    // Empty build profile selection round-trips via "none"
+    const emptyBpUrl = buildStudioUrl({ tab: "pages", modal: "build", buildMode: "full", buildProfiles: [] });
+    expect(emptyBpUrl).toBe("/pages?modal=build&buildProfiles=none");
+    expect(parseStudioUrl("/pages", emptyBpUrl.split("?")[1]).buildProfiles).toEqual([]);
+
+    // 2. Annotator modal
+    const annUrl = buildStudioUrl({
+      tab: "pages",
+      page: "week",
+      profile: "manta",
+      modal: "annotator",
+      annTool: "arrow",
+      annColor: "#1259d6",
+      annGrid: true,
+      annZoom: 1.75,
+    });
+    expect(annUrl).toBe("/pages?page=week&profile=manta&modal=annotator&tool=arrow&color=blue&grid=1&zoom=1.75");
+    const parsedAnn = parseStudioUrl("/pages", annUrl.split("?")[1]);
+    expect(parsedAnn.modal).toBe("annotator");
+    expect(parsedAnn.annTool).toBe("arrow");
+    expect(parsedAnn.annColor).toBe("#1259d6");
+    expect(parsedAnn.annGrid).toBe(true);
+    expect(parsedAnn.annZoom).toBe(1.75);
+
+    // 3a. Lightbox modal (live preview, 1:1 native zoom)
+    const lbLiveUrl = buildStudioUrl({
+      tab: "pages",
+      page: "year",
+      profile: "rmpro",
+      modal: "lightbox",
+      lightboxReq: null,
+      lightboxZoomMode: "native",
+      lightboxZoom: 2.1,
+    });
+    expect(lbLiveUrl).toBe("/pages?page=year&modal=lightbox&zoom=1%3A1");
+    const parsedLbLive = parseStudioUrl("/pages", lbLiveUrl.split("?")[1]);
+    expect(parsedLbLive.modal).toBe("lightbox");
+    expect(parsedLbLive.req).toBeNull();
+    expect(parsedLbLive.lightboxZoomMode).toBe("native");
+
+    // 3b. Lightbox modal (Studio request Before/After compare + custom zoom)
+    const lbReqUrl = buildStudioUrl({
+      tab: "studio",
+      modal: "lightbox",
+      lightboxReq: "req-99",
+      lightboxView: "after",
+      lightboxZoomMode: "custom",
+      lightboxZoom: 2.35,
+    });
+    expect(lbReqUrl).toBe("/studio?req=req-99&modal=lightbox&view=after&zoom=2.35");
+    const parsedLbReq = parseStudioUrl("/studio", lbReqUrl.split("?")[1]);
+    expect(parsedLbReq.tab).toBe("studio");
+    expect(parsedLbReq.modal).toBe("lightbox");
+    expect(parsedLbReq.req).toBe("req-99");
+    expect(parsedLbReq.lightboxView).toBe("after");
+    expect(parsedLbReq.lightboxZoomMode).toBe("custom");
+    expect(parsedLbReq.lightboxZoom).toBe(2.35);
+  });
+
+  test("sanitizes invalid or malicious query parameters gracefully", () => {
+    const bad = parseStudioUrl(
+      "/studio",
+      "?config=../../etc/passwd&page=<script>&modal=evil&tool=laser&color=purple&zoom=999&status=bogus&view=sideways&reqKind=hack",
+    );
+    expect(bad.tab).toBe("studio");
+    expect(bad.config).toBeNull();
+    expect(bad.page).toBeNull();
+    expect(bad.modal).toBeNull();
+    expect(bad.annTool).toBe("box");
+    expect(bad.annColor).toBe("#d0021b");
+    expect(bad.annZoom).toBe(1);
+    expect(bad.fbStatus).toBe("all");
+    expect(bad.lightboxView).toBeNull();
+    expect(bad.reqKind).toBe("change");
+
+    // Out-of-range zoom is clamped for annotator & lightbox
+    expect(parseStudioUrl("/pages", "?modal=annotator&zoom=99").annZoom).toBe(4);
+    expect(parseStudioUrl("/pages", "?modal=annotator&zoom=0.05").annZoom).toBe(0.5);
+    expect(parseStudioUrl("/pages", "?modal=lightbox&zoom=99").lightboxZoom).toBe(5);
+    expect(parseStudioUrl("/pages", "?modal=lightbox&zoom=0.01").lightboxZoom).toBe(0.5);
+  });
 });
