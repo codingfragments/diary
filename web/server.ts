@@ -266,6 +266,8 @@ function jsonRes(data: unknown, status = 200): Response {
   });
 }
 
+export const SPA_TAB_ROUTES = new Set(["/", "/pages", "/content", "/profiles", "/studio", "/feedback"]);
+
 function mimeFor(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === ".html") return "text/html; charset=utf-8";
@@ -2368,9 +2370,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         return jsonRes({ ok: true, ...result });
       }
 
-      // ---------- STATIC UI FILES ----------
+      // ---------- STATIC UI FILES & SPA ROUTES ----------
       if (req.method === "GET") {
-        const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        const normalizedPath = pathname === "/" ? "/" : pathname.replace(/\/+$/, "") || "/";
+        const rel = SPA_TAB_ROUTES.has(normalizedPath) ? "index.html" : pathname.replace(/^\/+/, "");
         const resolved = path.resolve(publicDir, rel);
         if (resolved !== publicDir && !resolved.startsWith(publicDir + path.sep)) {
           return jsonRes({ error: "Forbidden" }, 403);
