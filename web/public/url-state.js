@@ -12,7 +12,10 @@ export const DEFAULT_REQ_KIND = "change";
 export const DEFAULT_ANN_TOOL = "box";
 export const DEFAULT_ANN_COLOR = "#d0021b";
 
-export const VALID_MODALS = new Set(["build", "annotator", "lightbox"]);
+export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft"]);
+export const VALID_CRAFT_KINDS = new Set(["alternative", "page"]);
+export const VALID_CRAFT_SLOTS = new Set(["week", "month", "notes", "workday", "weekend"]);
+export const VALID_CRAFT_CADENCES = new Set(["template", "diary", "yearly", "quarterly", "monthly", "weekly"]);
 export const VALID_BUILD_MODES = new Set(["full", "sampler", "templates", "templates-all"]);
 export const VALID_FB_STATUSES = new Set(["all", "open", "resolved"]);
 export const VALID_REQ_KINDS = new Set(["change", "new_page"]);
@@ -143,6 +146,14 @@ export function parseStudioUrl(pathname, search = "") {
     }
   }
 
+  const rawCraftKind = qs.get("craftKind");
+  const craftKind = rawCraftKind && VALID_CRAFT_KINDS.has(rawCraftKind) ? rawCraftKind : "alternative";
+  const rawCraftSlot = qs.get("craftSlot");
+  const craftSlot = rawCraftSlot && VALID_CRAFT_SLOTS.has(rawCraftSlot) ? rawCraftSlot : "week";
+  const rawCraftCadence = qs.get("craftCadence");
+  const craftCadence = rawCraftCadence && VALID_CRAFT_CADENCES.has(rawCraftCadence) ? rawCraftCadence : "template";
+  const craftSlug = sanitizeToken(qs.get("craftSlug"));
+
   return {
     tab,
     config,
@@ -165,6 +176,10 @@ export function parseStudioUrl(pathname, search = "") {
     lightboxView,
     lightboxZoomMode,
     lightboxZoom,
+    craftKind,
+    craftSlot,
+    craftCadence,
+    craftSlug,
   };
 }
 
@@ -272,6 +287,21 @@ export function buildStudioUrl(ui, opts = {}) {
       } else if (ui.lightboxZoomMode === "custom") {
         const z = clampZoom(ui.lightboxZoom, 0.5, 5.0, 1);
         qs.set("zoom", formatZoomParam(z));
+      }
+    } else if (modal === "craft") {
+      if (ui.craftSlug) {
+        qs.set("craftSlug", ui.craftSlug);
+      } else {
+        if (ui.craftKind && VALID_CRAFT_KINDS.has(ui.craftKind)) {
+          qs.set("craftKind", ui.craftKind);
+        }
+        if (ui.craftKind === "page") {
+          if (ui.craftCadence && VALID_CRAFT_CADENCES.has(ui.craftCadence)) {
+            qs.set("craftCadence", ui.craftCadence);
+          }
+        } else if (ui.craftSlot && VALID_CRAFT_SLOTS.has(ui.craftSlot)) {
+          qs.set("craftSlot", ui.craftSlot);
+        }
       }
     }
   }

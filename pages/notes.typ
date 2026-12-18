@@ -3,10 +3,13 @@
 
 #import "../lib/calendar.typ": pad2
 #import "../lib/nav.typ": (
-  lbl-year, lbl-week, lbl-notes-index, lbl-notes-pool, page-anchor, safe-link,
+  lbl-year, lbl-week, lbl-notes-index, lbl-notes-pool, lbl-custom, lbl-crafted-page, page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer, dot-grid-box,
+)
+#import "../crafted/registry.typ": (
+  crafted-alt-meta, crafted-pages-enabled, render-crafted-alternative,
 )
 
 // Ordered list of all notes pool pages from config/2027.yaml.
@@ -62,12 +65,30 @@
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
-  // Multi-column tappable index (2 cols up to 34 items, 3 cols up to 54 items; keeps >= 20 pt tap height)
-  let ncols = if pool.len() > 34 { 3 } else { 2 }
+  let opts = cfg.at("options", default: (:))
+  let custom-pages = opts.at("custom_pages", default: ()).filter(c => c.at("enabled", default: true))
+  let crafted-diary = crafted-pages-enabled(cfg, cadence: "diary")
+  let extra-links = ()
+  for item in crafted-diary {
+    extra-links.push((item.title, lbl-crafted-page(item.slug), true))
+  }
+  for cp in custom-pages {
+    extra-links.push((cp.title, lbl-custom(cp.slug), false))
+  }
+
+  let extra-band-h = if extra-links.len() > 0 {
+    let erows = calc.min(3, calc.ceil(extra-links.len() / 3))
+    24pt + erows * 26pt
+  } else { 0pt }
+  let pool-bot = body-bot - extra-band-h
+
+  // Multi-column tappable index (2 cols up to 34 items when space permits, 3 cols otherwise; keeps >= 20 pt tap height)
+  let max-rows-2col = calc.max(1, calc.floor((pool-bot - body-top) / 20pt))
+  let ncols = if pool.len() > max-rows-2col * 2 or pool.len() > 34 { 3 } else { 2 }
   let gap = if ncols == 3 { 10pt } else { 16pt }
   let col-w = (body-w - (ncols - 1) * gap) / ncols
   let per-col = calc.max(1, calc.ceil(pool.len() / ncols))
-  let row-h = calc.max(20pt, calc.min(28pt, (body-bot - body-top) / per-col))
+  let row-h = calc.max(20pt, calc.min(28pt, (pool-bot - body-top) / per-col))
   let box-h = calc.max(20pt, row-h - 4pt)
 
   for (idx, item) in pool.enumerate() {
@@ -95,6 +116,30 @@
       )
     )
     hrule(prof, cx + 50pt, cx + col-w, ry + box-h - 2pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+  }
+
+  // Dedicated Custom & Crafted Diary Pages band when any exist
+  if extra-links.len() > 0 {
+    let band-y = pool-bot + 6pt
+    hrule(prof, ml, pw - mr, band-y, color: "line", width: p-pt(prof.strokes_pt.rule))
+    place(top + left, dx: ml, dy: band-y + 6pt, section-label(prof, "Custom & Crafted Diary Pages"))
+    place(top + left, dx: ml, dy: band-y + 20pt,
+      box(width: body-w, height: body-bot - (band-y + 20pt), clip: true,
+        extra-links.map(((lbl, dest, is-acc)) =>
+          box(inset: (right: 4pt, bottom: 4pt),
+            safe-link(dest, available,
+              box(
+                height: 21pt,
+                inset: (x: 7pt),
+                radius: 4.5pt,
+                stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, if is-acc { "accent" } else { "line" }),
+                align(center + horizon, mono(prof, size: 6.2pt, weight: "bold", color: if is-acc { "accent" } else { "ink" })[#lbl])
+              )
+            )
+          )
+        ).join()
+      )
+    )
   }
 
   page-footer(
@@ -200,6 +245,28 @@
       hrule(prof, ml, pw - mr, y, color: "faint", width: p-pt(prof.strokes_pt.hairline))
       y += step
     }
+  } else if style != "blank" and crafted-alt-meta("notes", style) != none {
+    render-crafted-alternative(
+      "notes",
+      style,
+      prof,
+      cfg,
+      (
+        kind: "notes",
+        title: title,
+        kicker: kicker,
+        year: year,
+        ml: ml,
+        mr: mr,
+        pw: pw,
+        ph: p-pt(prof.page.height_pt),
+        body_top: ctop,
+        body_bot: body-bot,
+        body_w: body-w,
+        body_h: ch,
+        available: available,
+      ),
+    )
   } else {
     // Blank canvas with ultra-subtle corner crop marks
     let cm = 8pt

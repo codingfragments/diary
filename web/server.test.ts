@@ -18,6 +18,16 @@ import { renderTypstContactSheet } from "./contact-sheet.ts";
 import { renderHomebrewFormula } from "../scripts/build-release.ts";
 import { SPA_TAB_ROUTES, createApp } from "./server.ts";
 import { buildStudioUrl, parseStudioUrl, STUDIO_TABS } from "./public/url-state.js";
+import {
+  buildCraftedValidationContext,
+  deleteCraftedItem,
+  generateCraftedRegistryTyp,
+  loadCraftedManifest,
+  readCraftedItemSource,
+  switchCraftedItemVersion,
+  upsertCraftedItemVersion,
+  validateNewCraftSpec,
+} from "./crafted.ts";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
 
@@ -34,7 +44,7 @@ async function loadFixtureConfig(): Promise<PlannerConfig> {
 beforeAll(async () => {
   fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "diary-studio-test-"));
   fixtureInbox = path.join(fixtureRoot, "inbox");
-  for (const dir of ["lib", "pages", "config", "profiles", "web/public"]) {
+  for (const dir of ["crafted", "lib", "pages", "config", "profiles", "web/public"]) {
     await cp(path.join(SRC_REPO, dir), path.join(fixtureRoot, dir), { recursive: true });
   }
   await cp(path.join(SRC_REPO, "planner.typ"), path.join(fixtureRoot, "planner.typ"));
@@ -1647,5 +1657,480 @@ describe("Deep URL state codec (url-state.js)", () => {
     expect(parseStudioUrl("/pages", "?modal=annotator&zoom=0.05").annZoom).toBe(0.5);
     expect(parseStudioUrl("/pages", "?modal=lightbox&zoom=99").lightboxZoom).toBe(5);
     expect(parseStudioUrl("/pages", "?modal=lightbox&zoom=0.01").lightboxZoom).toBe(0.5);
+
+    // 4. Craft modal deep URLs (alternative, page, and refine)
+    const craftAltUrl = buildStudioUrl({
+      tab: "pages",
+      modal: "craft",
+      craftKind: "alternative",
+      craftSlot: "month",
+    });
+    expect(craftAltUrl).toBe("/pages?modal=craft&craftKind=alternative&craftSlot=month");
+    const parsedCraftAlt = parseStudioUrl("/pages", craftAltUrl.split("?")[1]);
+    expect(parsedCraftAlt.modal).toBe("craft");
+    expect(parsedCraftAlt.craftKind).toBe("alternative");
+    expect(parsedCraftAlt.craftSlot).toBe("month");
+
+    const craftPageUrl = buildStudioUrl({
+      tab: "studio",
+      modal: "craft",
+      craftKind: "page",
+      craftCadence: "weekly",
+    });
+    expect(craftPageUrl).toBe("/studio?modal=craft&craftKind=page&craftCadence=weekly");
+    const parsedCraftPage = parseStudioUrl("/studio", craftPageUrl.split("?")[1]);
+    expect(parsedCraftPage.craftKind).toBe("page");
+    expect(parsedCraftPage.craftCadence).toBe("weekly");
+
+    const refineUrl = buildStudioUrl({
+      tab: "studio",
+      modal: "craft",
+      craftSlug: "timeblock-week",
+    });
+    expect(refineUrl).toBe("/studio?modal=craft&craftSlug=timeblock-week");
+    expect(parseStudioUrl("/studio", refineUrl.split("?")[1]).craftSlug).toBe("timeblock-week");
   });
+});
+
+describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", () => {
+  test("validates specs, persists versions/rollback/delete, generates Typst registry, and computes page counts", async () => {
+    const tmpCraft = await mkdtemp(path.join(os.tmpdir(), "diary-crafted-unit-"));
+    try {
+      // Built-in collisions rejected
+      expect(
+        validateNewCraftSpec({
+          slug: "classic",
+          kind: "alternative",
+          slot: "week",
+          title: "Classic",
+          prompt: "test prompt",
+        }).ok,
+      ).toBe(false);
+      expect(
+        validateNewCraftSpec({
+          slug: "meeting-notes",
+          kind: "page",
+          cadence: "template",
+          title: "Meeting Notes",
+          prompt: "test prompt",
+        }).ok,
+      ).toBe(false);
+      expect(
+        validateNewCraftSpec({
+          slug: "dotted",
+          kind: "alternative",
+          slot: "notes",
+          title: "Dotted",
+          prompt: "test prompt",
+        }).ok,
+      ).toBe(false);
+
+      // Valid week alt + monthly page + template
+      const altCheck = validateNewCraftSpec({
+        slug: "timeblock-week",
+        kind: "alternative",
+        slot: "week",
+        title: "Timeblock Week",
+        prompt: "Hourly columns for Mon-Fri",
+      });
+      expect(altCheck.ok).toBe(true);
+
+      const v1 = await upsertCraftedItemVersion(
+        tmpCraft,
+        {
+          slug: "timeblock-week",
+          kind: "alternative",
+          slot: "week",
+          title: "Timeblock Week",
+          pillLabel: "TB Week",
+          description: "Hourly Mon-Fri grid",
+        },
+        "// v1\n#let render(prof, cfg, ctx) = {}\n",
+        "initial",
+        "v1 summary",
+      );
+      expect(v1.activeVersion).toBe(1);
+
+      const v2 = await upsertCraftedItemVersion(
+        tmpCraft,
+        {
+          slug: "timeblock-week",
+          kind: "alternative",
+          slot: "week",
+          title: "Timeblock Week",
+          pillLabel: "TB Week",
+          description: "Hourly Mon-Fri grid",
+        },
+        "// v2\n#let render(prof, cfg, ctx) = {}\n",
+        "refine",
+        "v2 summary",
+      );
+      expect(v2.activeVersion).toBe(2);
+      expect(await readCraftedItemSource(tmpCraft, "timeblock-week")).toContain("// v2");
+
+      const rolled = await switchCraftedItemVersion(tmpCraft, "timeblock-week", 1);
+      expect(rolled?.activeVersion).toBe(1);
+      expect(await readCraftedItemSource(tmpCraft, "timeblock-week")).toContain("// v1");
+
+      await upsertCraftedItemVersion(
+        tmpCraft,
+        {
+          slug: "budget-pulse",
+          kind: "page",
+          cadence: "monthly",
+          title: "Budget Pulse",
+          pillLabel: "Budget",
+          description: "Monthly cashflow",
+        },
+        "#let render(prof, cfg, ctx) = {}\n",
+        "monthly budget",
+        "v1",
+      );
+      await upsertCraftedItemVersion(
+        tmpCraft,
+        {
+          slug: "sprint-retro",
+          kind: "page",
+          cadence: "template",
+          templateGroup: "Structured",
+          title: "Sprint Retro",
+          pillLabel: "Retro",
+          description: "Keep/Drop/Try",
+        },
+        "#let render(prof, f) = {}\n",
+        "retro template",
+        "v1",
+      );
+
+      const manifest = await loadCraftedManifest(tmpCraft);
+      const regTyp = generateCraftedRegistryTyp(manifest);
+      expect(regTyp).toContain('#import "items/timeblock-week.typ" as c_timeblock_week');
+      expect(regTyp).toContain('#import "items/budget-pulse.typ" as c_budget_pulse');
+      expect(regTyp).toContain('#import "items/sprint-retro.typ" as c_sprint_retro');
+
+      // Validate config + breakdown with crafted context
+      const liveCfg = normalizeConfig(Bun.YAML.parse(await readFile(path.join(SRC_REPO, "config", "2027.yaml"), "utf8")));
+      liveCfg.options.enabled_templates = [];
+      liveCfg.options.enabled_crafted_pages = [];
+      const ctx = buildCraftedValidationContext(manifest);
+      const baseTotal = computePageBreakdown(liveCfg, ctx).total;
+      liveCfg.options.week_variant = "timeblock-week";
+      liveCfg.options.enabled_crafted_pages = ["budget-pulse"];
+      liveCfg.options.enabled_templates = ["sprint-retro"];
+      const valid = validateConfig(liveCfg, ctx);
+      expect(valid.ok).toBe(true);
+      const bd = computePageBreakdown(liveCfg, ctx);
+      expect(bd.crafted_pages).toBe(12);
+      expect(bd.hub).toBe(1);
+      expect(bd.templates_section).toBe(2);
+      expect(bd.total).toBe(baseTotal + 12 + 1 + 2);
+
+      // Delete cleanly
+      const removed = await deleteCraftedItem(tmpCraft, "timeblock-week");
+      expect(removed?.slug).toBe("timeblock-week");
+      expect((await loadCraftedManifest(tmpCraft)).items.some((x) => x.slug === "timeblock-week")).toBe(false);
+    } finally {
+      await rm(tmpCraft, { recursive: true, force: true });
+    }
+  });
+
+  test("strictly gates crafting endpoints to LLM mode (403 when --enable-llm is off)", async () => {
+    const tmpOff = await mkdtemp(path.join(os.tmpdir(), "diary-craft-off-"));
+    const offApp = createApp(SRC_REPO, { dataDir: tmpOff, llmEnabled: false });
+    try {
+      const res = await offApp.handleRequest(
+        new Request("http://127.0.0.1/api/crafted/craft", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kind: "alternative",
+            slot: "week",
+            slug: "blocked-week",
+            title: "Blocked Week",
+            prompt: "Should be rejected when LLM is off",
+          }),
+        }),
+      );
+      expect(res.status).toBe(403);
+      const data = (await res.json()) as any;
+      expect(data.error).toContain("--enable-llm");
+    } finally {
+      await rm(tmpOff, { recursive: true, force: true });
+    }
+  });
+
+  test("embedded LLM crafts Week alternative + Monthly companion, refines, verifies adaptive nav & safe zones, and prunes on delete", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "diary-craft-e2e-"));
+    let mockToolPayload = { path: "", content: "" };
+    let gwCalls = 0;
+
+    // Mock Direct AI Gateway server returning tool_calls to write the exact crafted Typst file
+    const mockGw = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        if (new URL(req.url).pathname === "/v1/chat/completions") {
+          const body = (await req.json()) as any;
+          gwCalls += 1;
+          const hasToolMsg = Array.isArray(body.messages) && body.messages.some((m: any) => m.role === "tool");
+          if (!hasToolMsg) {
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    finish_reason: "tool_calls",
+                    message: {
+                      role: "assistant",
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: `call_${gwCalls}`,
+                          type: "function",
+                          function: {
+                            name: "write_file",
+                            arguments: JSON.stringify(mockToolPayload),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  finish_reason: "stop",
+                  message: { role: "assistant", content: "Crafted clean Typst layout matching planner aesthetics." },
+                },
+              ],
+            }),
+            { headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    process.env.TEST_CRAFT_GW_KEY = "test-craft-key";
+    const app = createApp(SRC_REPO, {
+      dataDir: userHome,
+      llmEnabled: true,
+      llm: {
+        mode: "gateway",
+        model: "openai/gpt-5.4",
+        thinking: "low",
+        gatewayUrl: `http://127.0.0.1:${mockGw.port}/v1`,
+        apiKeyEnv: "TEST_CRAFT_GW_KEY",
+        timeoutMs: 60_000,
+      },
+    });
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.handleRequest });
+    const u = `http://127.0.0.1:${srv.port}`;
+
+    const readSseDone = async (runId: string): Promise<any> => {
+      const res = await fetch(`${u}/api/runs/${runId}/events`);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const events = text
+        .split("\n\n")
+        .filter((b) => b.startsWith("data:"))
+        .map((b) => JSON.parse(b.replace(/^data:\s*/, "")));
+      const terminal = events.find((e) => e.type === "done" || e.type === "error");
+      expect(terminal?.type).toBe("done");
+      return terminal.payload;
+    };
+
+    try {
+      // 1. Craft a Week Layout Alternative via embedded LLM
+      mockToolPayload = {
+        path: "crafted/items/timeblock-week.typ",
+        content: [
+          '#import "../../lib/components.typ": p-pt, p-col, sans, mono, hrule, section-label, lined-block, dot-notes-block',
+          "#let render(prof, cfg, ctx) = {",
+          '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Weekly Timeblocks (v1)", lines: 5, spacing: 20pt)',
+          '  dot-notes-block(prof, ctx.ml, ctx.body_top + 135pt, ctx.body_w, ctx.body_h - 140pt, label-text: "Weekly Focus Grid")',
+          "}",
+          "",
+        ].join("\n"),
+      };
+      const craftWkRes = await fetch(`${u}/api/crafted/craft`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "alternative",
+          slot: "week",
+          slug: "timeblock-week",
+          title: "Timeblock Week",
+          description: "Weekly focus timeblocks",
+          prompt: "Design a weekly timeblock layout with focus grid",
+          profile: "rmpro",
+        }),
+      });
+      expect(craftWkRes.status).toBe(202);
+      const craftWkStart = (await craftWkRes.json()) as any;
+      const craftWkDone = await readSseDone(craftWkStart.runId);
+      expect(craftWkDone.item.slug).toBe("timeblock-week");
+      expect(craftWkDone.item.activeVersion).toBe(1);
+      expect(craftWkDone.config.options.week_variant).toBe("timeblock-week");
+      expect(craftWkDone.afterPreviewUrl).toContain("/api/previews/crafted-timeblock-week-v1.png");
+
+      // 2. Refine Week alternative (v1 -> v2) and verify Before/After previews + version rollback
+      mockToolPayload = {
+        path: "crafted/items/timeblock-week.typ",
+        content: [
+          '#import "../../lib/components.typ": p-pt, p-col, sans, mono, hrule, section-label, lined-block, dot-notes-block',
+          "#let render(prof, cfg, ctx) = {",
+          '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Weekly Timeblocks (v2)", lines: 6, spacing: 19pt)',
+          '  dot-notes-block(prof, ctx.ml, ctx.body_top + 150pt, ctx.body_w, ctx.body_h - 155pt, label-text: "Deep Work Notes")',
+          "}",
+          "",
+        ].join("\n"),
+      };
+      const refRes = await fetch(`${u}/api/crafted/timeblock-week/refine`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "Add a 6th timeblock line", profile: "rmpro" }),
+      });
+      expect(refRes.status).toBe(202);
+      const refDone = await readSseDone(((await refRes.json()) as any).runId);
+      expect(refDone.item.activeVersion).toBe(2);
+      expect(refDone.beforePreviewUrl).toContain("-before.png");
+      expect(refDone.afterPreviewUrl).toContain("-v2.png");
+
+      // Rollback v2 -> v1 via API
+      const swRes = await fetch(`${u}/api/crafted/timeblock-week/version`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ version: 1 }),
+      });
+      expect(swRes.status).toBe(200);
+      expect(((await swRes.json()) as any).item.activeVersion).toBe(1);
+
+      // 3. Craft a Monthly Companion Page + seed extra Yearly/Diary/Weekly/Template pages to stress adaptive nav & hub!
+      mockToolPayload = {
+        path: "crafted/items/budget-pulse.typ",
+        content: [
+          '#import "../../lib/components.typ": lined-block, dot-notes-block',
+          "#let render(prof, cfg, ctx) = {",
+          '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Monthly Budget Check-In", lines: 6, spacing: 20pt)',
+          '  dot-notes-block(prof, ctx.ml, ctx.body_top + 155pt, ctx.body_w, ctx.body_h - 160pt, label-text: "Notes & Adjustments")',
+          "}",
+          "",
+        ].join("\n"),
+      };
+      const craftMoRes = await fetch(`${u}/api/crafted/craft`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "page",
+          cadence: "monthly",
+          slug: "budget-pulse",
+          title: "Budget Pulse",
+          pillLabel: "Budget",
+          description: "Monthly cashflow tracker",
+          prompt: "Monthly budget lines and notes",
+          profile: "rmpro",
+        }),
+      });
+      expect(craftMoRes.status).toBe(202);
+      const craftMoDone = await readSseDone(((await craftMoRes.json()) as any).runId);
+      expect(craftMoDone.config.options.enabled_crafted_pages).toContain("budget-pulse");
+
+      // Seed 4 additional crafted pages (2 yearly + 1 diary + 1 weekly) + 1 crafted template to trigger Year/Month pill overflow -> +N Hub!
+      const craftedDir = path.join(userHome, "crafted");
+      const simpleBody = '#import "../../lib/components.typ": dot-notes-block\n#let render(prof, cfg, ctx) = { dot-notes-block(prof, ctx.ml, ctx.body_top, ctx.body_w, ctx.body_h, label-text: ctx.title) }\n';
+      for (const extra of [
+        { slug: "annual-okrs", cadence: "yearly" as const, title: "Annual OKRs", pillLabel: "OKRs" },
+        { slug: "health-compass", cadence: "yearly" as const, title: "Health Compass", pillLabel: "Health" },
+        { slug: "meeting-hub", cadence: "diary" as const, title: "Meeting Hub", pillLabel: "Meetings" },
+        { slug: "weekly-review", cadence: "weekly" as const, title: "Weekly Review", pillLabel: "WkRev" },
+      ]) {
+        await upsertCraftedItemVersion(
+          craftedDir,
+          { slug: extra.slug, kind: "page", cadence: extra.cadence, title: extra.title, pillLabel: extra.pillLabel, description: extra.title },
+          simpleBody,
+          "seed",
+          "v1",
+        );
+      }
+      await upsertCraftedItemVersion(
+        craftedDir,
+        { slug: "retro-board", kind: "page", cadence: "template", templateGroup: "Structured", title: "Retro Board", pillLabel: "Retro", description: "Sprint retro" },
+        '#import "../../lib/components.typ": dot-notes-block\n#let render(prof, f) = { dot-notes-block(prof, f.ml, f.top, f.w, f.h, label-text: "Retro Board") }\n',
+        "seed",
+        "v1",
+      );
+
+      // Enable all of them in config and compile a dual-profile Sampler PDF (checks manta == rmpro parity!)
+      const stRes = await fetch(`${u}/api/state`);
+      const stData = (await stRes.json()) as any;
+      stData.config.options.enabled_crafted_pages = ["budget-pulse", "annual-okrs", "health-compass", "meeting-hub", "weekly-review"];
+      stData.config.options.enabled_templates = ["meeting-notes", "retro-board"];
+      const putCfg = await fetch(`${u}/api/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(stData.config),
+      });
+      expect(putCfg.status).toBe(200);
+
+      // Render Hub, Year (overflowing to +N Hub), Month (overflowing with Budget), Week (with WkRev strip), Notes Index (with Meeting Hub), and Crafted Template!
+      for (const pageType of ["hub", "year", "month-jan", "week", "notes-index", "crafted:budget-pulse", "crafted:weekly-review", "tpl:retro-board", "tpl-bare:retro-board"]) {
+        const pRes = await fetch(`${u}/api/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ profile: "rmpro", pageType }),
+        });
+        expect(pRes.status).toBe(200);
+        const bytes = new Uint8Array(await pRes.arrayBuffer());
+        expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      }
+
+      // Build dual-profile sampler and run scripts/verify_pdf.py safe-zone & tap-target audit!
+      const bRes = await fetch(`${u}/api/build`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "sampler", profiles: ["manta", "rmpro"] }),
+      });
+      expect(bRes.status).toBe(200);
+      const bData = (await bRes.json()) as any;
+      expect(bData.build.parityOk).toBe(true);
+
+      // Run verify_pdf.py on the built sampler PDFs to prove EVERY adaptive pill & Hub link passes >= 7 mm tap-target + safe-zone geometry!
+      const bDir = path.join(userHome, "builds", bData.build.id);
+      const verifyDir = path.join(userHome, "verify-sampler");
+      await mkdir(verifyDir, { recursive: true });
+      const mantaPdf = bData.build.artifacts.find((a: any) => a.kind === "pdf" && a.filename.includes("manta"));
+      const rmproPdf = bData.build.artifacts.find((a: any) => a.kind === "pdf" && a.filename.includes("rmpro"));
+      expect(mantaPdf).toBeTruthy();
+      expect(rmproPdf).toBeTruthy();
+      await cp(path.join(bDir, mantaPdf.filename), path.join(verifyDir, "planner-2027-manta.pdf"));
+      await cp(path.join(bDir, rmproPdf.filename), path.join(verifyDir, "planner-2027-rmpro.pdf"));
+      await cp(path.join(bDir, "manifest.json"), path.join(verifyDir, "manifest-manta.json"));
+      await cp(path.join(bDir, "manifest.json"), path.join(verifyDir, "manifest-rmpro.json"));
+      const vProc = Bun.spawnSync(["python3", path.join(SRC_REPO, "scripts", "verify_pdf.py"), verifyDir], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (vProc.exitCode !== 0) {
+        throw new Error(`verify_pdf.py failed:\n${new TextDecoder().decode(vProc.stdout)}\n${new TextDecoder().decode(vProc.stderr)}`);
+      }
+      expect(vProc.exitCode).toBe(0);
+
+      // 4. Delete timeblock-week -> automatically prunes options.week_variant back to "classic"
+      const delRes = await fetch(`${u}/api/crafted/timeblock-week`, { method: "DELETE" });
+      expect(delRes.status).toBe(200);
+      const delData = (await delRes.json()) as any;
+      expect(delData.config.options.week_variant).toBe("classic");
+      expect(delData.items.some((x: any) => x.slug === "timeblock-week")).toBe(false);
+    } finally {
+      srv.stop(true);
+      mockGw.stop(true);
+      delete process.env.TEST_CRAFT_GW_KEY;
+      await rm(userHome, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

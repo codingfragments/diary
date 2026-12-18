@@ -5,14 +5,16 @@
   month-calendar-rows, week-info, year-weeks, days-in-year, iso-date,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-hub,
   lbl-year-goals, lbl-reading-log, lbl-tv-log,
   lbl-projects, lbl-areas, lbl-notes-index, lbl-templates-index,
+  lbl-crafted-page,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
-  p-pt, p-col, sans, mono, hrule, top-nav, page-footer,
+  p-pt, p-col, sans, mono, hrule, top-nav, page-footer, adaptive-pill-bar,
 )
+#import "../crafted/registry.typ": crafted-pages-enabled
 
 #let year-page(prof, cfg, holidays-by-date: (:), total-pages: 524, available: none) = {
   let pw = p-pt(prof.page.width_pt)
@@ -54,6 +56,7 @@
   )
 
   // Quick-jump index pills (only show enabled sections; Templates pill ONLY when >= 1 template selected!)
+  // Uses adaptive-pill-bar so adding crafted yearly/diary pages cleanly spills into `+N Hub` without shrinking tap targets.
   let opts = cfg.at("options", default: (:))
   let inc = opts.at("include", default: (:))
   let enabled-tpls = opts.at("enabled_templates", default: ())
@@ -65,21 +68,26 @@
   if inc.at("areas", default: true) { pill-items.push(("Areas", lbl-areas())) }
   if inc.at("notes_pool", default: true) { pill-items.push(("Notes", lbl-notes-index())) }
   if enabled-tpls.len() > 0 { pill-items.push(("Templates", lbl-templates-index())) }
+  for item in crafted-pages-enabled(cfg, cadence: "yearly") {
+    pill-items.push((item.pill_label, lbl-crafted-page(item.slug)))
+  }
+  for item in crafted-pages-enabled(cfg, cadence: "diary") {
+    pill-items.push((item.pill_label, lbl-crafted-page(item.slug)))
+  }
 
-  place(top + right, dx: -mr, dy: 103pt,
-    stack(dir: ltr, spacing: 4pt,
-      ..pill-items.map(((lbl, dest)) =>
-        safe-link(dest, available,
-          box(
-            height: 20pt,
-            inset: (x: 6pt),
-            radius: 4.5pt,
-            stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-            align(center + horizon, mono(prof, size: 6.2pt, weight: "bold", color: "ink")[#lbl])
-          )
-        )
-      )
-    )
+  adaptive-pill-bar(
+    prof,
+    pill-items,
+    y: 103pt,
+    dx: -mr,
+    align-right: true,
+    max-w: body-w - 58pt,
+    font-size: 6.2pt,
+    inset-x: 6pt,
+    spacing: 4pt,
+    hub-dest: lbl-hub(),
+    hub-prefix: "Hub",
+    available: available,
   )
 
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))

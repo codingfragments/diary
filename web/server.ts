@@ -60,6 +60,22 @@ import {
   switchTemplateVersion,
 } from "./template-versions.ts";
 import {
+  buildCraftLlmPrompt,
+  buildCraftedValidationContext,
+  craftedItemRelPath,
+  craftedPreviewPageId,
+  deleteCraftedItem,
+  loadCraftedManifest,
+  readCraftedItemSource,
+  sanitizePillLabel,
+  switchCraftedItemVersion,
+  upsertCraftedItemVersion,
+  validateNewCraftSpec,
+  type CraftedItem,
+  type CraftedManifest,
+  type CraftedValidationContext,
+} from "./crafted.ts";
+import {
   SAFE_NAME_RE,
   deleteNamedConfig,
   deleteOrResetProfile,
@@ -542,18 +558,63 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     return records.slice(0, 20);
   }
 
-  function isValidPageType(pageType: string, cfg: PlannerConfig): boolean {
-    if (ALLOWED_PAGE_IDS.has(pageType)) return true;
+  async function getCraftedContext(): Promise<{ manifest: CraftedManifest; ctx: CraftedValidationContext }> {
+    const manifest = await loadCraftedManifest(dataPaths.craftedDir);
+    return { manifest, ctx: buildCraftedValidationContext(manifest) };
+  }
+
+  function mergedTemplateCatalog(manifest: CraftedManifest) {
+    const builtIn = TEMPLATE_CATALOG.map((t) => ({ ...t, crafted: false }));
+    const crafted = manifest.items
+      .filter((it) => it.kind === "page" && it.cadence === "template")
+      .map((it) => ({
+        slug: it.slug,
+        title: it.title,
+        group: it.templateGroup || "Structured",
+        crafted: true,
+      }));
+    return [...builtIn, ...crafted];
+  }
+
+  function isValidPageType(pageType: string, cfg: PlannerConfig, craftedCtx?: CraftedValidationContext): boolean {
+    if (ALLOWED_PAGE_IDS.has(pageType) || pageType === "hub") return true;
+    const extraTemplates = new Set(craftedCtx?.templates || []);
     if (pageType.startsWith("tpl-bare:")) {
-      return ALLOWED_TEMPLATE_SLUGS.has(pageType.slice(9));
+      const s = pageType.slice(9);
+      return ALLOWED_TEMPLATE_SLUGS.has(s) || extraTemplates.has(s);
     }
     if (pageType.startsWith("tpl:")) {
-      return ALLOWED_TEMPLATE_SLUGS.has(pageType.slice(4));
+      const s = pageType.slice(4);
+      return ALLOWED_TEMPLATE_SLUGS.has(s) || extraTemplates.has(s);
     }
     if (pageType.startsWith("custom:")) {
       const slug = pageType.slice(7);
       if (!isValidSlug(slug)) return false;
       return cfg.options.custom_pages.some((c) => c.slug === slug && c.enabled !== false);
+    }
+    if (pageType.startsWith("week-alt:")) {
+      const id = pageType.slice(9);
+      return id === "classic" || (craftedCtx?.alternatives.week || []).includes(id);
+    }
+    if (pageType.startsWith("month-alt:")) {
+      const id = pageType.slice(10);
+      return id === "classic" || (craftedCtx?.alternatives.month || []).includes(id);
+    }
+    if (pageType.startsWith("workday-alt:")) {
+      const id = pageType.slice(12);
+      return ["classic", "deep-work", "cornell", "reflection"].includes(id) || (craftedCtx?.alternatives.workday || []).includes(id);
+    }
+    if (pageType.startsWith("weekend-alt:")) {
+      const id = pageType.slice(12);
+      return ["plans-diary", "open-journal", "same-as-workday"].includes(id) || (craftedCtx?.alternatives.weekend || []).includes(id);
+    }
+    if (pageType.startsWith("notes-alt:") || pageType.startsWith("day-notes-alt:")) {
+      const id = pageType.startsWith("day-notes-alt:") ? pageType.slice(14) : pageType.slice(10);
+      return ["dotted", "lined", "blank"].includes(id) || (craftedCtx?.alternatives.notes || []).includes(id);
+    }
+    if (pageType.startsWith("crafted:")) {
+      const slug = pageType.slice(8);
+      return (craftedCtx?.pages || []).some((p) => p.slug === slug);
     }
     return false;
   }
@@ -736,9 +797,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     signal?: AbortSignal,
     onBeginFinalize?: () => void,
   ): Promise<{ ok: true; build: BuildRecord } | { ok: false; status: number; error: string; log?: string }> {
+    const { manifest: craftedManifest, ctx: craftedCtx } = await getCraftedContext();
     const isTplExport = mode === "templates" || mode === "templates-all";
     const tplSlugs = mode === "templates-all"
-      ? TEMPLATE_CATALOG.map((t) => t.slug)
+      ? mergedTemplateCatalog(craftedManifest).map((t) => t.slug)
       : cfgToUse.options.enabled_templates;
     if (mode === "templates" && tplSlugs.length === 0) {
       return {
@@ -1035,7 +1097,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       return { ok: false, status: 500, error: "Page numbering gap or overflow detected in manifest", log: logs.join("\n") };
     }
     if (mode === "full") {
-      const expectedTotal = computePageBreakdown(cfgToUse).total;
+      const expectedTotal = computePageBreakdown(cfgToUse, craftedCtx).total;
       if (firstManifest.length !== expectedTotal) {
         return {
           ok: false,
@@ -1101,7 +1163,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       // ---------- API: STATE ----------
       if (req.method === "GET" && pathname === "/api/state") {
         await ensureStudioDirs();
-        const [activeCfg, configNames, profileList, builds, requests, feedback, templateOverrides, tplVersions] = await Promise.all([
+        const [activeCfg, configNames, profileList, builds, requests, feedback, templateOverrides, tplVersions, craftedRes] = await Promise.all([
           resolveActiveConfigName(),
           listConfigNames(dataPaths),
           listAllProfiles(dataPaths),
@@ -1110,6 +1172,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           readJsonStore<FeedbackItem[]>(feedbackPath, []),
           listPrivateTemplateOverrides(dataPaths),
           listVersionedTemplates(dataPaths),
+          getCraftedContext(),
         ]);
         const config = await loadNamedConfig(dataPaths, activeCfg);
         const profilesMap: Record<string, Record<string, any>> = {};
@@ -1123,9 +1186,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           profileList,
           templateOverrides,
           templateVersions: tplVersions,
-          breakdown: computePageBreakdown(config),
+          crafted: craftedRes.manifest.items,
+          breakdown: computePageBreakdown(config, craftedRes.ctx),
           pageCatalog: PAGE_CATALOG,
-          templateCatalog: TEMPLATE_CATALOG,
+          templateCatalog: mergedTemplateCatalog(craftedRes.manifest),
           builds,
           requests,
           feedback,
@@ -1162,7 +1226,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           const baseCfg = await loadNamedConfig(dataPaths, sourceName);
           await saveNamedConfig(dataPaths, name, baseCfg);
           await setActiveConfigName(name);
-          return jsonRes({ ok: true, activeConfig: name, configNames: await listConfigNames(dataPaths), config: baseCfg, breakdown: computePageBreakdown(baseCfg) }, 201);
+          const { ctx: craftedCtx } = await getCraftedContext();
+          return jsonRes({ ok: true, activeConfig: name, configNames: await listConfigNames(dataPaths), config: baseCfg, breakdown: computePageBreakdown(baseCfg, craftedCtx) }, 201);
         } finally {
           workspaceBusy = false;
         }
@@ -1179,7 +1244,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           if (!existing.includes(name)) return jsonRes({ error: `Config '${name}' not found` }, 404);
           await setActiveConfigName(name);
           const config = await loadNamedConfig(dataPaths, name);
-          return jsonRes({ ok: true, activeConfig: name, config, breakdown: computePageBreakdown(config) });
+          const { ctx: craftedCtx } = await getCraftedContext();
+          return jsonRes({ ok: true, activeConfig: name, config, breakdown: computePageBreakdown(config, craftedCtx) });
         } finally {
           workspaceBusy = false;
         }
@@ -1198,7 +1264,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           const nextActive = remaining[0] ?? "2027";
           if (activeConfigName === name) await setActiveConfigName(nextActive);
           const config = await loadNamedConfig(dataPaths, await resolveActiveConfigName());
-          return jsonRes({ ok: true, activeConfig: await resolveActiveConfigName(), configNames: remaining, config, breakdown: computePageBreakdown(config) });
+          const { ctx: craftedCtx } = await getCraftedContext();
+          return jsonRes({ ok: true, activeConfig: await resolveActiveConfigName(), configNames: remaining, config, breakdown: computePageBreakdown(config, craftedCtx) });
         } catch (err) {
           return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
         } finally {
@@ -1275,7 +1342,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           return jsonRes({ error: `Unknown profile '${session.profile}'` }, 400);
         }
         const curCfg = await loadConfig();
-        if (!isValidPageType(session.pageType, curCfg)) {
+        const { ctx: craftedCtx } = await getCraftedContext();
+        if (!isValidPageType(session.pageType, curCfg, craftedCtx)) {
           return jsonRes({ error: `Invalid pageType '${session.pageType}'` }, 400);
         }
 
@@ -1394,6 +1462,396 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         } catch (err) {
           return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 404);
         }
+      }
+
+      // ---------- API: CRAFTED PAGES & LAYOUT ALTERNATIVES (LLM-MODE DESIGNER) ----------
+      if (req.method === "GET" && pathname === "/api/crafted") {
+        const { manifest } = await getCraftedContext();
+        return jsonRes({ items: manifest.items });
+      }
+
+      const craftedSrcMatch = pathname.match(/^\/api\/crafted\/([a-z0-9-]+)\/source$/);
+      if (req.method === "GET" && craftedSrcMatch) {
+        const slug = craftedSrcMatch[1]!;
+        const vRaw = url.searchParams.get("version");
+        const ver = vRaw ? Number(vRaw) : undefined;
+        const content = await readCraftedItemSource(dataPaths.craftedDir, slug, Number.isInteger(ver) ? ver : undefined);
+        if (content === null) return jsonRes({ error: `Crafted item '${slug}' not found` }, 404);
+        return jsonRes({ ok: true, slug, version: ver ?? null, content });
+      }
+
+      const craftedVerMatch = pathname.match(/^\/api\/crafted\/([a-z0-9-]+)\/version$/);
+      if (req.method === "PUT" && craftedVerMatch) {
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const slug = craftedVerMatch[1]!;
+          const body = (await req.json()) as { version?: number };
+          const ver = Number(body.version);
+          if (!Number.isInteger(ver) || ver < 1) return jsonRes({ error: "version must be a positive integer" }, 400);
+          const item = await switchCraftedItemVersion(dataPaths.craftedDir, slug, ver);
+          if (!item) return jsonRes({ error: `Version v${ver} not found for '${slug}'` }, 404);
+          const { manifest } = await getCraftedContext();
+          return jsonRes({ ok: true, item, items: manifest.items });
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      const craftedDelMatch = pathname.match(/^\/api\/crafted\/([a-z0-9-]+)$/);
+      if (req.method === "DELETE" && craftedDelMatch) {
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const slug = craftedDelMatch[1]!;
+          const removed = await deleteCraftedItem(dataPaths.craftedDir, slug);
+          if (!removed) return jsonRes({ error: `Crafted item '${slug}' not found` }, 404);
+          // Prune references from the active config so it stays 100% valid
+          const activeName = await resolveActiveConfigName();
+          const cfg = await loadNamedConfig(dataPaths, activeName);
+          let pruned = false;
+          if (removed.kind === "alternative") {
+            if (removed.slot === "week" && cfg.options.week_variant === slug) { cfg.options.week_variant = "classic"; pruned = true; }
+            if (removed.slot === "month" && cfg.options.month_variant === slug) { cfg.options.month_variant = "classic"; pruned = true; }
+            if (removed.slot === "workday" && cfg.options.workday_variant === slug) { cfg.options.workday_variant = "classic"; pruned = true; }
+            if (removed.slot === "weekend" && cfg.options.weekend_variant === slug) { cfg.options.weekend_variant = "plans-diary"; pruned = true; }
+            if (removed.slot === "notes") {
+              if (cfg.options.weekday_notes_style === slug) { cfg.options.weekday_notes_style = "dotted"; pruned = true; }
+              for (const cp of cfg.options.custom_pages) {
+                if (cp.style === slug) { cp.style = "dotted"; pruned = true; }
+              }
+            }
+          } else if (removed.cadence === "template") {
+            const before = cfg.options.enabled_templates.length;
+            cfg.options.enabled_templates = cfg.options.enabled_templates.filter((s) => s !== slug);
+            if (cfg.options.enabled_templates.length !== before) pruned = true;
+          } else {
+            const before = cfg.options.enabled_crafted_pages.length;
+            cfg.options.enabled_crafted_pages = cfg.options.enabled_crafted_pages.filter((s) => s !== slug);
+            if (cfg.options.enabled_crafted_pages.length !== before) pruned = true;
+          }
+          if (pruned) await saveNamedConfig(dataPaths, activeName, cfg);
+          const { manifest, ctx } = await getCraftedContext();
+          return jsonRes({
+            ok: true,
+            deleted: removed,
+            items: manifest.items,
+            templateCatalog: mergedTemplateCatalog(manifest),
+            config: cfg,
+            breakdown: computePageBreakdown(cfg, ctx),
+          });
+        } finally {
+          workspaceBusy = false;
+        }
+      }
+
+      const craftedRefineMatch = pathname.match(/^\/api\/crafted\/([a-z0-9-]+)\/refine$/);
+      if (req.method === "POST" && (pathname === "/api/crafted/craft" || craftedRefineMatch)) {
+        if (!cli.llmEnabled) {
+          return jsonRes(
+            { error: "Crafting new pages and alternatives is only available in LLM mode (--enable-llm)." },
+            403,
+          );
+        }
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Another build or LLM task is already running" }, 409);
+
+        const isRefine = Boolean(craftedRefineMatch);
+        const body = (await req.json()) as Record<string, any>;
+        const { manifest: currentManifest } = await getCraftedContext();
+        const availableProfs = new Set((await listAllProfiles(dataPaths)).map((p) => p.name));
+        const profile = typeof body.profile === "string" && availableProfs.has(body.profile) ? body.profile : "rmpro";
+
+        let targetSpec: {
+          slug: string;
+          kind: "alternative" | "page";
+          slot?: "week" | "month" | "notes" | "workday" | "weekend";
+          cadence?: "template" | "diary" | "yearly" | "quarterly" | "monthly" | "weekly";
+          templateGroup?: "Structured" | "Paper";
+          title: string;
+          pillLabel: string;
+          description: string;
+          prompt: string;
+        };
+
+        let existingItem: CraftedItem | undefined;
+        if (isRefine) {
+          const slug = craftedRefineMatch![1]!;
+          existingItem = currentManifest.items.find((it) => it.slug === slug);
+          if (!existingItem) return jsonRes({ error: `Crafted item '${slug}' not found` }, 404);
+          const prompt = String(body.prompt || "").trim();
+          if (prompt.length < 4) return jsonRes({ error: "Refinement prompt is required" }, 400);
+          targetSpec = {
+            slug: existingItem.slug,
+            kind: existingItem.kind,
+            slot: existingItem.slot,
+            cadence: existingItem.cadence,
+            templateGroup: existingItem.templateGroup,
+            title: typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 64) : existingItem.title,
+            pillLabel:
+              typeof body.pillLabel === "string" && body.pillLabel.trim()
+                ? sanitizePillLabel(body.pillLabel, existingItem.title)
+                : existingItem.pillLabel,
+            description:
+              typeof body.description === "string"
+                ? body.description.trim().slice(0, 160)
+                : existingItem.description,
+            prompt,
+          };
+        } else {
+          const check = validateNewCraftSpec(
+            {
+              slug: body.slug,
+              kind: body.kind,
+              slot: body.slot,
+              cadence: body.cadence,
+              templateGroup: body.templateGroup,
+              title: body.title,
+              pillLabel: body.pillLabel,
+              description: body.description,
+              prompt: body.prompt,
+            },
+            currentManifest,
+          );
+          if (!check.ok) return jsonRes({ error: "Invalid craft request", errors: check.errors }, 400);
+          targetSpec = check.normalized;
+        }
+
+        const useReferenceLayout = body.useReferenceLayout !== false;
+        const autoEnable = body.autoEnable !== false;
+        const previewPageId = craftedPreviewPageId(targetSpec);
+        const run = createLiveRun("llm");
+        workspaceBusy = true;
+
+        (async () => {
+          let terminal: { type: "done"; stage: string; payload: any } | { type: "error"; error: string } = {
+            type: "error",
+            error: "Craft failed unexpectedly",
+          };
+          try {
+            await ensureStudioDirs();
+            const llmCfg = await loadPersistedLlmConfig();
+            const fontFlags = await typstFontFlags();
+            const activeName = await resolveActiveConfigName();
+
+            // Capture before-preview PNG when refining an existing crafted item
+            let beforePreviewUrl: string | null = null;
+            if (isRefine && existingItem) {
+              emitRunEvent(run, { type: "progress", pct: 6, stage: "Capturing Before preview..." });
+              const beforePng = await renderSinglePagePng(profile, previewPageId);
+              if (beforePng.ok) {
+                const bName = `crafted-${targetSpec.slug}-v${existingItem.activeVersion}-before.png`;
+                await writeFile(path.join(previewsDir, bName), beforePng.pngBytes);
+                beforePreviewUrl = `/api/previews/${bName}`;
+              }
+            }
+
+            const nowIso = new Date().toISOString();
+            const prospectiveItem: CraftedItem = existingItem
+              ? { ...existingItem, title: targetSpec.title, pillLabel: targetSpec.pillLabel, description: targetSpec.description }
+              : {
+                  slug: targetSpec.slug,
+                  kind: targetSpec.kind,
+                  slot: targetSpec.slot,
+                  cadence: targetSpec.cadence,
+                  templateGroup: targetSpec.templateGroup,
+                  title: targetSpec.title,
+                  pillLabel: targetSpec.pillLabel,
+                  description: targetSpec.description,
+                  activeVersion: 1,
+                  versions: [],
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+            const prospectiveManifest: CraftedManifest = {
+              schemaVersion: 1,
+              items: existingItem
+                ? currentManifest.items.map((it) => (it.slug === targetSpec.slug ? prospectiveItem : it))
+                : [...currentManifest.items, prospectiveItem],
+            };
+
+            const isTemplate = targetSpec.kind === "page" && targetSpec.cadence === "template";
+            const placeholderStub = isTemplate
+              ? `// Placeholder stub for crafted template '${targetSpec.slug}'\n#let render(prof, f) = {}\n`
+              : `// Placeholder stub for crafted page/alternative '${targetSpec.slug}'\n#let render(prof, cfg, ctx) = {}\n`;
+            const preExistingSource = isRefine
+              ? (await readCraftedItemSource(dataPaths.craftedDir, targetSpec.slug)) ?? placeholderStub
+              : placeholderStub;
+
+            const promptText = buildCraftLlmPrompt({
+              item: targetSpec,
+              userPrompt: targetSpec.prompt,
+              isRefine,
+              useReferenceLayout,
+              previewPageId,
+              profile,
+            });
+
+            let generatedSource: string | null = null;
+            let llmOutput = "";
+
+            await withTypstOverlay(
+              dataPaths,
+              async (wsRoot) => {
+                emitRunEvent(run, {
+                  type: "progress",
+                  pct: 15,
+                  stage: isRefine ? `Refining '${targetSpec.title}' with embedded LLM...` : `Designing '${targetSpec.title}' with embedded LLM...`,
+                });
+                const llmRes = await runLlmRequest(
+                  wsRoot,
+                  promptText,
+                  llmCfg,
+                  {
+                    onLog: (line) => emitRunEvent(run, { type: "log", line }),
+                    onProgress: (pct, stage) => emitRunEvent(run, { type: "progress", pct: Math.min(72, pct), stage }),
+                  },
+                  run.abortController.signal,
+                );
+                llmOutput = llmRes.output;
+                if (llmRes.aborted) {
+                  throw new Error("Craft run cancelled by user");
+                }
+                if (llmRes.exitCode !== 0) {
+                  throw new Error(`Embedded LLM exited with code ${llmRes.exitCode}: ${llmRes.output.slice(-400)}`);
+                }
+
+                const targetAbs = path.join(wsRoot, craftedItemRelPath(targetSpec.slug));
+                let postSource = "";
+                try {
+                  postSource = await readFile(targetAbs, "utf8");
+                } catch {
+                  throw new Error(`Embedded LLM did not write ${craftedItemRelPath(targetSpec.slug)}`);
+                }
+                if (!postSource.trim() || postSource === placeholderStub) {
+                  throw new Error(`Embedded LLM left ${craftedItemRelPath(targetSpec.slug)} unchanged from placeholder`);
+                }
+
+                // Verify Typst compiles cleanly on BOTH manta and rmpro inside the overlay sandbox
+                emitRunEvent(run, { type: "progress", pct: 78, stage: "Verifying Typst compilation (Manta + Paper Pro)..." });
+                const checkProfiles = ["manta", "rmpro"].filter((p) => availableProfs.has(p));
+                if (!checkProfiles.includes(profile)) checkProfiles.push(profile);
+                for (const profName of checkProfiles) {
+                  const checkPdf = path.join(tmpDir, `craft-verify-${targetSpec.slug}-${profName}-${Date.now()}.pdf`);
+                  try {
+                    const comp = await runCmd(
+                      [
+                        "typst",
+                        "compile",
+                        ...fontFlags,
+                        "--input",
+                        `profile=${profName}`,
+                        "--input",
+                        `config=config/${activeName}.yaml`,
+                        "--input",
+                        "mode=page",
+                        "--input",
+                        `page_type=${previewPageId}`,
+                        "planner.typ",
+                        checkPdf,
+                      ],
+                      wsRoot,
+                      60_000,
+                      run.abortController.signal,
+                    );
+                    if (comp.exitCode !== 0) {
+                      throw new Error(`Typst verification failed for '${profName}': ${(comp.stderr || comp.stdout).slice(0, 600)}`);
+                    }
+                    emitRunEvent(run, { type: "log", line: `Verified Typst compile OK on ${profName}` });
+                  } finally {
+                    await rm(checkPdf, { force: true }).catch(() => undefined);
+                  }
+                }
+                generatedSource = postSource;
+              },
+              undefined,
+              {
+                craftedManifestOverride: prospectiveManifest,
+                seedCraftedFiles: { [targetSpec.slug]: preExistingSource },
+              },
+            );
+
+            if (!generatedSource) {
+              throw new Error("Crafted source was not produced");
+            }
+
+            emitRunEvent(run, { type: "progress", pct: 88, stage: "Saving versioned crafted item..." });
+            const savedItem = await upsertCraftedItemVersion(
+              dataPaths.craftedDir,
+              {
+                slug: targetSpec.slug,
+                kind: targetSpec.kind,
+                slot: targetSpec.slot,
+                cadence: targetSpec.cadence,
+                templateGroup: targetSpec.templateGroup,
+                title: targetSpec.title,
+                pillLabel: targetSpec.pillLabel,
+                description: targetSpec.description,
+              },
+              generatedSource,
+              targetSpec.prompt,
+              llmOutput.split("\n").find((l) => l.trim().length > 0) || targetSpec.prompt,
+            );
+
+            // Auto-enable newly crafted item in the active config when requested
+            const cfg = await loadNamedConfig(dataPaths, activeName);
+            if (autoEnable && !isRefine) {
+              if (savedItem.kind === "alternative") {
+                if (savedItem.slot === "week") cfg.options.week_variant = savedItem.slug;
+                else if (savedItem.slot === "month") cfg.options.month_variant = savedItem.slug;
+                else if (savedItem.slot === "workday") cfg.options.workday_variant = savedItem.slug;
+                else if (savedItem.slot === "weekend") cfg.options.weekend_variant = savedItem.slug;
+                else if (savedItem.slot === "notes") cfg.options.weekday_notes_style = savedItem.slug;
+              } else if (savedItem.cadence === "template") {
+                if (!cfg.options.enabled_templates.includes(savedItem.slug)) {
+                  cfg.options.enabled_templates.push(savedItem.slug);
+                }
+              } else {
+                if (!cfg.options.enabled_crafted_pages.includes(savedItem.slug)) {
+                  cfg.options.enabled_crafted_pages.push(savedItem.slug);
+                }
+              }
+              await saveNamedConfig(dataPaths, activeName, cfg);
+            }
+
+            emitRunEvent(run, { type: "progress", pct: 94, stage: "Rendering live preview..." });
+            let afterPreviewUrl: string | null = null;
+            const afterPng = await renderSinglePagePng(profile, previewPageId, cfg);
+            if (afterPng.ok) {
+              const aName = `crafted-${savedItem.slug}-v${savedItem.activeVersion}.png`;
+              await writeFile(path.join(previewsDir, aName), afterPng.pngBytes);
+              afterPreviewUrl = `/api/previews/${aName}`;
+            }
+
+            const { manifest: nextManifest, ctx: nextCtx } = await getCraftedContext();
+            terminal = {
+              type: "done",
+              stage: isRefine ? `Refined '${savedItem.title}' (v${savedItem.activeVersion})` : `Crafted '${savedItem.title}' (v${savedItem.activeVersion})`,
+              payload: {
+                item: savedItem,
+                items: nextManifest.items,
+                templateCatalog: mergedTemplateCatalog(nextManifest),
+                config: cfg,
+                breakdown: computePageBreakdown(cfg, nextCtx),
+                previewPageId,
+                beforePreviewUrl,
+                afterPreviewUrl,
+                output: llmOutput,
+              },
+            };
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            terminal = { type: "error", error: run.abortController.signal.aborted ? "Craft run cancelled" : msg };
+          } finally {
+            workspaceBusy = false;
+          }
+          if (terminal.type === "done") {
+            emitRunEvent(run, { type: "done", pct: 100, stage: terminal.stage, payload: terminal.payload });
+          } else {
+            emitRunEvent(run, { type: "error", error: terminal.error });
+          }
+        })();
+
+        return jsonRes({ runId: run.id, slug: targetSpec.slug, previewPageId }, 202);
       }
 
       // ---------- API: LIVE RUN SSE EVENTS & CANCEL ----------
@@ -1527,7 +1985,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         workspaceBusy = true;
         try {
           const body = await req.json();
-          const check = validateConfig(body);
+          const { ctx: craftedCtx } = await getCraftedContext();
+          const check = validateConfig(body, craftedCtx);
           if (!check.ok) return jsonRes({ error: "Invalid configuration", errors: check.errors }, 400);
           const targetName = url.searchParams.get("name")?.trim() || (await resolveActiveConfigName());
           if (!SAFE_NAME_RE.test(targetName)) return jsonRes({ error: "Invalid config name" }, 400);
@@ -1536,7 +1995,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             ok: true,
             activeConfig: targetName,
             config: check.config,
-            breakdown: computePageBreakdown(check.config),
+            breakdown: computePageBreakdown(check.config, craftedCtx),
           });
         } finally {
           workspaceBusy = false;
@@ -1613,10 +2072,11 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const pageType = body.pageType ?? "day-weekday";
         if (!(await isKnownProfile(profile))) return jsonRes({ error: "Invalid profile" }, 400);
 
+        const { ctx: craftedCtx } = await getCraftedContext();
         let cfgToUse: PlannerConfig;
         let cfgOverride: PlannerConfig | undefined;
         if (body.config !== undefined) {
-          const check = validateConfig(body.config);
+          const check = validateConfig(body.config, craftedCtx);
           if (!check.ok) return jsonRes({ error: "Invalid config for preview", errors: check.errors }, 400);
           cfgToUse = check.config;
           cfgOverride = check.config;
@@ -1624,7 +2084,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           cfgToUse = await loadConfig();
         }
 
-        if (!isValidPageType(pageType, cfgToUse)) {
+        if (!isValidPageType(pageType, cfgToUse, craftedCtx)) {
           return jsonRes({ error: `Invalid pageType: ${pageType}` }, 400);
         }
 
@@ -1666,9 +2126,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           const profiles = [...new Set(requestedProfiles)].filter((p) => knownProfs.has(p));
           if (profiles.length === 0) return jsonRes({ error: `Select at least one valid profile (${[...knownProfs].join(", ")})` }, 400);
 
+          const { ctx: craftedCtx } = await getCraftedContext();
           let cfgToUse: PlannerConfig;
           if (body.config !== undefined) {
-            const check = validateConfig(body.config);
+            const check = validateConfig(body.config, craftedCtx);
             if (!check.ok) return jsonRes({ error: "Invalid config", errors: check.errors }, 400);
             cfgToUse = check.config;
           } else {
@@ -1763,7 +2224,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           return jsonRes({ error: "title and prompt are required" }, 400);
         }
         const cfg = await loadConfig();
-        if (kind === "change" && !isValidPageType(targetPage, cfg)) {
+        const { ctx: craftedCtx } = await getCraftedContext();
+        if (kind === "change" && !isValidPageType(targetPage, cfg, craftedCtx)) {
           return jsonRes({ error: `Unknown targetPage '${targetPage}'` }, 400);
         }
         if (kind === "new_page" && !isValidSlug(targetPage.replace(/^custom:/, ""))) {
@@ -1899,7 +2361,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
               let beforePreviewUrl = currentReq.beforePreviewUrl;
               const cfgBefore = await loadConfig();
-              if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore)) {
+              const { ctx: craftedCtxBefore } = await getCraftedContext();
+              if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore, craftedCtxBefore)) {
                 emitRunEvent(run, { type: "progress", pct: 15, stage: "Rendering Before preview..." });
                 const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
                 if (beforePng.ok) {
@@ -2053,15 +2516,16 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 });
 
                 const cfgAfter = await loadConfig().catch(() => cfgBefore);
+                const { ctx: craftedCtxAfter } = await getCraftedContext();
                 const targetToRender =
                   currentReq.kind === "new_page"
                     ? (() => {
                         const exact = currentReq.targetPage.startsWith("custom:")
                           ? currentReq.targetPage
                           : `custom:${currentReq.targetPage}`;
-                        return isValidPageType(exact, cfgAfter) ? exact : null;
+                        return isValidPageType(exact, cfgAfter, craftedCtxAfter) ? exact : null;
                       })()
-                    : isValidPageType(currentReq.targetPage, cfgAfter)
+                    : isValidPageType(currentReq.targetPage, cfgAfter, craftedCtxAfter)
                       ? currentReq.targetPage
                       : null;
 

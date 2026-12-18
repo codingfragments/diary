@@ -31,7 +31,14 @@
 #let lbl-month-review(year, month) = "month-review-" + str(year) + "-" + pad2(month)
 
 #let lbl-templates-index() = "templates"
+#let lbl-templates-index-page(n) = if n <= 1 { "templates" } else { "templates-" + str(n) }
 #let lbl-template(slug) = "template-" + slug
+
+#let lbl-hub() = "hub"
+#let lbl-crafted-page(slug) = "crafted-" + slug
+#let lbl-crafted-quarter(slug, year, q) = "crafted-" + slug + "-" + str(year) + "-Q" + str(q)
+#let lbl-crafted-month(slug, year, month) = "crafted-" + slug + "-" + str(year) + "-" + pad2(month)
+#let lbl-crafted-week(slug, iso-year, iso-week) = "crafted-" + slug + "-" + str(iso-year) + "-W" + pad2(iso-week)
 
 // Stamp a page's semantic label and emit a queryable manifest marker.
 // Extract manifest with: typst query planner.typ "<planner-page>"

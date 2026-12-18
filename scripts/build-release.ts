@@ -131,7 +131,7 @@ async function main() {
   }
 
   // Copy immutable runtime assets into share/cf-diary/
-  for (const dir of ["assets/fonts", "lib", "pages", "profiles", "web/public"]) {
+  for (const dir of ["assets/fonts", "crafted", "lib", "pages", "profiles", "web/public"]) {
     await cp(path.join(repoRoot, dir), path.join(shareDir, dir), { recursive: true });
   }
   await mkdir(path.join(shareDir, "config"), { recursive: true });

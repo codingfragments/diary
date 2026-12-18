@@ -5,15 +5,16 @@
 //   --input mode=sampler|full|page|templates
 //   --input page_type=year|year-goals|reading-log|tv-log|quarter-1|month-jan|month-habits|...|tpl:<slug>|tpl-bare:<slug>
 
-#import "lib/calendar.typ": pad2, week-info, year-weeks, holidays-map
+#import "lib/calendar.typ": MONTH_NAMES, MONTH_SHORT, pad2, week-info, year-weeks, holidays-map
 #import "lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-custom,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-custom, lbl-hub,
   lbl-year-goals, lbl-reading-log, lbl-tv-log, lbl-quarter,
   lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
   lbl-projects, lbl-project, lbl-project-note,
   lbl-areas, lbl-area, lbl-area-note,
   lbl-notes-index, lbl-notes-pool,
-  lbl-templates-index, lbl-template,
+  lbl-templates-index, lbl-templates-index-page, lbl-template,
+  lbl-crafted-page, lbl-crafted-quarter, lbl-crafted-month, lbl-crafted-week,
 )
 #import "pages/year.typ": year-page
 #import "pages/month.typ": month-page
@@ -26,7 +27,15 @@
   year-goals-page, reading-log-page, tv-log-page, quarter-page,
   month-habits-page, month-fitness-page, month-gratitude-page, month-review-page,
 )
-#import "pages/templates.typ": TEMPLATE_CATALOG, template-meta, templates-index-page, template-page
+#import "pages/templates.typ": (
+  TEMPLATE_CATALOG, ALL_TEMPLATES, template-meta, templates-index-page-count,
+  templates-index-page, template-page,
+)
+#import "pages/hub.typ": hub-page, crafted-host-page
+#import "crafted/registry.typ": (
+  CRAFTED_ALTERNATIVES, CRAFTED_TEMPLATES, CRAFTED_PAGES,
+  crafted-alt-meta, crafted-page-meta, crafted-pages-enabled,
+)
 
 #let profile-name = sys.inputs.at("profile", default: "rmpro")
 #let config-path = sys.inputs.at("config", default: "config/2027.yaml")
@@ -41,12 +50,16 @@
 #assert(week-start in ("monday", "sunday"), message: "week_start must be 'monday' or 'sunday' (got '" + str(week-start) + "')")
 
 #let opts = cfg.at("options", default: (:))
+#let week-variant = opts.at("week_variant", default: "classic")
+#let month-variant = opts.at("month_variant", default: "classic")
 #let workday-variant = opts.at("workday_variant", default: "classic")
 #let weekend-variant = opts.at("weekend_variant", default: if opts.at("weekend_lighter", default: true) { "plans-diary" } else { "same-as-workday" })
 #let weekday-notes-style = opts.at("weekday_notes_style", default: "dotted")
-#assert(workday-variant in ("classic", "deep-work", "cornell", "reflection"), message: "Invalid workday_variant: " + str(workday-variant))
-#assert(weekend-variant in ("plans-diary", "open-journal", "same-as-workday"), message: "Invalid weekend_variant: " + str(weekend-variant))
-#assert(weekday-notes-style in ("dotted", "lined", "blank"), message: "Invalid weekday_notes_style: " + str(weekday-notes-style))
+#assert(week-variant == "classic" or crafted-alt-meta("week", week-variant) != none, message: "Invalid week_variant: " + str(week-variant))
+#assert(month-variant == "classic" or crafted-alt-meta("month", month-variant) != none, message: "Invalid month_variant: " + str(month-variant))
+#assert(workday-variant in ("classic", "deep-work", "cornell", "reflection") or crafted-alt-meta("workday", workday-variant) != none, message: "Invalid workday_variant: " + str(workday-variant))
+#assert(weekend-variant in ("plans-diary", "open-journal", "same-as-workday") or crafted-alt-meta("weekend", weekend-variant) != none, message: "Invalid weekend_variant: " + str(weekend-variant))
+#assert(weekday-notes-style in ("dotted", "lined", "blank") or crafted-alt-meta("notes", weekday-notes-style) != none, message: "Invalid weekday_notes_style: " + str(weekday-notes-style))
 
 #let inc = opts.at("include", default: (:))
 #let inc-year = inc.at("year", default: true)
@@ -67,6 +80,16 @@
 #let weekday-notes-on = opts.at("weekday_notes_page", default: false)
 #let custom-pages = opts.at("custom_pages", default: ()).filter(c => c.at("enabled", default: true))
 #let enabled-templates = opts.at("enabled_templates", default: ())
+#let crafted-yearly = crafted-pages-enabled(cfg, cadence: "yearly")
+#let crafted-diary = crafted-pages-enabled(cfg, cadence: "diary")
+#let crafted-quarterly = crafted-pages-enabled(cfg, cadence: "quarterly")
+#let crafted-monthly = crafted-pages-enabled(cfg, cadence: "monthly")
+#let crafted-weekly = crafted-pages-enabled(cfg, cadence: "weekly")
+#let has-any-crafted-pages = (
+  crafted-yearly.len() + crafted-diary.len() + crafted-quarterly.len() + crafted-monthly.len() + crafted-weekly.len()
+) > 0
+#let needs-hub = has-any-crafted-pages
+#let tpl-index-pages-n = if enabled-templates.len() > 0 { templates-index-page-count(enabled-templates.len()) } else { 0 }
 
 // Validate enabled_templates slugs eagerly
 #for slug in enabled-templates {
@@ -89,16 +112,21 @@
 #assert(area-notes-n <= 4, message: "areas.notes_per_item must be <= 4 (got " + str(area-notes-n) + ")")
 #for cp in custom-pages {
   let st = cp.at("style", default: "dotted")
-  assert(st in ("dotted", "lined", "blank"), message: "Invalid custom page style '" + str(st) + "' for slug '" + str(cp.slug) + "' (expected dotted, lined, or blank)")
+  assert(
+    st in ("dotted", "lined", "blank") or crafted-alt-meta("notes", st) != none,
+    message: "Invalid custom page style '" + str(st) + "' for slug '" + str(cp.slug) + "'",
+  )
 }
 
 // Exact dynamically computed full-build label list (preserves page order invariants)
 #let full-labels = {
   let out = ()
   if inc-year { out.push(lbl-year(year)) }
+  if needs-hub { out.push(lbl-hub()) }
   if inc-year-goals { out.push(lbl-year-goals(year)) }
   if inc-reading-log { out.push(lbl-reading-log(year)) }
   if inc-tv-log { out.push(lbl-tv-log(year)) }
+  for item in crafted-yearly { out.push(lbl-crafted-page(item.slug)) }
   if inc-projects and proj-list.len() > 0 {
     out.push(lbl-projects())
     for sl in proj-list {
@@ -119,15 +147,19 @@
   }
   for m in range(1, 13) {
     if inc-quarters and calc.rem(m - 1, 3) == 0 {
-      out.push(lbl-quarter(year, calc.quo(m - 1, 3) + 1))
+      let q = calc.quo(m - 1, 3) + 1
+      out.push(lbl-quarter(year, q))
+      for item in crafted-quarterly { out.push(lbl-crafted-quarter(item.slug, year, q)) }
     }
     if inc-months { out.push(lbl-month(year, m)) }
     if inc-month-habits { out.push(lbl-month-habits(year, m)) }
     if inc-month-fitness { out.push(lbl-month-fitness(year, m)) }
     if inc-month-gratitude { out.push(lbl-month-gratitude(year, m)) }
+    for item in crafted-monthly { out.push(lbl-crafted-month(item.slug, year, m)) }
     for wk in all-weeks {
       if wk.owner_month == m {
         if inc-weeks { out.push(lbl-week(wk.iso_year, wk.iso_week)) }
+        for item in crafted-weekly { out.push(lbl-crafted-week(item.slug, wk.iso_year, wk.iso_week)) }
         if inc-days {
           for d in wk.in_year_days {
             out.push(lbl-day(d))
@@ -147,9 +179,14 @@
   for cp in custom-pages {
     out.push(lbl-custom(cp.slug))
   }
+  for item in crafted-diary {
+    out.push(lbl-crafted-page(item.slug))
+  }
   // Dedicated Templates section: ONLY rendered when >= 1 template is selected!
   if enabled-templates.len() > 0 {
-    out.push(lbl-templates-index())
+    for p in range(1, tpl-index-pages-n + 1) {
+      out.push(lbl-templates-index-page(p))
+    }
     for slug in enabled-templates {
       out.push(lbl-template(slug))
     }
@@ -295,6 +332,108 @@
   )
 }
 
+// Crafted page host emitters (yearly, diary, quarterly, monthly, weekly)
+#let emit-crafted-standalone(meta, available) = {
+  let id = lbl-crafted-page(meta.slug)
+  let is-yearly = meta.cadence == "yearly"
+  crafted-host-page(
+    prof,
+    cfg,
+    meta,
+    id,
+    kicker: if is-yearly { "Yearly · " + str(year) } else { "Diary · Custom" },
+    title: meta.title,
+    subtitle: if meta.at("description", default: "") != "" { meta.description } else { str(year) },
+    back-label: if is-yearly { lbl-year(year) } else { lbl-notes-index() },
+    back-title: if is-yearly { str(year) } else { "Notes" },
+    crumbs: ((str(year), lbl-year(year)), (meta.title, id)),
+    right-counter: if is-yearly { "Yearly" } else { "Diary" },
+    active-nav: if is-yearly { "year" } else { "notes" },
+    available: available,
+  )
+}
+
+#let emit-crafted-quarter(meta, q, available) = {
+  let id = lbl-crafted-quarter(meta.slug, year, q)
+  let prev-q = if q > 1 { lbl-crafted-quarter(meta.slug, year, q - 1) } else { none }
+  let next-q = if q < 4 { lbl-crafted-quarter(meta.slug, year, q + 1) } else { none }
+  crafted-host-page(
+    prof,
+    cfg,
+    meta,
+    id,
+    kicker: "Quarterly · Q" + str(q) + " " + str(year),
+    title: meta.title + " · Q" + str(q),
+    subtitle: str(year) + " · QUARTER " + str(q),
+    back-label: lbl-quarter(year, q),
+    back-title: "Q" + str(q),
+    prev-lbl: prev-q,
+    next-lbl: next-q,
+    crumbs: ((str(year), lbl-year(year)), ("Q" + str(q), lbl-quarter(year, q)), (meta.pill_label, id)),
+    right-counter: "Q" + str(q) + " / 4",
+    active-nav: "year",
+    active-month: (q - 1) * 3 + 1,
+    ctx-extra: (quarter: q),
+    available: available,
+  )
+}
+
+#let emit-crafted-month(meta, m, available) = {
+  let id = lbl-crafted-month(meta.slug, year, m)
+  let prev-m = if m > 1 { lbl-crafted-month(meta.slug, year, m - 1) } else { none }
+  let next-m = if m < 12 { lbl-crafted-month(meta.slug, year, m + 1) } else { none }
+  crafted-host-page(
+    prof,
+    cfg,
+    meta,
+    id,
+    kicker: "Monthly · " + MONTH_NAMES.at(m - 1) + " " + str(year),
+    title: meta.title + " · " + MONTH_SHORT.at(m - 1),
+    subtitle: upper(MONTH_NAMES.at(m - 1)) + " " + str(year),
+    back-label: lbl-month(year, m),
+    back-title: MONTH_SHORT.at(m - 1),
+    prev-lbl: prev-m,
+    next-lbl: next-m,
+    crumbs: ((str(year), lbl-year(year)), (MONTH_NAMES.at(m - 1), lbl-month(year, m)), (meta.pill_label, id)),
+    right-counter: pad2(m) + " / 12",
+    active-nav: "month",
+    active-month: m,
+    ctx-extra: (month: m, month_name: MONTH_NAMES.at(m - 1)),
+    available: available,
+  )
+}
+
+#let emit-crafted-week(meta, wk, prev-w-meta: none, next-w-meta: none, available: none) = {
+  let id = lbl-crafted-week(meta.slug, wk.iso_year, wk.iso_week)
+  let wlbl = lbl-week(wk.iso_year, wk.iso_week)
+  let a = wk.at("start", default: wk.monday)
+  let b = wk.at("end", default: wk.sunday)
+  let owner-m = wk.at("owner_month", default: if a.year() < year { 1 } else { a.month() })
+  let prev-id = if prev-w-meta != none { lbl-crafted-week(meta.slug, prev-w-meta.iso_year, prev-w-meta.iso_week) } else { none }
+  let next-id = if next-w-meta != none { lbl-crafted-week(meta.slug, next-w-meta.iso_year, next-w-meta.iso_week) } else { none }
+  crafted-host-page(
+    prof,
+    cfg,
+    meta,
+    id,
+    kicker: "Weekly · W" + pad2(wk.iso_week) + " " + str(year),
+    title: meta.title + " · W" + pad2(wk.iso_week),
+    subtitle: pad2(a.day()) + " " + MONTH_SHORT.at(a.month() - 1) + " – " + pad2(b.day()) + " " + MONTH_SHORT.at(b.month() - 1),
+    back-label: wlbl,
+    back-title: "W" + pad2(wk.iso_week),
+    prev-lbl: prev-id,
+    next-lbl: next-id,
+    crumbs: ((str(year), lbl-year(year)), ("W" + pad2(wk.iso_week), wlbl), (meta.pill_label, id)),
+    right-counter: "W" + pad2(wk.iso_week),
+    active-nav: "week",
+    active-month: owner-m,
+    active-week-lbl: wlbl,
+    active-week-num: wk.iso_week,
+    ctx-extra: (week: wk, owner_month: owner-m),
+    available: available,
+  )
+}
+
 // Render a sequence of content pages separated cleanly by pagebreak()
 #let join-pages(pages) = {
   for (i, pg) in pages.enumerate() {
@@ -316,8 +455,8 @@
   assert(enabled-templates.len() > 0, message: "No templates are enabled in options.enabled_templates for headerless template export.")
   join-pages(enabled-templates.map(slug => template-page(prof, cfg, slug, headerless: true, available: ())))
 } else if build-mode == "templates-all" {
-  // Standalone headerless export of ALL 18 built-in templates regardless of enabled_templates
-  join-pages(TEMPLATE_CATALOG.map(t => template-page(prof, cfg, t.slug, headerless: true, available: ())))
+  // Standalone headerless export of ALL templates (built-in + crafted) regardless of enabled_templates
+  join-pages(ALL_TEMPLATES.map(t => template-page(prof, cfg, t.slug, headerless: true, available: ())))
 } else if build-mode == "page" {
   // Single-page fast preview for Diary Studio web app
   let pair = sample-weekend-pair(year)
@@ -402,9 +541,43 @@
     let hit = pool-list.filter(x => x.style == "blank")
     let item = if hit.len() > 0 { hit.at(0) } else { (num: 1, style: "blank", tag: "BLK") }
     emit-pool-note(item, empty-avail, total-override: if pool-list.len() > 0 { pool-list.len() } else { 1 })
+  } else if single-page-type == "hub" {
+    hub-page(prof, cfg, available: empty-avail)
   } else if single-page-type == "templates-index" {
-    let preview-slugs = if enabled-templates.len() > 0 { enabled-templates } else { TEMPLATE_CATALOG.map(t => t.slug) }
-    templates-index-page(prof, cfg, preview-slugs, available: empty-avail)
+    let preview-slugs = if enabled-templates.len() > 0 { enabled-templates } else { ALL_TEMPLATES.map(t => t.slug) }
+    templates-index-page(prof, cfg, preview-slugs, page-num: 1, total-index-pages: templates-index-page-count(preview-slugs.len()), available: empty-avail)
+  } else if single-page-type.starts-with("week-alt:") {
+    let vid = single-page-type.slice(9)
+    week-page(prof, cfg, w02, holidays-by-date: hols, variant-override: vid, available: empty-avail)
+  } else if single-page-type.starts-with("month-alt:") {
+    let vid = single-page-type.slice(10)
+    month-page(prof, cfg, 1, holidays-by-date: hols, variant-override: vid, available: empty-avail)
+  } else if single-page-type.starts-with("workday-alt:") {
+    let vid = single-page-type.slice(12)
+    day-page(prof, cfg, d-fri, holidays-by-date: hols, variant-override: vid, available: empty-avail)
+  } else if single-page-type.starts-with("weekend-alt:") {
+    let vid = single-page-type.slice(12)
+    day-page(prof, cfg, d-sat, holidays-by-date: hols, variant-override: vid, available: empty-avail)
+  } else if single-page-type.starts-with("notes-alt:") {
+    let vid = single-page-type.slice(10)
+    let item = (num: 1, style: vid, tag: "ALT")
+    emit-pool-note(item, empty-avail, total-override: if pool-list.len() > 0 { pool-list.len() } else { 1 })
+  } else if single-page-type.starts-with("day-notes-alt:") {
+    let vid = single-page-type.slice(14)
+    day-notes-page(prof, cfg, d-fri, holidays-by-date: hols, style-override: vid, available: empty-avail)
+  } else if single-page-type.starts-with("crafted:") {
+    let slug = single-page-type.slice(8)
+    let meta = crafted-page-meta(slug)
+    assert(meta != none, message: "Unknown crafted page slug: " + slug)
+    if meta.cadence == "quarterly" {
+      emit-crafted-quarter(meta, 1, empty-avail)
+    } else if meta.cadence == "monthly" {
+      emit-crafted-month(meta, 1, empty-avail)
+    } else if meta.cadence == "weekly" {
+      emit-crafted-week(meta, w02, available: empty-avail)
+    } else {
+      emit-crafted-standalone(meta, empty-avail)
+    }
   } else if single-page-type.starts-with("tpl-bare:") {
     let slug = single-page-type.slice(9)
     assert(template-meta(slug) != none, message: "Unknown template slug: " + slug)
@@ -436,10 +609,15 @@
 
   let avail = ()
   if inc-year { avail.push(lbl-year(year)) }
+  if needs-hub { avail.push(lbl-hub()) }
   if inc-year-goals { avail.push(lbl-year-goals(year)) }
   if inc-reading-log { avail.push(lbl-reading-log(year)) }
   if inc-tv-log { avail.push(lbl-tv-log(year)) }
-  if inc-quarters { avail.push(lbl-quarter(year, 1)) }
+  for item in crafted-yearly { avail.push(lbl-crafted-page(item.slug)) }
+  if inc-quarters {
+    avail.push(lbl-quarter(year, 1))
+    for item in crafted-quarterly { avail.push(lbl-crafted-quarter(item.slug, year, 1)) }
+  }
   if inc-projects and p1 != none {
     avail.push(lbl-projects())
     avail.push(lbl-project(p1.slug))
@@ -453,8 +631,10 @@
   if inc-month-habits { avail.push(lbl-month-habits(year, 1)) }
   if inc-month-fitness { avail.push(lbl-month-fitness(year, 1)) }
   if inc-month-gratitude { avail.push(lbl-month-gratitude(year, 1)) }
+  for item in crafted-monthly { avail.push(lbl-crafted-month(item.slug, year, 1)) }
   if inc-month-review { avail.push(lbl-month-review(year, 1)) }
   if inc-weeks { avail.push(lbl-week(w02.iso_year, w02.iso_week)) }
+  for item in crafted-weekly { avail.push(lbl-crafted-week(item.slug, w02.iso_year, w02.iso_week)) }
   if inc-days {
     avail.push(lbl-day(d-fri))
     if weekday-notes-on { avail.push(lbl-day-notes(d-fri)) }
@@ -465,17 +645,23 @@
     avail.push(lbl-notes-pool(lined-pool.num))
   }
   for cp in custom-pages { avail.push(lbl-custom(cp.slug)) }
+  for item in crafted-diary { avail.push(lbl-crafted-page(item.slug)) }
   if enabled-templates.len() > 0 {
-    avail.push(lbl-templates-index())
+    for p in range(1, tpl-index-pages-n + 1) { avail.push(lbl-templates-index-page(p)) }
     for slug in enabled-templates { avail.push(lbl-template(slug)) }
   }
 
   let pages = ()
   if inc-year { pages.push(year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: avail)) }
+  if needs-hub { pages.push(hub-page(prof, cfg, available: avail)) }
   if inc-year-goals { pages.push(year-goals-page(prof, cfg, available: avail)) }
   if inc-reading-log { pages.push(reading-log-page(prof, cfg, available: avail)) }
   if inc-tv-log { pages.push(tv-log-page(prof, cfg, available: avail)) }
-  if inc-quarters { pages.push(quarter-page(prof, cfg, 1, available: avail)) }
+  for item in crafted-yearly { pages.push(emit-crafted-standalone(item, avail)) }
+  if inc-quarters {
+    pages.push(quarter-page(prof, cfg, 1, available: avail))
+    for item in crafted-quarterly { pages.push(emit-crafted-quarter(item, 1, avail)) }
+  }
   if inc-projects and p1 != none {
     pages.push(projects-index-page(prof, cfg, available: avail))
     pages.push(project-page(prof, cfg, p1, available: avail))
@@ -489,7 +675,9 @@
   if inc-month-habits { pages.push(month-habits-page(prof, cfg, 1, available: avail)) }
   if inc-month-fitness { pages.push(month-fitness-page(prof, cfg, 1, available: avail)) }
   if inc-month-gratitude { pages.push(month-gratitude-page(prof, cfg, 1, available: avail)) }
+  for item in crafted-monthly { pages.push(emit-crafted-month(item, 1, avail)) }
   if inc-weeks { pages.push(week-page(prof, cfg, w02, holidays-by-date: hols, available: avail)) }
+  for item in crafted-weekly { pages.push(emit-crafted-week(item, w02, available: avail)) }
   if inc-days {
     pages.push(day-page(prof, cfg, d-fri, holidays-by-date: hols, available: avail))
     if weekday-notes-on {
@@ -505,8 +693,13 @@
   for cp in custom-pages {
     pages.push(emit-custom-page(cp, avail))
   }
+  for item in crafted-diary {
+    pages.push(emit-crafted-standalone(item, avail))
+  }
   if enabled-templates.len() > 0 {
-    pages.push(templates-index-page(prof, cfg, enabled-templates, available: avail))
+    for p in range(1, tpl-index-pages-n + 1) {
+      pages.push(templates-index-page(prof, cfg, enabled-templates, page-num: p, total-index-pages: tpl-index-pages-n, available: avail))
+    }
     for slug in enabled-templates {
       pages.push(template-page(prof, cfg, slug, headerless: false, available: avail))
     }
@@ -527,9 +720,11 @@
   if inc-year {
     pages.push(year-page(prof, cfg, holidays-by-date: hols, total-pages: total-pages, available: link-avail))
   }
+  if needs-hub { pages.push(hub-page(prof, cfg, available: link-avail)) }
   if inc-year-goals { pages.push(year-goals-page(prof, cfg, available: link-avail)) }
   if inc-reading-log { pages.push(reading-log-page(prof, cfg, available: link-avail)) }
   if inc-tv-log { pages.push(tv-log-page(prof, cfg, available: link-avail)) }
+  for item in crafted-yearly { pages.push(emit-crafted-standalone(item, link-avail)) }
   if inc-projects and proj-list.len() > 0 {
     pages.push(projects-index-page(prof, cfg, available: link-avail))
     for sl in proj-list {
@@ -550,7 +745,9 @@
   }
   for m in range(1, 13) {
     if inc-quarters and calc.rem(m - 1, 3) == 0 {
-      pages.push(quarter-page(prof, cfg, calc.quo(m - 1, 3) + 1, available: link-avail))
+      let q = calc.quo(m - 1, 3) + 1
+      pages.push(quarter-page(prof, cfg, q, available: link-avail))
+      for item in crafted-quarterly { pages.push(emit-crafted-quarter(item, q, link-avail)) }
     }
     if inc-months {
       pages.push(month-page(prof, cfg, m, holidays-by-date: hols, available: link-avail))
@@ -558,18 +755,18 @@
     if inc-month-habits { pages.push(month-habits-page(prof, cfg, m, available: link-avail)) }
     if inc-month-fitness { pages.push(month-fitness-page(prof, cfg, m, available: link-avail)) }
     if inc-month-gratitude { pages.push(month-gratitude-page(prof, cfg, m, available: link-avail)) }
+    for item in crafted-monthly { pages.push(emit-crafted-month(item, m, link-avail)) }
     for (wi, wk) in all-weeks.enumerate() {
       if wk.owner_month == m {
+        let prev-w-meta = if wi > 0 { all-weeks.at(wi - 1) } else { none }
+        let next-w-meta = if wi + 1 < all-weeks.len() { all-weeks.at(wi + 1) } else { none }
         if inc-weeks {
-          let prev-w = if wi > 0 {
-            let pw = all-weeks.at(wi - 1)
-            lbl-week(pw.iso_year, pw.iso_week)
-          } else { none }
-          let next-w = if wi + 1 < all-weeks.len() {
-            let nw = all-weeks.at(wi + 1)
-            lbl-week(nw.iso_year, nw.iso_week)
-          } else { none }
+          let prev-w = if prev-w-meta != none { lbl-week(prev-w-meta.iso_year, prev-w-meta.iso_week) } else { none }
+          let next-w = if next-w-meta != none { lbl-week(next-w-meta.iso_year, next-w-meta.iso_week) } else { none }
           pages.push(week-page(prof, cfg, wk, prev-week-lbl: prev-w, next-week-lbl: next-w, holidays-by-date: hols, available: link-avail))
+        }
+        for item in crafted-weekly {
+          pages.push(emit-crafted-week(item, wk, prev-w-meta: prev-w-meta, next-w-meta: next-w-meta, available: link-avail))
         }
         if inc-days {
           for d in wk.in_year_days {
@@ -594,9 +791,14 @@
   for cp in custom-pages {
     pages.push(emit-custom-page(cp, link-avail))
   }
+  for item in crafted-diary {
+    pages.push(emit-crafted-standalone(item, link-avail))
+  }
   // Dedicated Templates section: ONLY rendered when >= 1 template is selected!
   if enabled-templates.len() > 0 {
-    pages.push(templates-index-page(prof, cfg, enabled-templates, available: link-avail))
+    for p in range(1, tpl-index-pages-n + 1) {
+      pages.push(templates-index-page(prof, cfg, enabled-templates, page-num: p, total-index-pages: tpl-index-pages-n, available: link-avail))
+    }
     for slug in enabled-templates {
       pages.push(template-page(prof, cfg, slug, headerless: false, available: link-avail))
     }

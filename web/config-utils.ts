@@ -14,7 +14,7 @@ export interface AreaItem {
 export interface CustomPageItem {
   slug: string;
   title: string;
-  style: "dotted" | "lined" | "blank";
+  style: string;
   enabled?: boolean;
 }
 
@@ -41,10 +41,12 @@ export interface PlannerConfig {
   include_2026_w53: boolean;
   options: {
     weekday_notes_page: boolean;
-    weekday_notes_style: DailyNotesStyle;
+    weekday_notes_style: string;
     weekend_lighter: boolean;
-    workday_variant: WorkdayVariant;
-    weekend_variant: WeekendVariant;
+    week_variant: string;
+    month_variant: string;
+    workday_variant: string;
+    weekend_variant: string;
     holiday_regions: string[];
     include: {
       year: boolean;
@@ -64,6 +66,7 @@ export interface PlannerConfig {
       notes_pool: boolean;
     };
     enabled_templates: string[];
+    enabled_crafted_pages: string[];
     custom_pages: CustomPageItem[];
   };
   holidays: HolidayItem[];
@@ -106,8 +109,21 @@ export interface PageBreakdown {
   weekday_notes: number;
   notes_pool: number;
   custom_pages: number;
+  crafted_pages: number;
+  hub: number;
   templates_section: number;
   total: number;
+}
+
+export interface CraftedConfigContext {
+  alternatives?: Partial<Record<"week" | "month" | "notes" | "workday" | "weekend", string[]>>;
+  templates?: string[];
+  pages?: Array<{ slug: string; cadence: string }>;
+}
+
+export function templatesIndexPageCount(enabledCount: number): number {
+  if (enabledCount <= 0) return 0;
+  return enabledCount <= 30 ? 1 : Math.ceil(enabledCount / 24);
 }
 
 export const TEMPLATE_CATALOG = [
@@ -187,6 +203,8 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
       weekday_notes_page: opts.weekday_notes_page ?? false,
       weekday_notes_style: opts.weekday_notes_style ?? "dotted",
       weekend_lighter: weekendVariant !== "same-as-workday",
+      week_variant: opts.week_variant ?? "classic",
+      month_variant: opts.month_variant ?? "classic",
       workday_variant: opts.workday_variant ?? "classic",
       weekend_variant: weekendVariant,
       holiday_regions: Array.isArray(opts.holiday_regions) ? [...opts.holiday_regions] : ["DE-NRW", "US"],
@@ -209,6 +227,9 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
       },
       enabled_templates: Array.isArray(opts.enabled_templates)
         ? opts.enabled_templates.filter((s: unknown): s is string => typeof s === "string")
+        : [],
+      enabled_crafted_pages: Array.isArray(opts.enabled_crafted_pages)
+        ? opts.enabled_crafted_pages.filter((s: unknown): s is string => typeof s === "string")
         : [],
       custom_pages: Array.isArray(opts.custom_pages)
         ? opts.custom_pages.map((c: any) => ({
@@ -271,7 +292,7 @@ function countWeekdaysAndWeekends(year: number, weekStart: "monday" | "sunday"):
   return { weekdays, weekends, weeks };
 }
 
-export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
+export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: CraftedConfigContext): PageBreakdown {
   const cfg = normalizeConfig(rawCfg);
   const inc = cfg.options.include;
   const ws = cfg.week_start === "sunday" ? "sunday" : "monday";
@@ -314,10 +335,22 @@ export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
 
   const customPages = cfg.options.custom_pages.filter((c) => c.enabled !== false).length;
   const enabledTplCount = cfg.options.enabled_templates.length;
-  const templatesSectionPages = enabledTplCount > 0 ? 1 + enabledTplCount : 0;
+  const templatesSectionPages = enabledTplCount > 0 ? templatesIndexPageCount(enabledTplCount) + enabledTplCount : 0;
+
+  let craftedPagesCount = 0;
+  const enabledCraftedSlugs = new Set(cfg.options.enabled_crafted_pages || []);
+  for (const cp of craftedCtx?.pages || []) {
+    if (!enabledCraftedSlugs.has(cp.slug)) continue;
+    if (cp.cadence === "yearly" || cp.cadence === "diary") craftedPagesCount += 1;
+    else if (cp.cadence === "quarterly" && inc.quarters) craftedPagesCount += 4;
+    else if (cp.cadence === "monthly") craftedPagesCount += 12;
+    else if (cp.cadence === "weekly") craftedPagesCount += weeks;
+  }
+  const hubPages = craftedPagesCount > 0 ? 1 : 0;
 
   const total =
     yearPages +
+    hubPages +
     yearGoalsPages +
     readingLogPages +
     tvLogPages +
@@ -335,6 +368,7 @@ export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
     weekdayNotes +
     notesPoolPages +
     customPages +
+    craftedPagesCount +
     templatesSectionPages;
 
   return {
@@ -356,17 +390,30 @@ export function computePageBreakdown(rawCfg: PlannerConfig): PageBreakdown {
     weekday_notes: weekdayNotes,
     notes_pool: notesPoolPages,
     custom_pages: customPages,
+    crafted_pages: craftedPagesCount,
+    hub: hubPages,
     templates_section: templatesSectionPages,
     total,
   };
 }
 
-export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig } | { ok: false; errors: string[] } {
+export function validateConfig(
+  raw: unknown,
+  craftedCtx?: CraftedConfigContext,
+): { ok: true; config: PlannerConfig } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, errors: ["Config must be an object"] };
   }
   const c = normalizeConfig(raw);
+
+  const validWeekVariants = new Set(["classic", ...(craftedCtx?.alternatives?.week || [])]);
+  const validMonthVariants = new Set(["classic", ...(craftedCtx?.alternatives?.month || [])]);
+  const validWorkdayVariants = new Set([...VALID_WORKDAY_VARIANTS, ...(craftedCtx?.alternatives?.workday || [])]);
+  const validWeekendVariants = new Set([...VALID_WEEKEND_VARIANTS, ...(craftedCtx?.alternatives?.weekend || [])]);
+  const validNotesStyles = new Set([...VALID_STYLES, ...(craftedCtx?.alternatives?.notes || [])]);
+  const validTemplateSlugs = new Set([...ALLOWED_TEMPLATE_SLUGS, ...(craftedCtx?.templates || [])]);
+  const validCraftedPages = new Set((craftedCtx?.pages || []).map((p) => p.slug));
 
   if (!Number.isInteger(c.year) || c.year < 2020 || c.year > 2100) {
     errors.push("year must be an integer between 2020 and 2100");
@@ -374,14 +421,20 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
   if (!VALID_WEEK_STARTS.has(c.week_start)) {
     errors.push("week_start must be 'monday' or 'sunday'");
   }
-  if (!VALID_WORKDAY_VARIANTS.has(c.options.workday_variant)) {
-    errors.push("options.workday_variant must be classic, deep-work, cornell, or reflection");
+  if (!validWeekVariants.has(c.options.week_variant)) {
+    errors.push(`options.week_variant '${c.options.week_variant}' is not a known week layout`);
   }
-  if (!VALID_WEEKEND_VARIANTS.has(c.options.weekend_variant)) {
-    errors.push("options.weekend_variant must be plans-diary, open-journal, or same-as-workday");
+  if (!validMonthVariants.has(c.options.month_variant)) {
+    errors.push(`options.month_variant '${c.options.month_variant}' is not a known month layout`);
   }
-  if (!VALID_STYLES.has(c.options.weekday_notes_style)) {
-    errors.push("options.weekday_notes_style must be dotted, lined, or blank");
+  if (!validWorkdayVariants.has(c.options.workday_variant)) {
+    errors.push("options.workday_variant must be classic, deep-work, cornell, reflection, or a crafted workday alternative");
+  }
+  if (!validWeekendVariants.has(c.options.weekend_variant)) {
+    errors.push("options.weekend_variant must be plans-diary, open-journal, same-as-workday, or a crafted weekend alternative");
+  }
+  if (!validNotesStyles.has(c.options.weekday_notes_style)) {
+    errors.push("options.weekday_notes_style must be dotted, lined, blank, or a crafted notes style");
   }
 
   // Validate required templates structure so saved configs always render cleanly in Typst
@@ -543,16 +596,28 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
     errors.push("Total notes_pool pages (dotted + lined + blank) must be <= 54 to preserve 7 mm index tap targets");
   }
 
-  // Validate enabled_templates
+  // Validate enabled_templates (built-in + crafted templates)
   const seenTpls = new Set<string>();
   for (const [i, slug] of c.options.enabled_templates.entries()) {
-    if (!ALLOWED_TEMPLATE_SLUGS.has(slug)) {
+    if (!validTemplateSlugs.has(slug)) {
       errors.push(`options.enabled_templates[${i}] '${slug}' is not a known template slug`);
     }
     if (seenTpls.has(slug)) {
       errors.push(`Duplicate template slug in options.enabled_templates: '${slug}'`);
     }
     seenTpls.add(slug);
+  }
+
+  // Validate enabled_crafted_pages
+  const seenCrafted = new Set<string>();
+  for (const [i, slug] of c.options.enabled_crafted_pages.entries()) {
+    if (!validCraftedPages.has(slug)) {
+      errors.push(`options.enabled_crafted_pages[${i}] '${slug}' is not a known crafted page slug`);
+    }
+    if (seenCrafted.has(slug)) {
+      errors.push(`Duplicate crafted page slug in options.enabled_crafted_pages: '${slug}'`);
+    }
+    seenCrafted.add(slug);
   }
 
   // Validate custom pages
@@ -564,8 +629,8 @@ export function validateConfig(raw: unknown): { ok: true; config: PlannerConfig 
     if (!cp.title || typeof cp.title !== "string" || !cp.title.trim()) {
       errors.push(`options.custom_pages[${i}].title must be non-empty`);
     }
-    if (!VALID_STYLES.has(cp.style)) {
-      errors.push(`options.custom_pages[${i}].style must be dotted, lined, or blank`);
+    if (!validNotesStyles.has(cp.style)) {
+      errors.push(`options.custom_pages[${i}].style must be dotted, lined, blank, or a crafted notes style`);
     }
   }
 
