@@ -19,8 +19,8 @@ export interface RunnerResult {
   aborted: boolean;
 }
 
-// Matches snapshot/rollback scope in web/server.ts exactly (pages/, lib/, profiles/, planner.typ, config/2027.yaml)
-const ALLOWED_EDIT_PREFIXES = ["pages/", "lib/", "profiles/"];
+// Matches snapshot/rollback scope in web/server.ts plus isolated crafted/items/ modules
+const ALLOWED_EDIT_PREFIXES = ["pages/", "lib/", "profiles/", "crafted/items/"];
 const ALLOWED_SINGLE_FILES = new Set(["planner.typ", "config/2027.yaml"]);
 
 function resolveSafeRepoFile(repoRoot: string, relPath: string): { ok: true; full: string; rel: string } | { ok: false; error: string } {
@@ -28,7 +28,7 @@ function resolveSafeRepoFile(repoRoot: string, relPath: string): { ok: true; ful
   if (!norm || norm.includes("..")) return { ok: false, error: `Invalid path: ${relPath}` };
   const allowed = ALLOWED_SINGLE_FILES.has(norm) || ALLOWED_EDIT_PREFIXES.some((p) => norm.startsWith(p));
   if (!allowed) {
-    return { ok: false, error: `Path '${norm}' is outside allowed editable roots (pages/, lib/, profiles/, config/2027.yaml, planner.typ)` };
+    return { ok: false, error: `Path '${norm}' is outside allowed editable roots (pages/, lib/, profiles/, crafted/items/, config/2027.yaml, planner.typ)` };
   }
   const full = path.resolve(repoRoot, norm);
   if (!full.startsWith(path.resolve(repoRoot) + path.sep)) {
@@ -263,7 +263,7 @@ const GATEWAY_TOOLS = [
     type: "function",
     function: {
       name: "write_file",
-      description: "Write full contents to an editable file in pages/, lib/, config/, profiles/, or planner.typ.",
+      description: "Write full contents to an editable file in pages/, lib/, profiles/, crafted/items/, config/2027.yaml, or planner.typ.",
       parameters: {
         type: "object",
         properties: { path: { type: "string" }, content: { type: "string" } },
@@ -295,8 +295,8 @@ async function executeGatewayTool(
 
     if (name === "list_files") {
       const dir = String(args.dir ?? "").replace(/^\/+/, "").replace(/\/+$/, "");
-      if (!["pages", "lib", "profiles"].includes(dir)) {
-        return { output: `Error: dir must be one of pages, lib, profiles (config/2027.yaml and planner.typ can be read directly)` };
+      if (!["pages", "lib", "profiles", "crafted/items"].includes(dir)) {
+        return { output: `Error: dir must be one of pages, lib, profiles, crafted/items (config/2027.yaml and planner.typ can be read directly)` };
       }
       cb.onLog(`Tool list_files: ${dir}`);
       const entries = await readdir(path.join(repoRoot, dir));

@@ -1619,10 +1619,14 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const useReferenceLayout = body.useReferenceLayout !== false;
         const autoEnable = body.autoEnable !== false;
         const previewPageId = craftedPreviewPageId(targetSpec);
-        const run = createRun("llm");
+        const run = createLiveRun("llm");
         workspaceBusy = true;
 
         (async () => {
+          let terminal: { type: "done"; stage: string; payload: any } | { type: "error"; error: string } = {
+            type: "error",
+            error: "Craft failed unexpectedly",
+          };
           try {
             await ensureStudioDirs();
             const llmCfg = await loadPersistedLlmConfig();
@@ -1819,22 +1823,31 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             }
 
             const { manifest: nextManifest, ctx: nextCtx } = await getCraftedContext();
-            finishRun(run, "done", {
-              item: savedItem,
-              items: nextManifest.items,
-              templateCatalog: mergedTemplateCatalog(nextManifest),
-              config: cfg,
-              breakdown: computePageBreakdown(cfg, nextCtx),
-              previewPageId,
-              beforePreviewUrl,
-              afterPreviewUrl,
-              output: llmOutput,
-            });
+            terminal = {
+              type: "done",
+              stage: isRefine ? `Refined '${savedItem.title}' (v${savedItem.activeVersion})` : `Crafted '${savedItem.title}' (v${savedItem.activeVersion})`,
+              payload: {
+                item: savedItem,
+                items: nextManifest.items,
+                templateCatalog: mergedTemplateCatalog(nextManifest),
+                config: cfg,
+                breakdown: computePageBreakdown(cfg, nextCtx),
+                previewPageId,
+                beforePreviewUrl,
+                afterPreviewUrl,
+                output: llmOutput,
+              },
+            };
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            finishRun(run, run.abortController.signal.aborted ? "cancelled" : "error", { error: msg });
+            terminal = { type: "error", error: run.abortController.signal.aborted ? "Craft run cancelled" : msg };
           } finally {
             workspaceBusy = false;
+          }
+          if (terminal.type === "done") {
+            emitRunEvent(run, { type: "done", pct: 100, stage: terminal.stage, payload: terminal.payload });
+          } else {
+            emitRunEvent(run, { type: "error", error: terminal.error });
           }
         })();
 
