@@ -2133,4 +2133,43 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       await rm(userHome, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("upgrade compatibility: stale pre-v0.1.3 private overrides of lib/components.typ and lib/nav.typ still compile cleanly", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "diary-upgrade-compat-"));
+    try {
+      // Simulate a user upgrading from v0.1.0/v0.1.1 with stale overrides missing adaptive-pill-bar & lbl-hub/lbl-crafted-*
+      const libOvDir = path.join(userHome, "templates", "lib");
+      await mkdir(libOvDir, { recursive: true });
+      const origComp = await readFile(path.join(SRC_REPO, "lib", "components.typ"), "utf8");
+      const staleComp = origComp.replace(/\/\/ Estimate rendered width[\s\S]*?(?=\/\/ Habit tracker)/, "");
+      expect(staleComp).not.toContain("adaptive-pill-bar");
+      await writeFile(path.join(libOvDir, "components.typ"), staleComp, "utf8");
+
+      const origNav = await readFile(path.join(SRC_REPO, "lib", "nav.typ"), "utf8");
+      const staleNav = origNav
+        .split("\n")
+        .filter((l) => !/lbl-hub|lbl-crafted-|lbl-templates-index-page/.test(l))
+        .join("\n");
+      expect(staleNav).not.toContain("lbl-hub");
+      await writeFile(path.join(libOvDir, "nav.typ"), staleNav, "utf8");
+
+      const app = createApp(SRC_REPO, { dataDir: userHome, llmEnabled: false });
+      for (const pageType of ["day-weekday", "year", "month-jan", "week", "notes-index", "templates-index", "hub"]) {
+        const res = await app.handleRequest(
+          new Request("http://127.0.0.1/api/preview", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: "rmpro", pageType }),
+          }),
+        );
+        if (res.status !== 200) {
+          throw new Error(`Stale override failed for ${pageType}: ${res.status} ${await res.text()}`);
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      }
+    } finally {
+      await rm(userHome, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

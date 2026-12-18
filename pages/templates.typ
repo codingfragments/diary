@@ -9,7 +9,8 @@
 //   headerless: true  -> Standalone Template Export (NO header nav, NO footer, pure full-page canvas)
 
 #import "../lib/calendar.typ": pad2
-#import "../lib/nav.typ": lbl-week, lbl-templates-index, lbl-templates-index-page, lbl-template, page-anchor, safe-link
+#import "../lib/nav.typ": lbl-week, lbl-templates-index, lbl-template, page-anchor, safe-link
+#import "../lib/adaptive.typ": lbl-templates-index-page, templates-index-page-count
 #import "../lib/components.typ": (
   p-pt, p-mm, p-col, sans, mono, hrule, vrule, section-label, top-nav,
   lined-block, task-list-block, dot-grid-box, dot-notes-block,
@@ -44,10 +45,6 @@
     if t.slug == slug { return t }
   }
   none
-}
-
-#let templates-index-page-count(total) = {
-  if total <= 30 { 1 } else { calc.ceil(total / 24) }
 }
 
 // Pure geometry for template pages:

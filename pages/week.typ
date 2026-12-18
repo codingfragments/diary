@@ -5,13 +5,14 @@
   iso-date, quarter-of,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, lbl-hub, lbl-crafted-week,
+  lbl-year, lbl-month, lbl-week, lbl-day,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer,
-  mini-month, lined-block, habit-tracker-block, dot-grid-box, adaptive-pill-bar,
+  mini-month, lined-block, habit-tracker-block, dot-grid-box,
 )
+#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-week, adaptive-pill-bar
 #import "../crafted/registry.typ": (
   crafted-alt-meta, crafted-pages-enabled, render-crafted-alternative,
 )
