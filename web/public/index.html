@@ -49,12 +49,29 @@
           <div class="card group-card">
             <div class="card-head">
               <h2>1. Calendar</h2>
-              <div class="seg-control" id="week-start-switch" aria-label="Start of week">
-                <button class="seg active" data-week-start="monday">Mon start</button>
-                <button class="seg" data-week-start="sunday">Sun start</button>
+              <div class="inline-meta">
+                <button class="btn secondary small llm-only hidden" data-craft-open="page:monthly">+ Craft Calendar Page</button>
+                <div class="seg-control" id="week-start-switch" aria-label="Start of week">
+                  <button class="seg active" data-week-start="monday">Mon start</button>
+                  <button class="seg" data-week-start="sunday">Sun start</button>
+                </div>
               </div>
             </div>
             <div id="group-calendar-toggles" class="sections-grid"></div>
+            <div class="sub-group-head" style="margin-top:10px">
+              <span class="variant-label mono muted small" style="margin:0">WEEK LAYOUT</span>
+              <button class="btn secondary small llm-only hidden" data-craft-open="alt:week">+ Craft Week Alt</button>
+            </div>
+            <div id="week-variant-picker" class="variant-grid"></div>
+            <div class="sub-group-head" style="margin-top:10px">
+              <span class="variant-label mono muted small" style="margin:0">MONTH LAYOUT</span>
+              <button class="btn secondary small llm-only hidden" data-craft-open="alt:month">+ Craft Month Alt</button>
+            </div>
+            <div id="month-variant-picker" class="variant-grid"></div>
+            <div id="crafted-calendar-pages-wrap" class="hidden" style="margin-top:10px">
+              <div class="variant-label mono muted small">CRAFTED CALENDAR PAGES (YEARLY / QUARTERLY / MONTHLY / WEEKLY)</div>
+              <div id="crafted-calendar-pages-list" class="sections-grid"></div>
+            </div>
             <div class="preview-strip" id="group-calendar-previews"></div>
           </div>
 
@@ -62,19 +79,25 @@
           <div class="card group-card">
             <div class="card-head">
               <h2>2. Daily Workday (Mon–Fri)</h2>
-              <span class="mono muted small" id="workday-count-badge">261p</span>
+              <div class="inline-meta">
+                <button class="btn secondary small llm-only hidden" data-craft-open="alt:workday">+ Craft Workday Alt</button>
+                <span class="mono muted small" id="workday-count-badge">261p</span>
+              </div>
             </div>
             <div id="group-days-toggle" class="stack-sm"></div>
-            <div class="variant-label mono muted small">WORKDAY LAYOUT (4 OPTIONS — CLICK TO SWITCH &amp; PREVIEW)</div>
+            <div class="variant-label mono muted small">WORKDAY LAYOUT (CLICK TO SWITCH &amp; PREVIEW)</div>
             <div id="workday-variant-picker" class="variant-grid"></div>
             <label class="toggle-row highlight" style="margin-top:10px;margin-bottom:0">
               <div>
                 <strong>Notes page after each weekday</strong>
-                <div class="muted small">Same weekday header + selectable body style (Dotted, Lined, or Nude blank) with reciprocal Day / Notes links (+261p).</div>
+                <div class="muted small">Same weekday header + selectable body style (Dotted, Lined, Nude blank, or crafted styles) with reciprocal Day / Notes links (+261p).</div>
               </div>
               <input type="checkbox" id="opt-weekday-notes" />
             </label>
-            <div class="variant-label mono muted small">DAILY NOTES STYLE (3 OPTIONS — CLICK TO SWITCH &amp; PREVIEW)</div>
+            <div class="sub-group-head" style="margin-top:10px">
+              <span class="variant-label mono muted small" style="margin:0">DAILY NOTES STYLE (CLICK TO SWITCH &amp; PREVIEW)</span>
+              <button class="btn secondary small llm-only hidden" data-craft-open="alt:notes">+ Craft Notes Style</button>
+            </div>
             <div id="weekday-notes-style-picker" class="variant-grid three-col"></div>
             <div class="preview-strip" id="group-workday-previews"></div>
           </div>
@@ -83,9 +106,12 @@
           <div class="card group-card">
             <div class="card-head">
               <h2>3. Daily Weekend (Sat–Sun)</h2>
-              <span class="mono muted small" id="weekend-count-badge">104p</span>
+              <div class="inline-meta">
+                <button class="btn secondary small llm-only hidden" data-craft-open="alt:weekend">+ Craft Weekend Alt</button>
+                <span class="mono muted small" id="weekend-count-badge">104p</span>
+              </div>
             </div>
-            <div class="variant-label mono muted small">WEEKEND LAYOUT (3 OPTIONS — CLICK TO SWITCH &amp; PREVIEW)</div>
+            <div class="variant-label mono muted small">WEEKEND LAYOUT (CLICK TO SWITCH &amp; PREVIEW)</div>
             <div id="weekend-variant-picker" class="variant-grid three-col"></div>
           </div>
 
@@ -126,7 +152,11 @@
           <div class="card group-card">
             <div class="card-head">
               <h2>5. Notes &amp; Custom Pages</h2>
-              <span class="mono muted small" id="notes-count-badge">31p</span>
+              <div class="inline-meta">
+                <button class="btn secondary small llm-only hidden" data-craft-open="alt:notes">+ Craft Notes Style</button>
+                <button class="btn secondary small llm-only hidden" data-craft-open="page:diary">+ Craft Diary Page</button>
+                <span class="mono muted small" id="notes-count-badge">31p</span>
+              </div>
             </div>
             <div class="sub-group">
               <div class="sub-group-head">
@@ -141,6 +171,10 @@
               <div class="preview-strip" id="group-notes-previews"></div>
             </div>
             <hr class="divider" />
+            <div id="crafted-diary-pages-wrap" class="hidden" style="margin-bottom:10px">
+              <div class="variant-label mono muted small">CRAFTED DIARY PAGES (LLM-DESIGNED)</div>
+              <div id="crafted-diary-pages-list" class="sections-grid"></div>
+            </div>
             <div class="variant-label mono muted small">CUSTOM OPTIONAL PAGES</div>
             <div id="custom-pages-list" class="stack-sm"></div>
             <div class="inline-form">
@@ -159,6 +193,7 @@
             <div class="card-head">
               <h2>6. Templates Section</h2>
               <div class="inline-meta">
+                <button class="btn secondary small llm-only hidden" data-craft-open="page:template">+ Craft Template</button>
                 <span class="mono muted small" id="templates-count-badge">0 selected</span>
                 <button id="btn-tpl-all" class="btn secondary small">All</button>
                 <button id="btn-tpl-none" class="btn secondary small">Clear</button>
@@ -390,6 +425,21 @@
         </div>
         <div class="progress-track"><div id="llm-live-bar" class="progress-fill" style="width:0%"></div></div>
         <pre id="llm-live-log" class="code-box live-log"></pre>
+      </div>
+
+      <!-- Crafted Pages & Layout Alternatives Library (LLM Mode Designer) -->
+      <div id="crafted-studio-card" class="card" style="margin-bottom:16px">
+        <div class="card-head">
+          <div>
+            <h2>Crafted Pages &amp; Layout Alternatives</h2>
+            <p class="muted small" style="margin:2px 0 0">Stored in your User Data Home (<code>crafted/</code>); overlays cleanly into Typst with adaptive index &amp; header pills.</p>
+          </div>
+          <div class="inline-meta">
+            <button class="btn primary small llm-only hidden" data-craft-open="alt:week">+ Craft Alternative</button>
+            <button class="btn primary small llm-only hidden" data-craft-open="page:template">+ Craft New Page</button>
+          </div>
+        </div>
+        <div id="crafted-items-list" class="stack-sm"></div>
       </div>
 
       <div class="two-col studio-layout">
@@ -626,6 +676,101 @@
             <button id="btn-ann-save-run" class="btn secondary hidden">Save &amp; Start LLM</button>
           </div>
           <div id="ann-save-hint" class="muted small" style="margin-top:6px">Saved to the offline inbox; view results in the LLM Page Studio tab.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CRAFT PAGE / ALTERNATIVE MODAL (EMBEDDED LLM MODE ONLY) -->
+  <div id="craft-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="craft-modal-title">
+    <div class="modal-backdrop" id="craft-backdrop"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <h2 id="craft-modal-title">Craft New Page or Alternative with Embedded LLM</h2>
+          <p class="muted small" id="craft-modal-subtitle">Designs an isolated Typst module in your User Data Home, verifies Manta + Paper Pro compilation, and wires adaptive index/nav links automatically.</p>
+        </div>
+        <button id="btn-close-craft" class="btn ghost small">Close</button>
+      </div>
+      <div class="modal-body stack-md">
+        <form id="form-craft" class="stack-md">
+          <div class="form-grid" id="craft-type-row">
+            <label class="field">Craft kind
+              <select id="craft-kind">
+                <option value="alternative">Layout Alternative (Week / Month / Notes / Daily)</option>
+                <option value="page">New Page (Template / Diary / Calendar Companion)</option>
+              </select>
+            </label>
+            <label class="field" id="craft-slot-wrap">Target layout slot
+              <select id="craft-slot">
+                <option value="week">Week Layout Alternative</option>
+                <option value="month">Month Layout Alternative</option>
+                <option value="notes">Notes Style Alternative (Daily Notes / Custom / Pool)</option>
+                <option value="workday">Daily Workday Alternative</option>
+                <option value="weekend">Daily Weekend Alternative</option>
+              </select>
+            </label>
+            <label class="field hidden" id="craft-cadence-wrap">Category &amp; Cadence
+              <select id="craft-cadence">
+                <option value="template">Templates Section (opt-in + headerless export)</option>
+                <option value="diary">Diary / Custom Standalone Page (1/yr, Notes &amp; Year nav)</option>
+                <option value="yearly">Yearly Companion Page (1/yr, Year nav)</option>
+                <option value="quarterly">Quarterly Companion Page (4/yr, Quarter nav)</option>
+                <option value="monthly">Monthly Companion Page (12/yr, Month nav)</option>
+                <option value="weekly">Weekly Companion Page (52/yr, Week nav)</option>
+              </select>
+            </label>
+            <label class="field hidden" id="craft-tpl-group-wrap">Template group
+              <select id="craft-tpl-group">
+                <option value="Structured">Structured</option>
+                <option value="Paper">Simple Paper</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-grid">
+            <label class="field">Title
+              <input type="text" id="craft-title" required maxlength="64" placeholder="e.g. Timeblock Week, Weekly Review, OKR Tracker" />
+            </label>
+            <label class="field">Slug
+              <input type="text" id="craft-slug" required maxlength="48" class="mono" placeholder="e.g. timeblock-week" />
+            </label>
+            <label class="field" id="craft-pill-wrap">Short nav pill (≤ 12 chars)
+              <input type="text" id="craft-pill" maxlength="12" placeholder="e.g. Review" />
+            </label>
+            <label class="field">Preview profile
+              <select id="craft-profile">
+                <option value="rmpro">reMarkable Paper Pro</option>
+                <option value="manta">Supernote Manta</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">Short subtitle / description (optional)
+            <input type="text" id="craft-desc" maxlength="160" placeholder="One-line summary shown in variant cards and page subtitles" />
+          </label>
+          <label class="field">Design instructions for embedded LLM
+            <textarea id="craft-prompt" rows="4" required placeholder="Describe sections, grids, columns, trackers, line spacing, and e-paper aesthetic you want..."></textarea>
+          </label>
+          <div class="holiday-toggles">
+            <label class="check-chip"><input type="checkbox" id="craft-use-ref" checked /> Use built-in layout as visual/code reference</label>
+            <label class="check-chip" id="craft-auto-enable-wrap"><input type="checkbox" id="craft-auto-enable" checked /> Auto-activate in current config</label>
+          </div>
+          <div class="form-actions">
+            <button type="submit" id="btn-run-craft" class="btn primary">Design with Embedded LLM</button>
+          </div>
+        </form>
+        <div id="craft-live-panel" class="live-panel hidden">
+          <div class="card-head" style="margin-bottom:6px">
+            <div>
+              <strong id="craft-live-stage">Starting embedded LLM designer...</strong>
+              <span id="craft-live-timer" class="mono muted small" style="margin-left:8px">0.0s</span>
+            </div>
+            <div class="inline-meta">
+              <span id="craft-live-pct" class="mono small">0%</span>
+              <button id="btn-cancel-craft" class="btn danger small">Cancel</button>
+            </div>
+          </div>
+          <div class="progress-track"><div id="craft-live-bar" class="progress-fill" style="width:0%"></div></div>
+          <pre id="craft-live-log" class="code-box live-log"></pre>
         </div>
       </div>
     </div>

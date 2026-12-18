@@ -14,6 +14,14 @@ import {
   parseStudioUrl,
 } from "./url-state.js";
 
+const WEEK_VARIANTS = [
+  { id: "classic", title: "Classic Week", desc: "Intentions + Habits top · 2×4 day cards + Next Week" },
+];
+
+const MONTH_VARIANTS = [
+  { id: "classic", title: "Classic Month", desc: "Calendar grid + Month Goals + dotted notes" },
+];
+
 const WORKDAY_VARIANTS = [
   { id: "classic", title: "Classic Schedule", desc: "07–21 timeline · Top 3 · 7 tasks · dotted notes" },
   { id: "deep-work", title: "Deep Work Blocks", desc: "Top outcomes banner · 3 focus timeblocks · scratchpad" },
@@ -41,6 +49,7 @@ const state = {
   profileList: [],
   templateOverrides: [],
   templateVersions: [],
+  crafted: [],
   pageCatalog: [],
   templateCatalog: [],
   tplPreviewBare: false,
@@ -55,6 +64,9 @@ const state = {
   buildModalOpen: false,
   buildMode: DEFAULT_BUILD_MODE,
   buildProfiles: null,
+  craftModalOpen: false,
+  craftRefiningSlug: null,
+  craftBusy: false,
   urlReady: false,
   applyingUrlDepth: 0,
   lastSyncedUrl: null,
@@ -246,7 +258,19 @@ function computeClientBreakdown(cfg) {
   const notesP = incNotesPool && poolCount > 0 ? (cfg.notes_pool?.index !== false ? 1 : 0) + poolCount : 0;
   const customP = (cfg.options?.custom_pages || []).filter((c) => c.enabled !== false).length;
   const enabledTpls = (cfg.options?.enabled_templates || []).length;
-  const tplsP = enabledTpls > 0 ? 1 + enabledTpls : 0;
+  const tplIdxP = enabledTpls <= 0 ? 0 : enabledTpls <= 30 ? 1 : Math.ceil(enabledTpls / 24);
+  const tplsP = enabledTpls > 0 ? tplIdxP + enabledTpls : 0;
+
+  let craftedPagesP = 0;
+  const enabledCrafted = new Set(cfg.options?.enabled_crafted_pages || []);
+  for (const it of state.crafted || []) {
+    if (it.kind !== "page" || it.cadence === "template" || !enabledCrafted.has(it.slug)) continue;
+    if (it.cadence === "yearly" || it.cadence === "diary") craftedPagesP += 1;
+    else if (it.cadence === "quarterly" && incQuarters) craftedPagesP += 4;
+    else if (it.cadence === "monthly") craftedPagesP += 12;
+    else if (it.cadence === "weekly") craftedPagesP += weeks;
+  }
+  const hubP = craftedPagesP > 0 ? 1 : 0;
 
   return {
     year: yearP,
@@ -267,12 +291,14 @@ function computeClientBreakdown(cfg) {
     weekday_notes: wdNotesP,
     notes_pool: notesP,
     custom_pages: customP,
+    crafted_pages: craftedPagesP,
+    hub: hubP,
     templates_section: tplsP,
     enabled_tpl_count: enabledTpls,
     total:
-      yearP + yearGoalsP + readingP + tvP + quartersP +
+      yearP + hubP + yearGoalsP + readingP + tvP + quartersP +
       projP + areaP + monthP + mHabitsP + mFitnessP + mGratitudeP + mReviewP +
-      weekP + wdDaysP + weDaysP + wdNotesP + notesP + customP + tplsP,
+      weekP + wdDaysP + weDaysP + wdNotesP + notesP + customP + craftedPagesP + tplsP,
   };
 }
 
@@ -284,8 +310,37 @@ const TAB_TITLES = {
   feedback: "Feedback",
 };
 
+function craftedAlternativesFor(slot) {
+  return (state.crafted || [])
+    .filter((it) => it.kind === "alternative" && it.slot === slot)
+    .map((it) => ({
+      id: it.slug,
+      title: it.title,
+      desc: it.description || `LLM-crafted ${slot} alternative (v${it.activeVersion})`,
+      crafted: true,
+    }));
+}
+
+function craftedPagesByCadences(cadences) {
+  const set = new Set(cadences);
+  return (state.crafted || []).filter((it) => it.kind === "page" && set.has(it.cadence));
+}
+
+function craftedPreviewIdForItem(item) {
+  if (item.kind === "alternative") {
+    if (item.slot === "week") return `week-alt:${item.slug}`;
+    if (item.slot === "month") return `month-alt:${item.slug}`;
+    if (item.slot === "workday") return `workday-alt:${item.slug}`;
+    if (item.slot === "weekend") return `weekend-alt:${item.slug}`;
+    return `notes-alt:${item.slug}`;
+  }
+  if (item.cadence === "template") return `${state.tplPreviewBare ? "tpl-bare:" : "tpl:"}${item.slug}`;
+  return `crafted:${item.slug}`;
+}
+
 function isValidClientPageId(pageId) {
   if (!pageId || typeof pageId !== "string") return false;
+  if (pageId === "hub") return true;
   if ((state.pageCatalog || []).some((p) => p.id === pageId)) return true;
   if (pageId.startsWith("tpl:")) {
     const slug = pageId.slice(4);
@@ -300,10 +355,35 @@ function isValidClientPageId(pageId) {
     const list = state.config?.options?.custom_pages || [];
     return list.some((c) => c.slug === slug && c.enabled !== false);
   }
+  if (pageId.startsWith("week-alt:")) {
+    const id = pageId.slice(9);
+    return id === "classic" || craftedAlternativesFor("week").some((a) => a.id === id);
+  }
+  if (pageId.startsWith("month-alt:")) {
+    const id = pageId.slice(10);
+    return id === "classic" || craftedAlternativesFor("month").some((a) => a.id === id);
+  }
+  if (pageId.startsWith("workday-alt:")) {
+    const id = pageId.slice(12);
+    return WORKDAY_VARIANTS.some((v) => v.id === id) || craftedAlternativesFor("workday").some((a) => a.id === id);
+  }
+  if (pageId.startsWith("weekend-alt:")) {
+    const id = pageId.slice(12);
+    return WEEKEND_VARIANTS.some((v) => v.id === id) || craftedAlternativesFor("weekend").some((a) => a.id === id);
+  }
+  if (pageId.startsWith("notes-alt:") || pageId.startsWith("day-notes-alt:")) {
+    const id = pageId.startsWith("day-notes-alt:") ? pageId.slice(14) : pageId.slice(10);
+    return DAILY_NOTES_STYLES.some((s) => s.id === id) || craftedAlternativesFor("notes").some((a) => a.id === id);
+  }
+  if (pageId.startsWith("crafted:")) {
+    const slug = pageId.slice(8);
+    return (state.crafted || []).some((it) => it.kind === "page" && it.cadence !== "template" && it.slug === slug);
+  }
   return false;
 }
 
 function resolvePageLabel(pageId) {
+  if (pageId === "hub") return "Adaptive Index Hub";
   const cat = (state.pageCatalog || []).find((p) => p.id === pageId);
   if (cat) return cat.label;
   if (pageId.startsWith("tpl-bare:")) {
@@ -320,6 +400,18 @@ function resolvePageLabel(pageId) {
     const slug = pageId.slice(7);
     const cp = (state.config?.options?.custom_pages || []).find((c) => c.slug === slug);
     return cp ? cp.title : slug;
+  }
+  if (pageId.startsWith("crafted:")) {
+    const slug = pageId.slice(8);
+    const it = (state.crafted || []).find((x) => x.slug === slug);
+    return it ? it.title : slug;
+  }
+  const altMatch = pageId.match(/^(week|month|workday|weekend|notes|day-notes)-alt:(.+)$/);
+  if (altMatch) {
+    const [, slotRaw, id] = altMatch;
+    const slot = slotRaw === "day-notes" ? "notes" : slotRaw;
+    const it = (state.crafted || []).find((x) => x.kind === "alternative" && x.slot === slot && x.slug === id);
+    return it ? `${slotRaw} · ${it.title}` : pageId;
   }
   return pageId || "Workday (Active Variant)";
 }
@@ -357,6 +449,7 @@ function applyBuildProfilesToDom(profilesList) {
 function getCurrentActiveModal() {
   if (LIGHTBOX.open) return "lightbox";
   if (ANN.open) return "annotator";
+  if (state.craftModalOpen) return "craft";
   if (state.buildModalOpen) return "build";
   return null;
 }
@@ -394,6 +487,10 @@ function getCurrentUiStateForUrl() {
     lightboxView: LIGHTBOX.open && LIGHTBOX.reqId ? activeLbItem?.view || null : null,
     lightboxZoomMode: LIGHTBOX.open ? LIGHTBOX.mode : "fit",
     lightboxZoom: LIGHTBOX.open ? LIGHTBOX.zoom : 1,
+    craftKind: $("#craft-kind")?.value || "alternative",
+    craftSlot: $("#craft-slot")?.value || "week",
+    craftCadence: $("#craft-cadence")?.value || "template",
+    craftSlug: state.craftRefiningSlug || null,
   };
 }
 
@@ -405,6 +502,8 @@ function updateDocumentTitle() {
     prefix = `Annotate ${resolvePageLabel(state.selectedPage)}`;
   } else if (modal === "lightbox") {
     prefix = LIGHTBOX.title ? `Preview: ${LIGHTBOX.title}` : `Preview: ${resolvePageLabel(state.selectedPage)}`;
+  } else if (modal === "craft") {
+    prefix = state.craftRefiningSlug ? `Refine ${state.craftRefiningSlug}` : "Craft with LLM";
   } else if (modal === "build") {
     prefix = "Build & Download PDFs";
   } else if (state.activeTab === "pages" && state.selectedPage) {
@@ -682,15 +781,122 @@ function renderCalendarAndDaysToggles(bd) {
   );
 }
 
+function renderCraftedPagesToggleList(containerId, wrapId, items) {
+  const wrap = $(wrapId);
+  const box = $(containerId);
+  if (!wrap || !box) return;
+  box.innerHTML = "";
+  if (items.length === 0) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  wrap.classList.remove("hidden");
+  const enabledSet = new Set(state.config.options.enabled_crafted_pages || []);
+  const cadenceBadge = (cad) =>
+    cad === "weekly" ? "52p" : cad === "monthly" ? "12p" : cad === "quarterly" ? "4p" : "1p";
+  for (const it of items) {
+    const cb = el("input", {
+      type: "checkbox",
+      checked: enabledSet.has(it.slug),
+      onchange: (e) => {
+        const cur = new Set(state.config.options.enabled_crafted_pages || []);
+        if (e.target.checked) {
+          cur.add(it.slug);
+          selectPreviewPage(`crafted:${it.slug}`, it.title, { immediate: false });
+        } else {
+          cur.delete(it.slug);
+        }
+        state.config.options.enabled_crafted_pages = Array.from(cur);
+        renderGroupedSections();
+        markDirty();
+      },
+    });
+    const prevBtn = el("button", {
+      class: "cat-btn",
+      style: "padding:2px 6px;font-size:11px",
+      text: "View",
+      onclick: () => selectPreviewPage(`crafted:${it.slug}`, it.title),
+    });
+    box.appendChild(
+      el("div", { class: "section-item" }, [
+        el("label", {}, [
+          cb,
+          el("span", { class: "small" }, [
+            it.title,
+            el("span", { class: "crafted-badge", text: `${it.cadence} · ${cadenceBadge(it.cadence)}` }),
+          ]),
+        ]),
+        prevBtn,
+      ]),
+    );
+  }
+}
+
 function renderGroupedSections() {
   if (!state.config) return;
   const cfg = state.config;
   const inc = cfg.options.include;
 
+  // Group 1: Week & Month layout variant pickers (Classic + LLM-crafted alternatives)
+  const wkPicker = $("#week-variant-picker");
+  if (wkPicker) {
+    wkPicker.innerHTML = "";
+    const curWk = cfg.options.week_variant || "classic";
+    for (const v of [...WEEK_VARIANTS, ...craftedAlternativesFor("week")]) {
+      wkPicker.appendChild(
+        el(
+          "button",
+          {
+            class: `variant-card${curWk === v.id ? " active" : ""}`,
+            onclick: () => {
+              state.config.options.week_variant = v.id;
+              selectPreviewPage("week", `Week · ${v.title}`, { immediate: false });
+              renderGroupedSections();
+              markDirty();
+            },
+          },
+          [
+            el("strong", {}, [v.title, v.crafted ? el("span", { class: "crafted-badge", text: "CRAFTED" }) : null]),
+            el("span", { text: v.desc }),
+          ],
+        ),
+      );
+    }
+  }
+
+  const moPicker = $("#month-variant-picker");
+  if (moPicker) {
+    moPicker.innerHTML = "";
+    const curMo = cfg.options.month_variant || "classic";
+    for (const v of [...MONTH_VARIANTS, ...craftedAlternativesFor("month")]) {
+      moPicker.appendChild(
+        el(
+          "button",
+          {
+            class: `variant-card${curMo === v.id ? " active" : ""}`,
+            onclick: () => {
+              state.config.options.month_variant = v.id;
+              selectPreviewPage("month-jan", `Month · ${v.title}`, { immediate: false });
+              renderGroupedSections();
+              markDirty();
+            },
+          },
+          [
+            el("strong", {}, [v.title, v.crafted ? el("span", { class: "crafted-badge", text: "CRAFTED" }) : null]),
+            el("span", { text: v.desc }),
+          ],
+        ),
+      );
+    }
+  }
+
+  const calCrafted = craftedPagesByCadences(["yearly", "quarterly", "monthly", "weekly"]);
+  renderCraftedPagesToggleList("#crafted-calendar-pages-list", "#crafted-calendar-pages-wrap", calCrafted);
+
   // Group 1 preview chips
   const calPrev = $("#group-calendar-previews");
   calPrev.innerHTML = "";
-  for (const [id, lbl] of [
+  const calChipList = [
     ["year", "Year"],
     ["year-goals", "Goals"],
     ["reading-log", "Books"],
@@ -702,15 +908,19 @@ function renderGroupedSections() {
     ["month-gratitude", "Gratitude"],
     ["month-review", "Review"],
     ["week", "Week"],
-  ]) {
+  ];
+  if ((cfg.options.enabled_crafted_pages || []).length > 0) {
+    calChipList.push(["hub", "Index Hub"]);
+  }
+  for (const [id, lbl] of calChipList) {
     calPrev.appendChild(makePreviewChip(id, lbl));
   }
 
-  // Group 2: Workday 4-option variant switcher
+  // Group 2: Workday variant switcher (4 built-in + LLM-crafted alternatives)
   const wdPicker = $("#workday-variant-picker");
   wdPicker.innerHTML = "";
   const curWd = cfg.options.workday_variant || "classic";
-  for (const v of WORKDAY_VARIANTS) {
+  for (const v of [...WORKDAY_VARIANTS, ...craftedAlternativesFor("workday")]) {
     wdPicker.appendChild(
       el(
         "button",
@@ -718,22 +928,24 @@ function renderGroupedSections() {
           class: `variant-card${curWd === v.id ? " active" : ""}`,
           onclick: () => {
             state.config.options.workday_variant = v.id;
-            state.selectedPage = "day-weekday";
-            $("#preview-title").textContent = `Workday · ${v.title}`;
+            selectPreviewPage("day-weekday", `Workday · ${v.title}`, { immediate: false });
             renderGroupedSections();
             markDirty();
           },
         },
-        [el("strong", { text: v.title }), el("span", { text: v.desc })],
+        [
+          el("strong", {}, [v.title, v.crafted ? el("span", { class: "crafted-badge", text: "CRAFTED" }) : null]),
+          el("span", { text: v.desc }),
+        ],
       ),
     );
   }
-  // Group 2b: Daily Notes 3-option style switcher (Dotted | Lined | Nude Blank)
+  // Group 2b: Daily Notes style switcher (3 built-in + LLM-crafted notes styles)
   const dnPicker = $("#weekday-notes-style-picker");
   if (dnPicker) {
     dnPicker.innerHTML = "";
     const curStyle = cfg.options.weekday_notes_style || "dotted";
-    for (const s of DAILY_NOTES_STYLES) {
+    for (const s of [...DAILY_NOTES_STYLES, ...craftedAlternativesFor("notes")]) {
       dnPicker.appendChild(
         el(
           "button",
@@ -741,13 +953,15 @@ function renderGroupedSections() {
             class: `variant-card${curStyle === s.id ? " active" : ""}`,
             onclick: () => {
               state.config.options.weekday_notes_style = s.id;
-              state.selectedPage = "day-notes";
-              $("#preview-title").textContent = `Weekday Notes · ${s.title}`;
+              selectPreviewPage("day-notes", `Weekday Notes · ${s.title}`, { immediate: false });
               renderGroupedSections();
               markDirty();
             },
           },
-          [el("strong", { text: s.title }), el("span", { text: s.desc })],
+          [
+            el("strong", {}, [s.title, s.crafted ? el("span", { class: "crafted-badge", text: "CRAFTED" }) : null]),
+            el("span", { text: s.desc }),
+          ],
         ),
       );
     }
@@ -757,11 +971,11 @@ function renderGroupedSections() {
   wdPrev.appendChild(makePreviewChip("day-weekday", "Preview Active Workday"));
   wdPrev.appendChild(makePreviewChip("day-notes", "Preview Weekday Notes Page"));
 
-  // Group 3: Weekend 3-option variant switcher
+  // Group 3: Weekend variant switcher (3 built-in + LLM-crafted alternatives)
   const wePicker = $("#weekend-variant-picker");
   wePicker.innerHTML = "";
   const curWe = cfg.options.weekend_variant || "plans-diary";
-  for (const v of WEEKEND_VARIANTS) {
+  for (const v of [...WEEKEND_VARIANTS, ...craftedAlternativesFor("weekend")]) {
     wePicker.appendChild(
       el(
         "button",
@@ -770,13 +984,15 @@ function renderGroupedSections() {
           onclick: () => {
             state.config.options.weekend_variant = v.id;
             state.config.options.weekend_lighter = v.id !== "same-as-workday";
-            state.selectedPage = "day-weekend";
-            $("#preview-title").textContent = `Weekend · ${v.title}`;
+            selectPreviewPage("day-weekend", `Weekend · ${v.title}`, { immediate: false });
             renderGroupedSections();
             markDirty();
           },
         },
-        [el("strong", { text: v.title }), el("span", { text: v.desc })],
+        [
+          el("strong", {}, [v.title, v.crafted ? el("span", { class: "crafted-badge", text: "CRAFTED" }) : null]),
+          el("span", { text: v.desc }),
+        ],
       ),
     );
   }
@@ -828,8 +1044,26 @@ function renderGroupedSections() {
   ]) {
     notesPrev.appendChild(makePreviewChip(id, lbl));
   }
+  const diaryCrafted = craftedPagesByCadences(["diary"]);
+  renderCraftedPagesToggleList("#crafted-diary-pages-list", "#crafted-diary-pages-wrap", diaryCrafted);
+
+  // Sync #new-custom-style with built-in + crafted notes styles
+  const newCustomStyleSel = $("#new-custom-style");
+  if (newCustomStyleSel) {
+    const prevVal = newCustomStyleSel.value || "dotted";
+    const styles = [...DAILY_NOTES_STYLES, ...craftedAlternativesFor("notes")];
+    newCustomStyleSel.innerHTML = "";
+    for (const s of styles) {
+      newCustomStyleSel.appendChild(el("option", { value: s.id, text: s.crafted ? `${s.title} (Crafted)` : s.title }));
+    }
+    if (styles.some((s) => s.id === prevVal)) newCustomStyleSel.value = prevVal;
+  }
+
   for (const cp of (cfg.options.custom_pages || []).filter((c) => c.enabled !== false)) {
     notesPrev.appendChild(makePreviewChip(`custom:${cp.slug}`, cp.title));
+  }
+  for (const alt of craftedAlternativesFor("notes")) {
+    notesPrev.appendChild(makePreviewChip(`notes-alt:${alt.id}`, alt.title));
   }
 
   // Group 6: Dedicated Templates Section (11 Structured + 7 Simple Paper, all disabled by default)
@@ -868,7 +1102,13 @@ function renderGroupedSections() {
         onclick: () => selectPreviewPage(targetId, `${t.title}${state.tplPreviewBare ? " (No Header)" : ""}`),
       });
       const row = el("div", { class: "section-item" }, [
-        el("label", {}, [cb, el("span", { class: "small", text: t.title })]),
+        el("label", {}, [
+          cb,
+          el("span", { class: "small" }, [
+            t.title,
+            t.crafted ? el("span", { class: "crafted-badge", text: "CRAFTED" }) : null,
+          ]),
+        ]),
         prevBtn,
       ]);
       if (t.group === "Paper") pGrid.appendChild(row);
@@ -1065,6 +1305,12 @@ function renderCustomPages() {
         markDirty();
       },
     });
+    const styleOptions = [
+      { id: "dotted", label: "dotted" },
+      { id: "lined", label: "lined" },
+      { id: "blank", label: "blank" },
+      ...craftedAlternativesFor("notes").map((a) => ({ id: a.id, label: `${a.title} (crafted)` })),
+    ];
     const styleSel = el(
       "select",
       {
@@ -1075,7 +1321,7 @@ function renderCustomPages() {
           markDirty();
         },
       },
-      ["dotted", "lined", "blank"].map((s) => el("option", { value: s, selected: cp.style === s, text: s })),
+      styleOptions.map((s) => el("option", { value: s.id, selected: cp.style === s.id, text: s.label })),
     );
     const delBtn = el("button", {
       class: "btn danger small",
@@ -1431,8 +1677,8 @@ function renderDynamicProfileSelectors() {
     }
   }
 
-  // 3. LLM Request preview profile select & New Profile clone-from select
-  for (const selId of ["#req-profile", "#new-prof-from"]) {
+  // 3. LLM Request preview profile select, New Profile clone-from select, & Craft modal profile select
+  for (const selId of ["#req-profile", "#new-prof-from", "#craft-profile"]) {
     const sel = $(selId);
     if (!sel) continue;
     const prev = sel.value;
@@ -2963,6 +3209,11 @@ function runSingleRequestAndAwait(reqId, followupPrompt, streamOpts = {}) {
   });
 }
 
+function syncLlmOnlyVisibility() {
+  const on = Boolean(state.studio.llmEnabled);
+  $$(".llm-only").forEach((node) => node.classList.toggle("hidden", !on));
+}
+
 function renderStudioMode() {
   const s = state.studio;
   const pill = $("#llm-mode-pill");
@@ -2972,6 +3223,7 @@ function renderStudioMode() {
   const createBtn = $("#btn-create-request");
 
   $("#inbox-dir-display").textContent = s.inboxDir || "~/.local/cf-diary/requests";
+  syncLlmOnlyVisibility();
 
   if (!s.llmEnabled) {
     pill.textContent = "LLM: Off (Inbox)";
@@ -2981,6 +3233,7 @@ function renderStudioMode() {
     formHint.textContent = `Saves to ${s.inboxDir || "~/.local/cf-diary/requests"}`;
     createBtn.textContent = "Save Request to Inbox";
     updateRunAllButton();
+    renderCraftedStudioList();
     return;
   }
 
@@ -3001,6 +3254,7 @@ function renderStudioMode() {
   $("#llm-key-badge").textContent = cfg.mode === "gateway"
     ? `${cfg.apiKeyEnv}: ${s.apiKeyPresent ? "set" : "unset"}`
     : "Auth: pi AI Gateway";
+  renderCraftedStudioList();
 
   const dl = $("#llm-model-options");
   dl.innerHTML = "";
@@ -3020,6 +3274,398 @@ async function fetchLlmModelsIfEnabled() {
     state.studio.apiKeyPresent = !!data.apiKeyPresent;
     renderStudioMode();
   }
+}
+
+async function refreshCrafted() {
+  const res = await fetch("/api/crafted");
+  if (res.ok) {
+    const data = await res.json();
+    state.crafted = data.items || [];
+    renderGroupedSections();
+    renderCustomPages();
+    renderCraftedStudioList();
+    updatePageCountBadges();
+  }
+}
+
+function syncCraftFormFields() {
+  const kind = $("#craft-kind")?.value || "alternative";
+  const isPage = kind === "page";
+  const cadence = $("#craft-cadence")?.value || "template";
+  $("#craft-slot-wrap")?.classList.toggle("hidden", isPage);
+  $("#craft-cadence-wrap")?.classList.toggle("hidden", !isPage);
+  $("#craft-tpl-group-wrap")?.classList.toggle("hidden", !(isPage && cadence === "template"));
+  $("#craft-pill-wrap")?.classList.toggle("hidden", !isPage || cadence === "template");
+}
+
+function openCraftModal(opts = {}) {
+  const {
+    kind = "alternative",
+    slot = "week",
+    cadence = "template",
+    refineSlug = null,
+    historyMode = "push",
+  } = opts;
+  if (!state.studio.llmEnabled) {
+    showToast("Crafting new pages & alternatives is only available in LLM mode (--enable-llm)", true);
+    return false;
+  }
+
+  const existing = refineSlug ? (state.crafted || []).find((it) => it.slug === refineSlug) : null;
+  state.craftRefiningSlug = existing ? existing.slug : null;
+  state.craftModalOpen = true;
+
+  const titleEl = $("#craft-modal-title");
+  const subEl = $("#craft-modal-subtitle");
+  const runBtn = $("#btn-run-craft");
+  const typeRow = $("#craft-type-row");
+  const autoEnableWrap = $("#craft-auto-enable-wrap");
+  const livePanel = $("#craft-live-panel");
+  if (livePanel) livePanel.classList.add("hidden");
+
+  if (existing) {
+    titleEl.textContent = `Refine '${existing.title}' (v${existing.activeVersion} → v${existing.activeVersion + 1})`;
+    subEl.textContent = "Embedded LLM updates this isolated Typst module, verifies Manta + Paper Pro compilation, and saves a new version.";
+    runBtn.textContent = "Refine with Embedded LLM";
+    $("#craft-kind").value = existing.kind;
+    if (existing.slot) $("#craft-slot").value = existing.slot;
+    if (existing.cadence) $("#craft-cadence").value = existing.cadence;
+    if (existing.templateGroup) $("#craft-tpl-group").value = existing.templateGroup;
+    $("#craft-title").value = existing.title;
+    $("#craft-slug").value = existing.slug;
+    $("#craft-slug").readOnly = true;
+    $("#craft-pill").value = existing.pillLabel || "";
+    $("#craft-desc").value = existing.description || "";
+    $("#craft-prompt").value = "";
+    $("#craft-prompt").placeholder = "Describe what to adjust, refine, or redesign in the next version...";
+    typeRow?.classList.add("hidden");
+    autoEnableWrap?.classList.add("hidden");
+  } else {
+    titleEl.textContent = "Craft New Page or Alternative with Embedded LLM";
+    subEl.textContent = "Designs an isolated Typst module in your User Data Home, verifies Manta + Paper Pro compilation, and wires adaptive index/nav links automatically.";
+    runBtn.textContent = "Design with Embedded LLM";
+    $("#craft-kind").value = kind;
+    $("#craft-slot").value = slot;
+    $("#craft-cadence").value = cadence;
+    $("#craft-title").value = "";
+    $("#craft-slug").value = "";
+    $("#craft-slug").readOnly = false;
+    $("#craft-pill").value = "";
+    $("#craft-desc").value = "";
+    $("#craft-prompt").value = "";
+    $("#craft-prompt").placeholder = "Describe sections, grids, columns, trackers, line spacing, and e-paper aesthetic you want...";
+    typeRow?.classList.remove("hidden");
+    autoEnableWrap?.classList.remove("hidden");
+  }
+
+  if ($("#craft-profile")) {
+    $("#craft-profile").value = state.previewProfile || getDefaultProfileName();
+  }
+  syncCraftFormFields();
+  $("#craft-modal").classList.remove("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+  (existing ? $("#craft-prompt") : $("#craft-title"))?.focus();
+  return true;
+}
+
+function closeCraftModal({ historyMode = "push" } = {}) {
+  if (state.craftBusy) return;
+  if (!state.craftModalOpen && $("#craft-modal")?.classList.contains("hidden")) return;
+  state.craftModalOpen = false;
+  state.craftRefiningSlug = null;
+  $("#craft-modal")?.classList.add("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+}
+
+function renderCraftedStudioList() {
+  const container = $("#crafted-items-list");
+  if (!container) return;
+  container.innerHTML = "";
+  const items = state.crafted || [];
+  if (items.length === 0) {
+    container.appendChild(
+      el("div", {
+        class: "muted small",
+        text: state.studio.llmEnabled
+          ? "No crafted pages or alternatives yet. Use + Craft Alternative / + Craft New Page above or directly on any group in Pages & Preview."
+          : "No crafted pages yet. Start Diary Studio with --enable-llm (just studio-llm) to design custom Week/Month/Notes alternatives, templates, and recurring diary pages.",
+      }),
+    );
+    return;
+  }
+
+  for (const it of items) {
+    const tagText =
+      it.kind === "alternative"
+        ? `ALT · ${it.slot}`
+        : it.cadence === "template"
+          ? `TEMPLATE · ${it.templateGroup || "Structured"}`
+          : `PAGE · ${it.cadence}`;
+
+    const verButtons = (it.versions || []).map((v) =>
+      el("button", {
+        class: `btn small ${it.activeVersion === v.version ? "primary" : "secondary"}`,
+        style: "padding:2px 7px;font-size:11px",
+        text: `v${v.version}`,
+        onclick: async () => {
+          if (it.activeVersion === v.version) return;
+          const res = await fetch(`/api/crafted/${encodeURIComponent(it.slug)}/version`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ version: v.version }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) showToast(data.error || "Version switch failed", true);
+          else {
+            state.crafted = data.items || [];
+            renderCraftedStudioList();
+            renderPreview();
+            showToast(`Switched '${it.title}' to v${v.version}`);
+          }
+        },
+      }),
+    );
+
+    const previewBtn = el("button", {
+      class: "btn secondary small",
+      text: "Preview",
+      onclick: () => {
+        const pid = craftedPreviewIdForItem(it);
+        setActiveTab("pages", { historyMode: null });
+        selectPreviewPage(pid, it.title, { immediate: true, historyMode: "push" });
+      },
+    });
+
+    const sourceBtn = el("button", {
+      class: "btn secondary small",
+      text: "View Typst",
+      onclick: async () => {
+        const res = await fetch(`/api/crafted/${encodeURIComponent(it.slug)}/source?version=${it.activeVersion}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) showToast(data.error || "Could not load source", true);
+        else window.alert(`${it.slug}.typ (v${it.activeVersion}):\n\n${String(data.content || "").slice(0, 3500)}`);
+      },
+    });
+
+    const refineBtn = state.studio.llmEnabled
+      ? el("button", {
+          class: "btn primary small",
+          text: "Refine with LLM",
+          disabled: state.llmRunActive || state.craftBusy,
+          onclick: () => openCraftModal({ refineSlug: it.slug }),
+        })
+      : null;
+
+    const delBtn = el("button", {
+      class: "btn danger small",
+      text: "Delete",
+      onclick: async () => {
+        if (!window.confirm(`Delete crafted item '${it.title}' (${it.slug}) and all its versions?`)) return;
+        const res = await fetch(`/api/crafted/${encodeURIComponent(it.slug)}`, { method: "DELETE" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) showToast(data.error || "Delete failed", true);
+        else {
+          state.crafted = data.items || [];
+          if (data.templateCatalog) state.templateCatalog = data.templateCatalog;
+          if (data.config && !state.dirty) state.config = data.config;
+          renderAllConfigEditors();
+          renderCraftedStudioList();
+          if (!isValidClientPageId(state.selectedPage)) resetPreviewSelectionFallback();
+          else renderPreview();
+          showToast(`Deleted '${it.title}'`);
+        }
+      },
+    });
+
+    container.appendChild(
+      el("div", { class: "crafted-row" }, [
+        el("div", {}, [
+          el("strong", { text: it.title }),
+          el("span", { class: "crafted-badge", text: tagText }),
+          el("div", {
+            class: "mono muted small",
+            text: `slug: ${it.slug}${it.kind === "page" && it.cadence !== "template" ? ` · pill: ${it.pillLabel}` : ""} · active: v${it.activeVersion}`,
+          }),
+          it.description ? el("div", { class: "small muted", text: it.description }) : null,
+        ]),
+        el("div", { class: "inline-meta", style: "flex-wrap:wrap" }, [
+          ...verButtons,
+          previewBtn,
+          refineBtn,
+          sourceBtn,
+          delBtn,
+        ]),
+      ]),
+    );
+  }
+}
+
+function wireCraftModal() {
+  $("#btn-close-craft")?.addEventListener("click", () => closeCraftModal());
+  $("#craft-backdrop")?.addEventListener("click", () => closeCraftModal());
+
+  $$("[data-craft-open]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const spec = btn.dataset.craftOpen || "";
+      const [prefix, target] = spec.split(":");
+      if (prefix === "alt") {
+        openCraftModal({ kind: "alternative", slot: target || "week" });
+      } else {
+        openCraftModal({ kind: "page", cadence: target || "template" });
+      }
+    });
+  });
+
+  $("#craft-kind")?.addEventListener("change", () => {
+    syncCraftFormFields();
+    if (state.craftModalOpen) syncUrlFromState("replace");
+  });
+  $("#craft-slot")?.addEventListener("change", () => {
+    if (state.craftModalOpen) syncUrlFromState("replace");
+  });
+  $("#craft-cadence")?.addEventListener("change", () => {
+    syncCraftFormFields();
+    if (state.craftModalOpen) syncUrlFromState("replace");
+  });
+
+  // Auto-derive slug & short nav pill while typing title in Create mode
+  $("#craft-title")?.addEventListener("input", (e) => {
+    if (state.craftRefiningSlug) return;
+    const raw = e.target.value;
+    const slugEl = $("#craft-slug");
+    const pillEl = $("#craft-pill");
+    if (slugEl && (!slugEl.dataset.manual || !slugEl.value.trim())) {
+      slugEl.value = raw.trim() ? slugify(raw) : "";
+    }
+    if (pillEl && (!pillEl.dataset.manual || !pillEl.value.trim())) {
+      pillEl.value = raw.trim().slice(0, 10).trim();
+    }
+  });
+  $("#craft-slug")?.addEventListener("input", (e) => {
+    e.target.dataset.manual = e.target.value.trim() ? "1" : "";
+  });
+  $("#craft-pill")?.addEventListener("input", (e) => {
+    e.target.dataset.manual = e.target.value.trim() ? "1" : "";
+  });
+
+  $("#form-craft")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (state.craftBusy || state.llmRunActive) return;
+
+    const isRefine = Boolean(state.craftRefiningSlug);
+    const slug = isRefine ? state.craftRefiningSlug : slugify($("#craft-slug").value || $("#craft-title").value);
+    const payload = isRefine
+      ? {
+          title: $("#craft-title").value.trim(),
+          pillLabel: $("#craft-pill").value.trim(),
+          description: $("#craft-desc").value.trim(),
+          prompt: $("#craft-prompt").value.trim(),
+          profile: $("#craft-profile").value,
+        }
+      : {
+          kind: $("#craft-kind").value,
+          slot: $("#craft-slot").value,
+          cadence: $("#craft-cadence").value,
+          templateGroup: $("#craft-tpl-group").value,
+          title: $("#craft-title").value.trim(),
+          slug,
+          pillLabel: $("#craft-pill").value.trim(),
+          description: $("#craft-desc").value.trim(),
+          prompt: $("#craft-prompt").value.trim(),
+          profile: $("#craft-profile").value,
+          useReferenceLayout: $("#craft-use-ref").checked,
+          autoEnable: $("#craft-auto-enable").checked,
+        };
+
+    const btn = $("#btn-run-craft");
+    state.craftBusy = true;
+    btn.disabled = true;
+    btn.textContent = isRefine ? "Refining..." : "Designing...";
+
+    try {
+      const endpoint = isRefine
+        ? `/api/crafted/${encodeURIComponent(slug)}/refine`
+        : "/api/crafted/craft";
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = (data.errors && data.errors.join("; ")) || data.error || "Craft request failed";
+        showToast(msg, true);
+        state.craftBusy = false;
+        btn.disabled = false;
+        btn.textContent = isRefine ? "Refine with Embedded LLM" : "Design with Embedded LLM";
+        return;
+      }
+
+      streamRunEvents(
+        data.runId,
+        {
+          panel: $("#craft-live-panel"),
+          stageEl: $("#craft-live-stage"),
+          timerEl: $("#craft-live-timer"),
+          pctEl: $("#craft-live-pct"),
+          barEl: $("#craft-live-bar"),
+          logEl: $("#craft-live-log"),
+          cancelBtn: $("#btn-cancel-craft"),
+        },
+        async (err, donePayload) => {
+          state.craftBusy = false;
+          btn.disabled = false;
+          btn.textContent = isRefine ? "Refine with Embedded LLM" : "Design with Embedded LLM";
+          if (err) {
+            showToast(String(err.message || err), true);
+            return;
+          }
+          if (donePayload?.items) state.crafted = donePayload.items;
+          if (donePayload?.templateCatalog) state.templateCatalog = donePayload.templateCatalog;
+          if (donePayload?.config && !state.dirty) state.config = donePayload.config;
+          renderAllConfigEditors();
+          renderCraftedStudioList();
+          closeCraftModal({ historyMode: null });
+
+          const item = donePayload?.item;
+          const pid = donePayload?.previewPageId || (item ? craftedPreviewIdForItem(item) : null);
+          if (pid && item) {
+            setActiveTab("pages", { historyMode: null });
+            selectPreviewPage(pid, item.title, { immediate: true, historyMode: "push" });
+          }
+
+          if (donePayload?.beforePreviewUrl && donePayload?.afterPreviewUrl && item) {
+            showActionToast(
+              `Refined '${item.title}' (v${item.activeVersion})`,
+              "Verified on Manta + Paper Pro. Inspect Before/After comparison or jump to live preview.",
+              [
+                {
+                  label: "Compare Before / After",
+                  className: "btn primary small",
+                  onClick: () =>
+                    openLightbox({
+                      title: `${item.title} (v${item.activeVersion})`,
+                      items: [
+                        { label: "Before", src: `${donePayload.beforePreviewUrl}?t=${Date.now()}`, view: "before" },
+                        { label: `After (v${item.activeVersion})`, src: `${donePayload.afterPreviewUrl}?t=${Date.now()}`, view: "after" },
+                      ],
+                      activeIndex: 1,
+                    }),
+                },
+              ],
+            );
+          } else if (item) {
+            showToast(`Crafted '${item.title}' (v${item.activeVersion}) — verified on Manta & Paper Pro!`);
+          }
+        },
+      );
+    } catch (err) {
+      state.craftBusy = false;
+      btn.disabled = false;
+      btn.textContent = isRefine ? "Refine with Embedded LLM" : "Design with Embedded LLM";
+      showToast(String(err?.message || err), true);
+    }
+  });
 }
 
 async function refreshBuilds() {
@@ -3526,6 +4172,9 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     if (parsed.modal !== "build") {
       closeBuildModal({ historyMode: null });
     }
+    if (parsed.modal !== "craft") {
+      closeCraftModal({ historyMode: null });
+    }
     if (parsed.modal !== "annotator" && ANN.open) {
       forceCloseAnnotator({ historyMode: null });
     }
@@ -3555,6 +4204,14 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     // 10. Open / update target modal
     if (parsed.modal === "build") {
       openBuildModal({ historyMode: null });
+    } else if (parsed.modal === "craft") {
+      openCraftModal({
+        kind: parsed.craftKind,
+        slot: parsed.craftSlot,
+        cadence: parsed.craftCadence,
+        refineSlug: parsed.craftSlug,
+        historyMode: null,
+      });
     } else if (parsed.modal === "annotator") {
       if (ANN.open && ANN.annPageType === state.selectedPage && ANN.annProfile === state.previewProfile) {
         setAnnTool(parsed.annTool, { syncUrl: false });
@@ -3629,6 +4286,7 @@ async function loadInitialState({ fromUrl = false } = {}) {
   state.profileList = data.profileList || [];
   state.templateOverrides = data.templateOverrides || [];
   state.templateVersions = data.templateVersions || [];
+  state.crafted = data.crafted || [];
   state.builds = data.builds;
   state.requests = data.requests;
   state.feedback = data.feedback;
@@ -3656,6 +4314,7 @@ async function loadInitialState({ fromUrl = false } = {}) {
   renderDynamicProfileSelectors();
   renderAllProfilesTab();
   renderTemplateVersions();
+  renderCraftedStudioList();
   renderRequests();
   renderFeedback();
   renderBuildsHistory();
@@ -4167,7 +4826,9 @@ function wireEvents() {
     if (state.buildModalOpen) syncUrlFromState("replace");
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.buildModalOpen && !ANN.open && !LIGHTBOX.open) {
+    if (e.key === "Escape" && state.craftModalOpen && !ANN.open && !LIGHTBOX.open) {
+      closeCraftModal({ historyMode: "push" });
+    } else if (e.key === "Escape" && state.buildModalOpen && !ANN.open && !LIGHTBOX.open) {
       closeBuildModal({ historyMode: "push" });
     }
   });
@@ -4289,6 +4950,7 @@ function wireEvents() {
 
 wireAnnotator();
 wireLightbox();
+wireCraftModal();
 wireEvents();
 loadInitialState({ fromUrl: true })
   .then(() => fetchLlmModelsIfEnabled())
