@@ -8,16 +8,16 @@
   MONTH_NAMES, MONTH_SHORT, WEEKDAY_LETTERS, pad2, days-in-month, quarter-of,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, lbl-hub,
+  lbl-year, lbl-month, lbl-week, lbl-day,
   lbl-year-goals, lbl-reading-log, lbl-tv-log, lbl-quarter,
   lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
-  lbl-crafted-quarter,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, vrule, section-label, top-nav, page-footer,
-  lined-block, priorities-block, task-list-block, dot-notes-block, adaptive-pill-bar,
+  lined-block, priorities-block, task-list-block, dot-notes-block,
 )
+#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-quarter, adaptive-pill-bar
 #import "../crafted/registry.typ": crafted-pages-enabled
 
 // Helper: pill button >= 20 pt tall

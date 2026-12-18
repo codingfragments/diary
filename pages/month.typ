@@ -6,15 +6,15 @@
   enabled-holidays,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, lbl-quarter, lbl-hub,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-quarter,
   lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
-  lbl-crafted-month,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, vrule, section-label,
-  top-nav, page-footer, lined-block, dot-notes-block, adaptive-pill-bar,
+  top-nav, page-footer, lined-block, dot-notes-block,
 )
+#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-month, adaptive-pill-bar
 #import "../crafted/registry.typ": (
   crafted-alt-meta, crafted-pages-enabled, render-crafted-alternative,
 )

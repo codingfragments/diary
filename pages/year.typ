@@ -5,15 +5,15 @@
   month-calendar-rows, week-info, year-weeks, days-in-year, iso-date,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, lbl-hub,
+  lbl-year, lbl-month, lbl-week, lbl-day,
   lbl-year-goals, lbl-reading-log, lbl-tv-log,
   lbl-projects, lbl-areas, lbl-notes-index, lbl-templates-index,
-  lbl-crafted-page,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
-  p-pt, p-col, sans, mono, hrule, top-nav, page-footer, adaptive-pill-bar,
+  p-pt, p-col, sans, mono, hrule, top-nav, page-footer,
 )
+#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-page, adaptive-pill-bar
 #import "../crafted/registry.typ": crafted-pages-enabled
 
 #let year-page(prof, cfg, holidays-by-date: (:), total-pages: 524, available: none) = {

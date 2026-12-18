@@ -7,13 +7,16 @@
 
 #import "lib/calendar.typ": MONTH_NAMES, MONTH_SHORT, pad2, week-info, year-weeks, holidays-map
 #import "lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-custom, lbl-hub,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-day-notes, lbl-custom,
   lbl-year-goals, lbl-reading-log, lbl-tv-log, lbl-quarter,
   lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
   lbl-projects, lbl-project, lbl-project-note,
   lbl-areas, lbl-area, lbl-area-note,
   lbl-notes-index, lbl-notes-pool,
-  lbl-templates-index, lbl-templates-index-page, lbl-template,
+  lbl-templates-index, lbl-template,
+)
+#import "lib/adaptive.typ": (
+  lbl-hub, lbl-templates-index-page, templates-index-page-count,
   lbl-crafted-page, lbl-crafted-quarter, lbl-crafted-month, lbl-crafted-week,
 )
 #import "pages/year.typ": year-page
@@ -28,8 +31,7 @@
   month-habits-page, month-fitness-page, month-gratitude-page, month-review-page,
 )
 #import "pages/templates.typ": (
-  TEMPLATE_CATALOG, ALL_TEMPLATES, template-meta, templates-index-page-count,
-  templates-index-page, template-page,
+  TEMPLATE_CATALOG, template-meta, templates-index-page, template-page,
 )
 #import "pages/hub.typ": hub-page, crafted-host-page
 #import "crafted/registry.typ": (
@@ -89,6 +91,7 @@
   crafted-yearly.len() + crafted-diary.len() + crafted-quarterly.len() + crafted-monthly.len() + crafted-weekly.len()
 ) > 0
 #let needs-hub = has-any-crafted-pages
+#let all-templates = TEMPLATE_CATALOG + CRAFTED_TEMPLATES
 #let tpl-index-pages-n = if enabled-templates.len() > 0 { templates-index-page-count(enabled-templates.len()) } else { 0 }
 
 // Validate enabled_templates slugs eagerly
@@ -456,7 +459,7 @@
   join-pages(enabled-templates.map(slug => template-page(prof, cfg, slug, headerless: true, available: ())))
 } else if build-mode == "templates-all" {
   // Standalone headerless export of ALL templates (built-in + crafted) regardless of enabled_templates
-  join-pages(ALL_TEMPLATES.map(t => template-page(prof, cfg, t.slug, headerless: true, available: ())))
+  join-pages(all-templates.map(t => template-page(prof, cfg, t.slug, headerless: true, available: ())))
 } else if build-mode == "page" {
   // Single-page fast preview for Diary Studio web app
   let pair = sample-weekend-pair(year)
@@ -544,8 +547,12 @@
   } else if single-page-type == "hub" {
     hub-page(prof, cfg, available: empty-avail)
   } else if single-page-type == "templates-index" {
-    let preview-slugs = if enabled-templates.len() > 0 { enabled-templates } else { ALL_TEMPLATES.map(t => t.slug) }
-    templates-index-page(prof, cfg, preview-slugs, page-num: 1, total-index-pages: templates-index-page-count(preview-slugs.len()), available: empty-avail)
+    let preview-slugs = if enabled-templates.len() > 0 { enabled-templates } else { all-templates.map(t => t.slug) }
+    if templates-index-page-count(preview-slugs.len()) > 1 {
+      templates-index-page(prof, cfg, preview-slugs, page-num: 1, total-index-pages: templates-index-page-count(preview-slugs.len()), available: empty-avail)
+    } else {
+      templates-index-page(prof, cfg, preview-slugs, available: empty-avail)
+    }
   } else if single-page-type.starts-with("week-alt:") {
     let vid = single-page-type.slice(9)
     week-page(prof, cfg, w02, holidays-by-date: hols, variant-override: vid, available: empty-avail)
@@ -697,8 +704,12 @@
     pages.push(emit-crafted-standalone(item, avail))
   }
   if enabled-templates.len() > 0 {
-    for p in range(1, tpl-index-pages-n + 1) {
-      pages.push(templates-index-page(prof, cfg, enabled-templates, page-num: p, total-index-pages: tpl-index-pages-n, available: avail))
+    if tpl-index-pages-n > 1 {
+      for p in range(1, tpl-index-pages-n + 1) {
+        pages.push(templates-index-page(prof, cfg, enabled-templates, page-num: p, total-index-pages: tpl-index-pages-n, available: avail))
+      }
+    } else {
+      pages.push(templates-index-page(prof, cfg, enabled-templates, available: avail))
     }
     for slug in enabled-templates {
       pages.push(template-page(prof, cfg, slug, headerless: false, available: avail))
@@ -796,8 +807,12 @@
   }
   // Dedicated Templates section: ONLY rendered when >= 1 template is selected!
   if enabled-templates.len() > 0 {
-    for p in range(1, tpl-index-pages-n + 1) {
-      pages.push(templates-index-page(prof, cfg, enabled-templates, page-num: p, total-index-pages: tpl-index-pages-n, available: link-avail))
+    if tpl-index-pages-n > 1 {
+      for p in range(1, tpl-index-pages-n + 1) {
+        pages.push(templates-index-page(prof, cfg, enabled-templates, page-num: p, total-index-pages: tpl-index-pages-n, available: link-avail))
+      }
+    } else {
+      pages.push(templates-index-page(prof, cfg, enabled-templates, available: link-avail))
     }
     for slug in enabled-templates {
       pages.push(template-page(prof, cfg, slug, headerless: false, available: link-avail))

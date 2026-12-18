@@ -4,11 +4,13 @@
 
 #import "../lib/calendar.typ": MONTH_NAMES, MONTH_SHORT, pad2
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-quarter, lbl-hub, lbl-custom,
+  lbl-year, lbl-month, lbl-week, lbl-quarter, lbl-custom,
   lbl-year-goals, lbl-reading-log, lbl-tv-log,
   lbl-projects, lbl-areas, lbl-notes-index, lbl-templates-index,
-  lbl-crafted-page, lbl-crafted-quarter, lbl-crafted-month, lbl-crafted-week,
   page-anchor, safe-link,
+)
+#import "../lib/adaptive.typ": (
+  lbl-hub, lbl-crafted-page, lbl-crafted-quarter, lbl-crafted-month, lbl-crafted-week,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer,

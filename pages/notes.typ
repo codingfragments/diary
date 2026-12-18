@@ -3,8 +3,9 @@
 
 #import "../lib/calendar.typ": pad2
 #import "../lib/nav.typ": (
-  lbl-year, lbl-week, lbl-notes-index, lbl-notes-pool, lbl-custom, lbl-crafted-page, page-anchor, safe-link,
+  lbl-year, lbl-week, lbl-notes-index, lbl-notes-pool, lbl-custom, page-anchor, safe-link,
 )
+#import "../lib/adaptive.typ": lbl-crafted-page
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer, dot-grid-box,
 )
