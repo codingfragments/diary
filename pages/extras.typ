@@ -8,15 +8,17 @@
   MONTH_NAMES, MONTH_SHORT, WEEKDAY_LETTERS, pad2, days-in-month, quarter-of,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-hub,
   lbl-year-goals, lbl-reading-log, lbl-tv-log, lbl-quarter,
   lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
+  lbl-crafted-quarter,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, vrule, section-label, top-nav, page-footer,
-  lined-block, priorities-block, task-list-block, dot-notes-block,
+  lined-block, priorities-block, task-list-block, dot-notes-block, adaptive-pill-bar,
 )
+#import "../crafted/registry.typ": crafted-pages-enabled
 
 // Helper: pill button >= 20 pt tall
 #let nav-pill(prof, text-str, dest, active: false, available: none) = {
@@ -314,10 +316,23 @@
       safe-link(next-q, available, mono(prof, size: 6.8pt, color: if next-q != none { "mid" } else { "faint" })[Next Q ›]),
     )
   )
-  place(top + right, dx: -mr, dy: 99pt,
-    stack(dir: ltr, spacing: 5pt,
-      ..months-in-q.map(m => nav-pill(prof, MONTH_SHORT.at(m - 1) + " ›", lbl-month(year, m), available: available))
-    )
+  let q-pills = months-in-q.map(m => (MONTH_SHORT.at(m - 1) + " ›", lbl-month(year, m)))
+  for item in crafted-pages-enabled(cfg, cadence: "quarterly") {
+    q-pills.push((item.pill_label, lbl-crafted-quarter(item.slug, year, q)))
+  }
+  adaptive-pill-bar(
+    prof,
+    q-pills,
+    y: 99pt,
+    dx: -mr,
+    align-right: true,
+    max-w: body-w - 190pt,
+    font-size: 6pt,
+    inset-x: 6pt,
+    spacing: 4pt,
+    hub-dest: lbl-hub(),
+    hub-prefix: "Hub",
+    available: available,
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 

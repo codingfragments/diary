@@ -9,11 +9,12 @@
 //   headerless: true  -> Standalone Template Export (NO header nav, NO footer, pure full-page canvas)
 
 #import "../lib/calendar.typ": pad2
-#import "../lib/nav.typ": lbl-week, lbl-templates-index, lbl-template, page-anchor, safe-link
+#import "../lib/nav.typ": lbl-week, lbl-templates-index, lbl-templates-index-page, lbl-template, page-anchor, safe-link
 #import "../lib/components.typ": (
   p-pt, p-mm, p-col, sans, mono, hrule, vrule, section-label, top-nav,
   lined-block, task-list-block, dot-grid-box, dot-notes-block,
 )
+#import "../crafted/registry.typ": CRAFTED_TEMPLATES, render-crafted-template
 
 #let TEMPLATE_CATALOG = (
   (slug: "meeting-notes", title: "Meeting Notes", group: "Structured"),
@@ -36,11 +37,17 @@
   (slug: "paper-isometric", title: "Simple Notes · Isometric", group: "Paper"),
 )
 
+#let ALL_TEMPLATES = TEMPLATE_CATALOG + CRAFTED_TEMPLATES
+
 #let template-meta(slug) = {
-  for t in TEMPLATE_CATALOG {
+  for t in ALL_TEMPLATES {
     if t.slug == slug { return t }
   }
   none
+}
+
+#let templates-index-page-count(total) = {
+  if total <= 30 { 1 } else { calc.ceil(total / 24) }
 }
 
 // Pure geometry for template pages:
@@ -85,24 +92,59 @@
 }
 
 // ---------- TEMPLATES SECTION INDEX (header nav ONLY, no footer) ----------
-#let templates-index-page(prof, cfg, enabled-slugs, available: none) = {
+#let templates-index-page(prof, cfg, enabled-slugs, page-num: 1, total-index-pages: 1, available: none) = {
   let f = tpl-geom(prof, headerless: false)
-  tpl-chrome(prof, cfg, lbl-templates-index(), headerless: false, available: available)
-  tpl-title-bar(prof, f, "Templates", subtitle: str(enabled-slugs.len()) + " ENABLED")
+  let pid = lbl-templates-index-page(page-num)
+  tpl-chrome(prof, cfg, pid, headerless: false, available: available)
+  let sub = if total-index-pages > 1 {
+    str(enabled-slugs.len()) + " ENABLED · PAGE " + str(page-num) + "/" + str(total-index-pages)
+  } else {
+    str(enabled-slugs.len()) + " ENABLED"
+  }
+  tpl-title-bar(prof, f, "Templates", subtitle: sub)
+
+  if total-index-pages > 1 {
+    let prev-idx = if page-num > 1 { lbl-templates-index-page(page-num - 1) } else { none }
+    let next-idx = if page-num < total-index-pages { lbl-templates-index-page(page-num + 1) } else { none }
+    place(top + right, dx: -f.mr, dy: f.top - 2pt,
+      stack(dir: ltr, spacing: 5pt,
+        if prev-idx != none {
+          safe-link(prev-idx, available,
+            box(height: 20pt, inset: (x: 7pt), radius: 4.5pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
+              align(center + horizon, mono(prof, size: 6pt, weight: "bold", color: "ink")[‹ Prev]))
+          )
+        },
+        if next-idx != none {
+          safe-link(next-idx, available,
+            box(height: 20pt, inset: (x: 7pt), radius: 4.5pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
+              align(center + horizon, mono(prof, size: 6pt, weight: "bold", color: "ink")[Next ›]))
+          )
+        },
+      )
+    )
+  }
+
   let body-y = f.top + 32pt
+  let per-page = if total-index-pages > 1 { 24 } else { enabled-slugs.len() }
+  let start-i = (page-num - 1) * per-page
+  let end-i = calc.min(enabled-slugs.len(), start-i + per-page)
+  let slice = if start-i < end-i { enabled-slugs.slice(start-i, end-i) } else { () }
 
-  let cols = 2
-  let gap = 12pt
-  let cw = (f.w - gap) / cols
-  let rows = calc.max(1, calc.ceil(enabled-slugs.len() / cols))
-  let rh = calc.min(48pt, (f.bot - body-y) / rows)
+  // Adaptive columns: 2 cols up to 18 items, 3 cols for 19+ items (guarantees >= 20 pt tap height)
+  let cols = if slice.len() > 18 { 3 } else { 2 }
+  let gap = if cols == 3 { 8pt } else { 12pt }
+  let cw = (f.w - (cols - 1) * gap) / cols
+  let rows = calc.max(1, calc.ceil(slice.len() / cols))
+  let rh = calc.max(24pt, calc.min(48pt, (f.bot - body-y) / rows))
+  let box-h = calc.max(20pt, rh - 6pt)
 
-  for (idx, slug) in enabled-slugs.enumerate() {
+  for (local-idx, slug) in slice.enumerate() {
+    let global-idx = start-i + local-idx
     let meta = template-meta(slug)
     let title = if meta != none { meta.title } else { slug }
     let grp = if meta != none { meta.group } else { "Template" }
-    let col = calc.rem(idx, cols)
-    let r = calc.quo(idx, cols)
+    let col = calc.rem(local-idx, cols)
+    let r = calc.quo(local-idx, cols)
     let cx = f.ml + col * (cw + gap)
     let cy = body-y + r * rh
 
@@ -110,17 +152,17 @@
       safe-link(lbl-template(slug), available,
         box(
           width: cw,
-          height: rh - 6pt,
-          inset: (x: 10pt),
+          height: box-h,
+          inset: (x: if cols == 3 { 7pt } else { 10pt }),
           radius: 5pt,
           stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
           align(horizon, grid(
             columns: (auto, 1fr, auto),
-            column-gutter: 7pt,
+            column-gutter: if cols == 3 { 5pt } else { 7pt },
             align: (left + horizon, left + horizon, right + horizon),
-            mono(prof, size: 7pt, weight: "bold", color: "accent")[#pad2(idx + 1)],
-            sans(prof, size: 8.5pt, weight: "medium", color: "ink")[#title],
-            mono(prof, size: 5.5pt, color: "line")[#upper(grp) ›],
+            mono(prof, size: if cols == 3 { 6.2pt } else { 7pt }, weight: "bold", color: "accent")[#pad2(global-idx + 1)],
+            sans(prof, size: if cols == 3 { 7.4pt } else { 8.5pt }, weight: "medium", color: "ink")[#title],
+            mono(prof, size: if cols == 3 { 5pt } else { 5.5pt }, color: "line")[#upper(grp) ›],
           ))
         )
       )
@@ -572,5 +614,6 @@
   else if slug == "paper-storybook" { render-paper-storybook(prof, f) }
   else if slug == "paper-slides" { render-paper-slides(prof, f) }
   else if slug == "paper-isometric" { render-paper-isometric(prof, f) }
+  else if template-meta(slug) != none { render-crafted-template(slug, prof, f) }
   else { panic("Unknown template slug: " + str(slug)) }
 }

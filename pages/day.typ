@@ -21,6 +21,7 @@
   p-pt, p-col, sans, mono, hrule, vrule, section-label, top-nav, page-footer, week-strip,
   schedule-block, priorities-block, task-list-block, lined-block, dot-notes-block,
 )
+#import "../crafted/registry.typ": crafted-alt-meta, render-crafted-alternative
 
 // Shared weekday/day header used identically on day-page and day-notes-page.
 #let day-header(
@@ -328,13 +329,30 @@
   dot-notes-block(prof, ml, journal-y, body-w, body-bot - journal-y, label-text: "Open Journal")
 }
 
-#let render-workday-body(variant, prof, cfg, ml, body-top, body-bot, body-w) = {
+#let render-workday-body(variant, prof, cfg, ml, body-top, body-bot, body-w, ctx-extra: (:)) = {
   if variant == "deep-work" {
     body-workday-deep-work(prof, cfg, ml, body-top, body-bot, body-w)
   } else if variant == "cornell" {
     body-workday-cornell(prof, cfg, ml, body-top, body-bot, body-w)
   } else if variant == "reflection" {
     body-workday-reflection(prof, cfg, ml, body-top, body-bot, body-w)
+  } else if variant != "classic" and crafted-alt-meta("workday", variant) != none {
+    render-crafted-alternative(
+      "workday",
+      variant,
+      prof,
+      cfg,
+      (
+        ml: ml,
+        mr: p-pt(prof.margins_pt.right),
+        pw: p-pt(prof.page.width_pt),
+        ph: p-pt(prof.page.height_pt),
+        body_top: body-top,
+        body_bot: body-bot,
+        body_w: body-w,
+        body_h: body-bot - body-top,
+      ) + ctx-extra,
+    )
   } else {
     body-workday-classic(prof, cfg, ml, body-top, body-bot, body-w)
   }
@@ -397,15 +415,33 @@
   )
 
   // ---------- BODY (y = 140 .. 564 pt) ----------
+  let day-ctx = (date: d, year: year, month: d.month(), day: d.day(), weekday: d.weekday(), holidays: day-events, available: available)
   if not is-weekend {
     let wv = if variant-override != none { variant-override } else { workday-variant }
-    render-workday-body(wv, prof, cfg, ml, body-top, body-bot, body-w)
+    render-workday-body(wv, prof, cfg, ml, body-top, body-bot, body-w, ctx-extra: day-ctx)
   } else {
     let ev = if variant-override != none { variant-override } else { weekend-variant }
     if ev == "open-journal" {
       body-weekend-open-journal(prof, cfg, ml, body-top, body-bot, body-w)
     } else if ev == "same-as-workday" {
-      render-workday-body(workday-variant, prof, cfg, ml, body-top, body-bot, body-w)
+      render-workday-body(workday-variant, prof, cfg, ml, body-top, body-bot, body-w, ctx-extra: day-ctx)
+    } else if ev != "plans-diary" and crafted-alt-meta("weekend", ev) != none {
+      render-crafted-alternative(
+        "weekend",
+        ev,
+        prof,
+        cfg,
+        (
+          ml: ml,
+          mr: mr,
+          pw: pw,
+          ph: p-pt(prof.page.height_pt),
+          body_top: body-top,
+          body_bot: body-bot,
+          body_w: body-w,
+          body_h: body-bot - body-top,
+        ) + day-ctx,
+      )
     } else {
       body-weekend-plans-diary(prof, cfg, ml, body-top, body-bot, body-w)
     }
@@ -487,6 +523,27 @@
     }
   } else if notes-style == "blank" {
     // Nude / completely blank open canvas below the weekday header
+  } else if notes-style != "dotted" and crafted-alt-meta("notes", notes-style) != none {
+    render-crafted-alternative(
+      "notes",
+      notes-style,
+      prof,
+      cfg,
+      (
+        kind: "day-notes",
+        date: d,
+        year: year,
+        ml: ml,
+        mr: mr,
+        pw: pw,
+        ph: p-pt(prof.page.height_pt),
+        body_top: body-top,
+        body_bot: body-bot,
+        body_w: body-w,
+        body_h: body-h,
+        available: available,
+      ),
+    )
   } else {
     dot-notes-block(prof, ml, body-top, body-w, body-h, label-text: "Daily Notes")
   }

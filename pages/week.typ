@@ -5,11 +5,15 @@
   iso-date, quarter-of,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, page-anchor, safe-link,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-hub, lbl-crafted-week,
+  page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer,
-  mini-month, lined-block, habit-tracker-block, dot-grid-box,
+  mini-month, lined-block, habit-tracker-block, dot-grid-box, adaptive-pill-bar,
+)
+#import "../crafted/registry.typ": (
+  crafted-alt-meta, crafted-pages-enabled, render-crafted-alternative,
 )
 
 // Render one Week page for a week entry from calendar.typ / iso-week-info.
@@ -20,6 +24,7 @@
   prev-week-lbl: none,
   next-week-lbl: none,
   holidays-by-date: (:),
+  variant-override: none,
   available: none,
 ) = {
   let pw = p-pt(prof.page.width_pt)
@@ -88,6 +93,59 @@
   // Heavy header divider
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
+  // Optional adaptive weekly companion strip (ONLY rendered when >= 1 crafted weekly page is enabled)
+  let opts = cfg.at("options", default: (:))
+  let weekly-companions = crafted-pages-enabled(cfg, cadence: "weekly")
+  let eff-body-top = body-top
+  if weekly-companions.len() > 0 {
+    let w-pills = weekly-companions.map(item => (item.pill_label, lbl-crafted-week(item.slug, week.iso_year, week.iso_week)))
+    adaptive-pill-bar(
+      prof,
+      w-pills,
+      y: body-top - 2pt,
+      dx: ml,
+      align-right: false,
+      max-w: body-w,
+      font-size: 6pt,
+      inset-x: 6pt,
+      spacing: 4pt,
+      hub-dest: lbl-hub(),
+      hub-prefix: "Hub",
+      available: available,
+    )
+    eff-body-top = body-top + 24pt
+  }
+
+  let week-variant = if variant-override != none { variant-override } else { opts.at("week_variant", default: "classic") }
+  let custom-alt = if week-variant != "classic" { crafted-alt-meta("week", week-variant) } else { none }
+
+  if custom-alt != none {
+    render-crafted-alternative(
+      "week",
+      week-variant,
+      prof,
+      cfg,
+      (
+        year: year,
+        week: week,
+        owner_month: owner-month,
+        week_start: ws,
+        weekday_shorts: wd-shorts,
+        prev_week_lbl: prev-week-lbl,
+        next_week_lbl: next-week-lbl,
+        holidays: holidays-by-date,
+        ml: ml,
+        mr: mr,
+        pw: pw,
+        ph: p-pt(prof.page.height_pt),
+        body_top: eff-body-top,
+        body_bot: body-bot,
+        body_w: body-w,
+        body_h: body-bot - eff-body-top,
+        available: available,
+      ),
+    )
+  } else {
   // ---------- BODY TOP: INTENTIONS + HABITS (from config/2027.yaml) ----------
   let tmpl = cfg.templates.week
   let intent-lines = 3
@@ -107,12 +165,12 @@
   let habit-x = ml + intent-w + top-gap
   let habit-w = body-w - intent-w - top-gap
 
-  lined-block(prof, ml, body-top, intent-w, label-text: "Intentions", lines: intent-lines, spacing: 19pt)
-  habit-tracker-block(prof, habit-x, body-top, habit-w, rows: habit-rows, days: habit-days, week-start: ws)
+  lined-block(prof, ml, eff-body-top, intent-w, label-text: "Intentions", lines: intent-lines, spacing: 19pt)
+  habit-tracker-block(prof, habit-x, eff-body-top, habit-w, rows: habit-rows, days: habit-days, week-start: ws)
 
   // ---------- BODY MAIN: 2 x 4 DAY CARD GRID ----------
   let top-block-h = calc.max(20pt + intent-lines * 19pt, 13pt + habit-rows * 14pt + 10pt)
-  let gtop = body-top + calc.max(78pt, top-block-h + 8pt)
+  let gtop = eff-body-top + calc.max(78pt, top-block-h + 8pt)
   let gbot = body-bot
   let gap = 8pt
   let cwid = (body-w - gap) / 2
@@ -184,6 +242,7 @@
       place(top + left, dx: cx, dy: cy, safe-link(next-week-lbl, available, nw-hdr))
       place(top + left, dx: cx + 9pt, dy: cy + 23pt, dot-grid-box(prof, cwid - 18pt, ch - 29pt))
     }
+  }
   }
 
   // ---------- FOOTER (y = 570 .. 584 pt) ----------

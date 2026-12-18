@@ -6,16 +6,20 @@
   enabled-holidays,
 )
 #import "../lib/nav.typ": (
-  lbl-year, lbl-month, lbl-week, lbl-day, lbl-quarter,
+  lbl-year, lbl-month, lbl-week, lbl-day, lbl-quarter, lbl-hub,
   lbl-month-habits, lbl-month-fitness, lbl-month-gratitude, lbl-month-review,
+  lbl-crafted-month,
   page-anchor, safe-link,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, vrule, section-label,
-  top-nav, page-footer, lined-block, dot-notes-block,
+  top-nav, page-footer, lined-block, dot-notes-block, adaptive-pill-bar,
+)
+#import "../crafted/registry.typ": (
+  crafted-alt-meta, crafted-pages-enabled, render-crafted-alternative,
 )
 
-#let month-page(prof, cfg, month, holidays-by-date: (:), available: none) = {
+#let month-page(prof, cfg, month, holidays-by-date: (:), variant-override: none, available: none) = {
   let pw = p-pt(prof.page.width_pt)
   let ml = p-pt(prof.margins_pt.left)
   let mr = p-pt(prof.margins_pt.right)
@@ -82,7 +86,8 @@
     )
   }
 
-  // Monthly companion pills (Habits, Fitness, Gratitude, Review, Quarter — only for enabled sections)
+  // Monthly companion pills (Habits, Fitness, Gratitude, Review, Quarter + crafted monthly companions)
+  // Adaptive pill bar prevents header collision and spills cleanly to `+N Hub` when crowded.
   let opts = cfg.at("options", default: (:))
   let inc = opts.at("include", default: (:))
   let m-pills = ()
@@ -91,26 +96,55 @@
   if inc.at("month_fitness", default: true) { m-pills.push(("Fitness", lbl-month-fitness(year, month))) }
   if inc.at("month_gratitude", default: true) { m-pills.push(("Gratitude", lbl-month-gratitude(year, month))) }
   if inc.at("month_review", default: true) { m-pills.push(("Review", lbl-month-review(year, month))) }
-  if m-pills.len() > 0 {
-    place(top + right, dx: -mr, dy: 103pt,
-      stack(dir: ltr, spacing: 3.5pt,
-        ..m-pills.map(((lbl, dest)) =>
-          safe-link(dest, available,
-            box(
-              height: 20pt,
-              inset: (x: 5.5pt),
-              radius: 4.5pt,
-              stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-              align(center + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "ink")[#lbl])
-            )
-          )
-        )
-      )
-    )
+  for item in crafted-pages-enabled(cfg, cadence: "monthly") {
+    m-pills.push((item.pill_label, lbl-crafted-month(item.slug, year, month)))
   }
+  adaptive-pill-bar(
+    prof,
+    m-pills,
+    y: 103pt,
+    dx: -mr,
+    align-right: true,
+    max-w: body-w - 186pt,
+    font-size: 5.8pt,
+    inset-x: 5.5pt,
+    spacing: 3.5pt,
+    hub-dest: lbl-hub(),
+    hub-prefix: "Hub",
+    available: available,
+  )
 
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
+  let month-variant = if variant-override != none { variant-override } else { opts.at("month_variant", default: "classic") }
+  let custom-alt = if month-variant != "classic" { crafted-alt-meta("month", month-variant) } else { none }
+
+  if custom-alt != none {
+    render-crafted-alternative(
+      "month",
+      month-variant,
+      prof,
+      cfg,
+      (
+        year: year,
+        month: month,
+        month_name: MONTH_NAMES.at(month - 1),
+        week_start: ws,
+        rows: rows,
+        holidays: holidays-by-date,
+        month_holidays: month-hols,
+        ml: ml,
+        mr: mr,
+        pw: pw,
+        ph: p-pt(prof.page.height_pt),
+        body_top: body-top,
+        body_bot: body-bot,
+        body_w: body-w,
+        body_h: body-bot - body-top,
+        available: available,
+      ),
+    )
+  } else {
   // ---------- BODY TOP: MONTH CALENDAR GRID ----------
   let grid-top = body-top
   let grid-h = 296pt
@@ -201,6 +235,7 @@
   let goal-spacing = if goal-lines > 1 { calc.min(22pt, (bot-h - 24pt) / (goal-lines - 1)) } else { 22pt }
   lined-block(prof, ml, bot-y, left-w, label-text: "Month Goals", lines: goal-lines, spacing: goal-spacing)
   dot-notes-block(prof, right-x, bot-y, right-w, bot-h, label-text: notes-lbl)
+  }
 
   // ---------- FOOTER ----------
   page-footer(
