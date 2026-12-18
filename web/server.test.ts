@@ -34,7 +34,7 @@ async function loadFixtureConfig(): Promise<PlannerConfig> {
 beforeAll(async () => {
   fixtureRoot = await mkdtemp(path.join(os.tmpdir(), "diary-studio-test-"));
   fixtureInbox = path.join(fixtureRoot, "inbox");
-  for (const dir of ["lib", "pages", "config", "profiles", "web/public"]) {
+  for (const dir of ["crafted", "lib", "pages", "config", "profiles", "web/public"]) {
     await cp(path.join(SRC_REPO, dir), path.join(fixtureRoot, dir), { recursive: true });
   }
   await cp(path.join(SRC_REPO, "planner.typ"), path.join(fixtureRoot, "planner.typ"));

@@ -12,6 +12,12 @@ import { copyFile, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, st
 import path from "node:path";
 import crypto from "node:crypto";
 import { isValidSlug, normalizeConfig, type PlannerConfig } from "./config-utils.ts";
+import {
+  craftedItemFilePath,
+  generateCraftedRegistryTyp,
+  loadCraftedManifest,
+  type CraftedManifest,
+} from "./crafted.ts";
 
 export const SAFE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const ALLOWED_TEMPLATE_ROOTS = ["pages", "lib"];
@@ -31,6 +37,7 @@ export interface DataHomePaths {
   configsDir: string;
   profilesDir: string;
   templatesDir: string;
+  craftedDir: string;
   annotationsDir: string;
   requestsDir: string;
   buildsDir: string;
@@ -83,6 +90,7 @@ export function resolveDataHomePaths(appRoot: string, dataDir: string): DataHome
     configsDir: isRepoDataDir ? path.join(normData, "config") : path.join(normData, "configs"),
     profilesDir: path.join(normData, "profiles"),
     templatesDir: isRepoDataDir ? normData : path.join(normData, "templates"),
+    craftedDir: path.join(studioRoot, "crafted"),
     annotationsDir: path.join(studioRoot, "annotations"),
     requestsDir: path.join(studioRoot, "requests"),
     buildsDir: path.join(studioRoot, "builds"),
@@ -109,6 +117,7 @@ export async function ensureDataHomeInitialized(paths: DataHomePaths): Promise<{
     mkdir(paths.configsDir, { recursive: true }),
     mkdir(paths.profilesDir, { recursive: true }),
     mkdir(paths.templatesDir, { recursive: true }),
+    mkdir(paths.craftedDir, { recursive: true }),
     mkdir(paths.annotationsDir, { recursive: true }),
     mkdir(paths.requestsDir, { recursive: true }),
     mkdir(paths.buildsDir, { recursive: true }),
@@ -306,15 +315,27 @@ export async function resetPrivateTemplateOverride(paths: DataHomePaths, relPath
   return true;
 }
 
+export interface TypstOverlayOptions {
+  craftedManifestOverride?: CraftedManifest;
+  seedCraftedFiles?: Record<string, string>;
+}
+
 // Build an ephemeral Typst workspace combining immutable built-ins from appRoot
-// with user overrides from <dataDir>/templates/ and <dataDir>/profiles/.
-// In repo-data mode (appRoot === dataDir), simply yields appRoot with zero overhead.
+// with user overrides from <dataDir>/templates/, <dataDir>/profiles/, and <dataDir>/crafted/.
+// In repo-data mode (appRoot === dataDir) with zero crafted items and no overrides, simply yields appRoot.
 export async function withTypstOverlay<T>(
   paths: DataHomePaths,
   fn: (workRoot: string) => Promise<T>,
   extraConfig?: { relPath: string; content: string },
+  overlayOpts?: TypstOverlayOptions,
 ): Promise<T> {
-  if (paths.isRepoDataDir && !extraConfig) {
+  const craftedManifest = overlayOpts?.craftedManifestOverride ?? (await loadCraftedManifest(paths.craftedDir));
+  const hasCrafted =
+    craftedManifest.items.length > 0 ||
+    Boolean(overlayOpts?.craftedManifestOverride) ||
+    Boolean(overlayOpts?.seedCraftedFiles && Object.keys(overlayOpts.seedCraftedFiles).length > 0);
+
+  if (paths.isRepoDataDir && !extraConfig && !hasCrafted) {
     return fn(paths.appRoot);
   }
 
@@ -324,7 +345,7 @@ export async function withTypstOverlay<T>(
 
   try {
     // Copy built-in Typst sources & profiles into ephemeral workspace (small text files, < 10 ms)
-    for (const dir of ["lib", "pages", "profiles"]) {
+    for (const dir of ["crafted", "lib", "pages", "profiles"]) {
       const src = path.join(paths.appRoot, dir);
       try {
         await stat(src);
@@ -334,6 +355,27 @@ export async function withTypstOverlay<T>(
       }
     }
     await copyFile(path.join(paths.appRoot, "planner.typ"), path.join(wsDir, "planner.typ"));
+
+    // Overlay user-crafted Typst items and dynamically generated crafted/registry.typ
+    if (hasCrafted) {
+      await mkdir(path.join(wsDir, "crafted", "items"), { recursive: true });
+      for (const item of craftedManifest.items) {
+        const src = craftedItemFilePath(paths.craftedDir, item.slug);
+        const dst = path.join(wsDir, "crafted", "items", `${item.slug}.typ`);
+        try {
+          await copyFile(src, dst);
+        } catch {
+          // May be provided via seedCraftedFiles below
+        }
+      }
+      if (overlayOpts?.seedCraftedFiles) {
+        for (const [slug, content] of Object.entries(overlayOpts.seedCraftedFiles)) {
+          const dst = path.join(wsDir, "crafted", "items", `${slug}.typ`);
+          await writeFile(dst, content, "utf8");
+        }
+      }
+      await writeFile(path.join(wsDir, "crafted", "registry.typ"), generateCraftedRegistryTyp(craftedManifest), "utf8");
+    }
 
     // Symlink assets/ if present (fonts, etc.)
     const assetsSrc = path.join(paths.appRoot, "assets");
