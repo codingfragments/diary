@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
+  computeHeaderPartition,
   computePageBreakdown,
   normalizeConfig,
   validateConfig,
@@ -50,12 +51,14 @@ beforeAll(async () => {
     await cp(path.join(SRC_REPO, dir), path.join(fixtureRoot, dir), { recursive: true });
   }
   await cp(path.join(SRC_REPO, "planner.typ"), path.join(fixtureRoot, "planner.typ"));
-  // Seed fixture config with a deterministic 524-page baseline (6 proj + 6 spares, 5 areas + 3 spares)
-  // so unit assertions never break as the user customizes config/2027.yaml.
+  // Seed fixture config with a deterministic 563-page unified sections baseline
+  // (Projects 10x3+1=31p, Areas 8x3+1=25p, Notes 20x1+1=21p -> 77 section pages + 486 calendar = 563)
   const liveRaw = await readFile(path.join(SRC_REPO, "config", "2027.yaml"), "utf8");
   const baseFixture = normalizeConfig(Bun.YAML.parse(liveRaw));
   baseFixture.week_start = "monday";
   baseFixture.options.weekday_notes_page = false;
+  baseFixture.options.week_variant = "classic";
+  baseFixture.options.month_variant = "classic";
   baseFixture.options.workday_variant = "classic";
   baseFixture.options.weekend_variant = "plans-diary";
   baseFixture.options.include = {
@@ -64,8 +67,6 @@ beforeAll(async () => {
     reading_log: true,
     tv_log: true,
     quarters: true,
-    projects: true,
-    areas: true,
     months: true,
     month_habits: true,
     month_fitness: true,
@@ -73,34 +74,51 @@ beforeAll(async () => {
     month_review: true,
     weeks: true,
     days: true,
-    notes_pool: true,
   };
   baseFixture.options.enabled_templates = [];
-  baseFixture.options.custom_pages = [];
-  baseFixture.projects = {
-    notes_per_item: 2,
-    spares: 6,
-    items: [
-      { slug: "01", title: "Project 01", area: "01" },
-      { slug: "02", title: "Project 02", area: "01" },
-      { slug: "03", title: "Project 03", area: "02" },
-      { slug: "04", title: "Project 04", area: "02" },
-      { slug: "05", title: "Project 05", area: "03" },
-      { slug: "06", title: "Project 06", area: "04" },
-    ],
-  };
-  baseFixture.areas = {
-    notes_per_item: 2,
-    spares: 3,
-    items: [
-      { slug: "01", title: "Area 01" },
-      { slug: "02", title: "Area 02" },
-      { slug: "03", title: "Area 03" },
-      { slug: "04", title: "Area 04" },
-      { slug: "05", title: "Area 05" },
-    ],
-  };
-  baseFixture.notes_pool = { index: true, dotted: 20, lined: 5, blank: 5 };
+  baseFixture.options.enabled_crafted_pages = [];
+  baseFixture.sections_nav = { overflow_label: "...", others_toc_variant: "compact-24" };
+  baseFixture.sections = [
+    {
+      slug: "projects",
+      title: "Projects",
+      short_label: "",
+      show_in_header: true,
+      toc_variant: "compact-24",
+      enabled: true,
+      copies: 10,
+      titles: ["Project 01", "Project 02", "Project 03"],
+      pages: [
+        { template: "project-overview", copies: 1 },
+        { template: "paper-dotted", copies: 2 },
+      ],
+    },
+    {
+      slug: "areas",
+      title: "Areas",
+      short_label: "",
+      show_in_header: true,
+      toc_variant: "compact-24",
+      enabled: true,
+      copies: 8,
+      titles: ["Area 01", "Area 02", "Area 03"],
+      pages: [
+        { template: "area-overview", copies: 1 },
+        { template: "paper-dotted", copies: 2 },
+      ],
+    },
+    {
+      slug: "notes",
+      title: "Notes",
+      short_label: "",
+      show_in_header: true,
+      toc_variant: "compact-24",
+      enabled: true,
+      copies: 20,
+      titles: [],
+      pages: [{ template: "paper-dotted", copies: 1 }],
+    },
+  ];
   await writeFile(path.join(fixtureRoot, "config", "2027.yaml"), Bun.YAML.stringify(baseFixture, null, 2), "utf8");
 
   // Main test server uses dataDir: fixtureRoot (repo-local isolated fixture); separate user-home M1 tests below
@@ -115,10 +133,12 @@ afterAll(async () => {
 });
 
 describe("config-utils & normalization", () => {
-  test("computes exact 579-page baseline (incl. 55 default extras) and 840-page weekday-notes total", async () => {
+  test("computes exact 563-page unified sections baseline and 824-page weekday-notes total", async () => {
     const cfg = await loadFixtureConfig();
     const base = computePageBreakdown(cfg);
-    expect(base.total).toBe(579);
+    expect(base.sections).toBe(77);
+    expect(base.others_toc).toBe(0);
+    expect(base.total).toBe(563);
     expect(base.templates_section).toBe(0);
     expect(base.days_weekday).toBe(261);
     expect(base.days_weekend).toBe(104);
@@ -128,13 +148,13 @@ describe("config-utils & normalization", () => {
     withNotes.options.weekday_notes_page = true;
     const expanded = computePageBreakdown(withNotes);
     expect(expanded.weekday_notes).toBe(261);
-    expect(expanded.total).toBe(840);
+    expect(expanded.total).toBe(824);
 
     // Enabling 3 templates adds 1 index + 3 template pages = +4
     const withTpls = structuredClone(cfg);
-    withTpls.options.enabled_templates = ["eisenhower", "paper-hexagonal", "paper-isometric"];
+    withTpls.options.enabled_templates = ["eisenhower", "paper-slides-dotted", "paper-storybook-dotted"];
     expect(computePageBreakdown(withTpls).templates_section).toBe(4);
-    expect(computePageBreakdown(withTpls).total).toBe(583);
+    expect(computePageBreakdown(withTpls).total).toBe(567);
   });
 
   test("partial YAML include defaults omitted flags to true (matching planner.typ)", async () => {
@@ -145,8 +165,8 @@ describe("config-utils & normalization", () => {
     expect(norm.options.include.year).toBe(true);
     expect(norm.options.include.months).toBe(true);
     expect(norm.options.include.days).toBe(false);
-    // 579 - 365 = 214
-    expect(computePageBreakdown(norm).total).toBe(214);
+    // 563 - 365 = 198
+    expect(computePageBreakdown(norm).total).toBe(198);
   });
 
   test("rejects unrenderable configs, bad capacities, and forbidden profile fonts", async () => {
@@ -154,25 +174,31 @@ describe("config-utils & normalization", () => {
     expect(validateConfig(cfg).ok).toBe(true);
     expect(validateConfig({ year: 2027 }).ok).toBe(false);
 
-    const dupProj = structuredClone(cfg);
-    dupProj.projects.items.push({ slug: "01", title: "Dup" });
-    expect(validateConfig(dupProj).ok).toBe(false);
+    const dupSec = structuredClone(cfg);
+    dupSec.sections.push({ ...structuredClone(cfg.sections[0]!), title: "Dup" });
+    expect(validateConfig(dupSec).ok).toBe(false);
 
-    const badAreaRef = structuredClone(cfg);
-    badAreaRef.projects.items[0]!.area = "nonexistent";
-    expect(validateConfig(badAreaRef).ok).toBe(false);
+    const badToc = structuredClone(cfg);
+    badToc.sections[0]!.toc_variant = "nonexistent-toc";
+    expect(validateConfig(badToc).ok).toBe(false);
 
-    const tooManyProjNotes = structuredClone(cfg);
-    tooManyProjNotes.projects.notes_per_item = 5;
-    expect(validateConfig(tooManyProjNotes).ok).toBe(false);
+    const badSecTpl = structuredClone(cfg);
+    badSecTpl.sections[0]!.pages = [{ template: "not-a-template", copies: 1 }];
+    expect(validateConfig(badSecTpl).ok).toBe(false);
 
-    const badStyle = structuredClone(cfg);
-    badStyle.options.custom_pages = [{ slug: "bad", title: "Bad", style: "hex" as any }];
-    expect(validateConfig(badStyle).ok).toBe(false);
-
-    const tooManyNotes = structuredClone(cfg);
-    tooManyNotes.notes_pool.dotted = 55;
-    expect(validateConfig(tooManyNotes).ok).toBe(false);
+    const tooManySecPages = structuredClone(cfg);
+    tooManySecPages.sections.push({
+      slug: "huge",
+      title: "Huge",
+      short_label: "",
+      show_in_header: false,
+      toc_variant: "compact-24",
+      enabled: true,
+      copies: 30,
+      titles: [],
+      pages: [{ template: "paper-dotted", copies: 15 }],
+    });
+    expect(validateConfig(tooManySecPages).ok).toBe(false);
 
     const rawProf = await readFile(path.join(fixtureRoot, "profiles", "rmpro.yaml"), "utf8");
     const prof = Bun.YAML.parse(rawProf) as any;
@@ -195,11 +221,6 @@ describe("config-utils & normalization", () => {
     nullZone.zones_pt.body_top = null;
     expect(validateProfile(nullZone).ok).toBe(false);
 
-    // Reject malformed empty template block object {} and string schedule hours
-    const badBlock = structuredClone(cfg);
-    badBlock.templates.project.blocks = [{}];
-    expect(validateConfig(badBlock).ok).toBe(false);
-
     const strHour = structuredClone(cfg);
     strHour.templates.day_weekday.left.find((b: any) => b.type === "schedule").start_hour = "7";
     expect(validateConfig(strHour).ok).toBe(false);
@@ -207,6 +228,10 @@ describe("config-utils & normalization", () => {
     const badWs = structuredClone(cfg) as any;
     badWs.week_start = "tuesday";
     expect(validateConfig(badWs).ok).toBe(false);
+
+    const okCompactWk = structuredClone(cfg);
+    okCompactWk.options.week_variant = "compact-schedule";
+    expect(validateConfig(okCompactWk).ok).toBe(true);
 
     const badWd = structuredClone(cfg) as any;
     badWd.options.workday_variant = "unknown";
@@ -225,11 +250,11 @@ describe("config-utils & normalization", () => {
       expect(validateConfig(okStyle).ok).toBe(true);
     }
 
-    // Sunday start computes exact 579 pages matching planner.typ
+    // Sunday start computes exact 563 pages matching planner.typ
     const sunCfg = structuredClone(cfg);
     sunCfg.week_start = "sunday";
     expect(validateConfig(sunCfg).ok).toBe(true);
-    expect(computePageBreakdown(sunCfg).total).toBe(579);
+    expect(computePageBreakdown(sunCfg).total).toBe(563);
 
     // Reject unknown template slug
     const badTpl = structuredClone(cfg);
@@ -251,11 +276,6 @@ describe("config-utils & normalization", () => {
     badWh.templates.day_weekday.left.find((b: any) => b.type === "schedule").working_hours = [{ start: "18:30", end: "08:00" }];
     expect(validateConfig(badWh).ok).toBe(false);
 
-    // Empty project titles are allowed (hand-writable on tablet)
-    const blankProj = structuredClone(cfg);
-    blankProj.projects.items[0]!.title = "";
-    expect(validateConfig(blankProj).ok).toBe(true);
-
     // Live repository config/2027.yaml itself must always pass validation
     const liveCfg = Bun.YAML.parse(await readFile(path.join(SRC_REPO, "config", "2027.yaml"), "utf8"));
     expect(validateConfig(liveCfg).ok).toBe(true);
@@ -276,7 +296,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
 
   test("PUT /api/config persists repeated edits cleanly without clobbering", async () => {
     const cfg = await loadFixtureConfig();
-    cfg.projects.items[0]!.title = "Rename One";
+    cfg.sections[0]!.titles[0] = "Rename One";
     const r1 = await fetch(`${baseUrl}/api/config`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -284,9 +304,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
     expect(r1.status).toBe(200);
     const saved1 = ((await r1.json()) as any).config;
-    expect(saved1.projects.items[0].title).toBe("Rename One");
+    expect(saved1.sections[0].titles[0]).toBe("Rename One");
 
-    saved1.projects.items[0].title = "Rename Two";
+    saved1.sections[0].titles[0] = "Rename Two";
     const r2 = await fetch(`${baseUrl}/api/config`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -294,10 +314,10 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
     expect(r2.status).toBe(200);
     const stateRes = (await (await fetch(`${baseUrl}/api/state`)).json()) as any;
-    expect(stateRes.config.projects.items[0].title).toBe("Rename Two");
+    expect(stateRes.config.sections[0].titles[0]).toBe("Rename Two");
 
     // Restore original title for subsequent tests
-    saved1.projects.items[0].title = "Project 01";
+    saved1.sections[0].titles[0] = "Project 01";
     await fetch(`${baseUrl}/api/config`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -305,12 +325,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
   });
 
-  test("POST /api/preview renders weekday notes and max-capacity templates cleanly", async () => {
+  test("POST /api/preview renders weekday notes, unified sections, TOC variants, and new built-in templates cleanly", async () => {
     const cfg = await loadFixtureConfig();
     cfg.options.weekday_notes_page = true;
-    cfg.projects.items[0]!.title = ""; // verify blank project title renders cleanly across project, index, notes, area
-    cfg.projects.notes_per_item = 4;
-    cfg.areas.notes_per_item = 4;
     cfg.templates.week.blocks.find((b: any) => b.type === "habit_tracker").rows = 6;
     cfg.templates.day_weekend.top.find((b: any) => b.type === "task_list").count = 8;
     cfg.templates.month.blocks.find((b: any) => b.type === "month_goals").lines = 6;
@@ -325,10 +342,21 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       "month-gratitude",
       "month-review",
       "tpl:eisenhower",
+      "tpl:project-overview",
+      "tpl:area-overview",
       "tpl-bare:paper-hexagonal",
       "tpl-bare:paper-isometric",
       "tpl-bare:paper-slides",
+      "tpl-bare:paper-slides-dotted",
       "tpl-bare:paper-storybook",
+      "tpl-bare:paper-storybook-dotted",
+      "week-alt:compact-schedule",
+      "toc-alt:compact-24",
+      "toc-alt:notes-12",
+      "sec-toc:projects",
+      "sec-page:projects:1",
+      "sec-page:areas:1",
+      "sec-toc:notes",
       "day-notes",
       "day-notes-dotted",
       "day-notes-lined",
@@ -339,8 +367,6 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       "day-workday-reflection",
       "day-weekend-plans-diary",
       "day-weekend-open-journal",
-      "projects-index",
-      "project",
       "month-may",
       "week",
       "day-weekend",
@@ -355,9 +381,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       const bytes = new Uint8Array(await res.arrayBuffer());
       expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
     }
-  }, 40_000);
+  }, 60_000);
 
-  test("POST /api/build verifies 13-page weekday-notes sampler and full-build parity + PDF streaming", async () => {
+  test("POST /api/build verifies weekday-notes sampler and full-build parity + PDF streaming", async () => {
     const samplerCfg = await loadFixtureConfig();
     samplerCfg.options.weekday_notes_page = true;
 
@@ -369,13 +395,14 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(samplerRes.status).toBe(200);
     const sData = (await samplerRes.json()) as any;
     expect(sData.build.parityOk).toBe(true);
-    expect(sData.build.pageCount).toBe(21); // 13 core + 8 default extras
+    expect(sData.build.pageCount).toBe(24); // 14 calendar/daily + 10 unified section sample pages
 
     const fullCfg = await loadFixtureConfig();
     fullCfg.week_start = "sunday";
+    fullCfg.options.week_variant = "compact-schedule";
     fullCfg.options.workday_variant = "cornell";
     fullCfg.options.weekend_variant = "open-journal";
-    // Full 579-page Sunday-start build (including all 365 days + 55 default extras)
+    // Full 563-page Sunday-start build
     const fullRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -384,7 +411,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(fullRes.status).toBe(200);
     const fData = (await fullRes.json()) as any;
     expect(fData.build.parityOk).toBe(true);
-    expect(fData.build.pageCount).toBe(579);
+    expect(fData.build.pageCount).toBe(563);
 
     // Verify Sunday-start manifest boundaries (week-2027-W01, week-2027-W53, day-2027-01-01, day-2027-12-31)
     const manArt = fData.build.artifacts.find((a: any) => a.filename === "manifest.json");
@@ -395,18 +422,9 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(ids.has("week-2027-W53")).toBe(true);
     expect(ids.has("day-2027-01-01")).toBe(true);
     expect(ids.has("day-2027-12-31")).toBe(true);
-
-    // Verify Area page wraps 10 assigned projects cleanly without crashing
-    const crowdedCfg = await loadFixtureConfig();
-    for (let i = 7; i <= 14; i++) {
-      crowdedCfg.projects.items.push({ slug: `p${i}`, title: `Project ${i}`, area: "01" });
-    }
-    const areaRes = await fetch(`${baseUrl}/api/preview`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile: "rmpro", pageType: "area", config: crowdedCfg }),
-    });
-    expect(areaRes.status).toBe(200);
+    expect(ids.has("sec-projects")).toBe(true);
+    expect(ids.has("sec-areas")).toBe(true);
+    expect(ids.has("sec-notes")).toBe(true);
 
     const pdfArt = fData.build.artifacts.find((a: any) => a.filename.endsWith("-rmpro.pdf"));
     const dl = await fetch(`${baseUrl}${pdfArt.url}`);
@@ -416,47 +434,32 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(new TextDecoder("latin1").decode((await dl.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
   }, 90_000);
 
-  test("resizeProjectsCount / resizeAreasCount preserve detached area links across interleaved shrink & restore", async () => {
-    const appSrc = await readFile(path.join(SRC_REPO, "web", "public", "app.js"), "utf8");
+  test("computeHeaderPartition splits pinned vs unpinned/spilled sections at the 5-tab physical cap", async () => {
     const cfg = await loadFixtureConfig();
-    const sandbox = {
-      state: { config: cfg, stashedProjects: [], stashedAreas: [], detachedAreaLinks: {} as Record<string, string> },
-      pad2: (n: number) => String(n).padStart(2, "0"),
-      renderProjectsEditor: () => {},
-      renderAreasEditor: () => {},
-      renderGroupedSections: () => {},
-      markDirty: () => {},
-    };
-    const fnMatch = appSrc.match(/function resizeProjectsCount[\s\S]*?function renderCustomPages/);
-    expect(fnMatch).toBeTruthy();
-    const code = fnMatch![0].replace(/function renderCustomPages$/, "");
-    const runner = new Function(
-      "state",
-      "pad2",
-      "renderProjectsEditor",
-      "renderAreasEditor",
-      "renderGroupedSections",
-      "markDirty",
-      `${code}; return { resizeProjectsCount, resizeAreasCount };`,
-    );
-    const { resizeProjectsCount, resizeAreasCount } = runner(
-      sandbox.state,
-      sandbox.pad2,
-      sandbox.renderProjectsEditor,
-      sandbox.renderAreasEditor,
-      sandbox.renderGroupedSections,
-      sandbox.markDirty,
-    );
-    // Blank input ignored (no wipe)
-    resizeProjectsCount("", null);
-    expect(sandbox.state.config.projects.items.length).toBe(6);
-    // Exact sequence: Projects 6->5, Areas 5->3, Projects 5->6, Areas 3->5 -> Project 06 recovers Area 04
-    resizeProjectsCount("5", null);
-    resizeAreasCount("3", null);
-    resizeProjectsCount("6", null);
-    resizeAreasCount("5", null);
-    const p6 = sandbox.state.config.projects.items.find((p) => p.slug === "06");
-    expect(p6?.area).toBe("04");
+    // 3 pinned, 0 unpinned -> all 3 shown, 0 in Others
+    const p3 = computeHeaderPartition(cfg.sections);
+    expect(p3.shown.map((s) => s.slug)).toEqual(["projects", "areas", "notes"]);
+    expect(p3.others).toEqual([]);
+
+    // 3 pinned + 1 unpinned -> 3 shown + 1 in Others
+    const withUnpinned = [
+      ...cfg.sections,
+      { ...structuredClone(cfg.sections[2]!), slug: "slides", title: "Slides", show_in_header: false },
+    ];
+    const pUn = computeHeaderPartition(withUnpinned);
+    expect(pUn.shown.map((s) => s.slug)).toEqual(["projects", "areas", "notes"]);
+    expect(pUn.others.map((s) => s.slug)).toEqual(["slides"]);
+
+    // 6 pinned -> 4 shown + 2 spilled into Others (preserving >= 20 pt tap targets for 4 + <...>)
+    const sixPinned = Array.from({ length: 6 }, (_, i) => ({
+      ...structuredClone(cfg.sections[2]!),
+      slug: `sec-${i + 1}`,
+      title: `Section ${i + 1}`,
+      show_in_header: true,
+    }));
+    const p6 = computeHeaderPartition(sixPinned);
+    expect(p6.shown.map((s) => s.slug)).toEqual(["sec-1", "sec-2", "sec-3", "sec-4"]);
+    expect(p6.others.map((s) => s.slug)).toEqual(["sec-5", "sec-6"]);
   });
 
   test("malformed feedback JSON store returns 500 rather than silently wiping", async () => {
@@ -712,7 +715,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(events.some((e) => e.type === "log")).toBe(true);
     const doneEv = events.find((e) => e.type === "done");
     expect(doneEv).toBeTruthy();
-    expect(doneEv.payload.build.pageCount).toBe(20); // 12 core + 8 default extras
+    expect(doneEv.payload.build.pageCount).toBe(23); // 13 calendar/daily + 10 unified section sample pages
 
     // Standalone headerless templates export: 400 when 0 enabled, 200 with exact count when enabled
     const emptyTplRes = await fetch(`${baseUrl}/api/build`, {
@@ -753,7 +756,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     });
     expect(allTplRes.status).toBe(200);
     const allTplData = (await allTplRes.json()) as any;
-    expect(allTplData.build.pageCount).toBe(18);
+    expect(allTplData.build.pageCount).toBe(22);
     expect(allTplData.build.linkCounts.rmpro).toBe(0);
     expect(allTplData.build.artifacts.some((a: any) => a.filename.includes("-all-rmpro-individual.zip"))).toBe(true);
 
@@ -857,7 +860,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind: "change",
-          targetPage: "notes-dotted",
+          targetPage: "sec-page:notes:1",
           profile: "rmpro",
           title: "Gateway edit test",
           prompt: "Change default kicker in pages/notes.typ",
@@ -943,7 +946,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       const cr = await fetch(`${url}/api/requests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: "change", targetPage: "notes-dotted", profile: "rmpro", title: "Cancel test", prompt: "Wait" }),
+        body: JSON.stringify({ kind: "change", targetPage: "sec-page:notes:1", profile: "rmpro", title: "Cancel test", prompt: "Wait" }),
       });
       const reqId = ((await cr.json()) as any).request.id;
       const runRes = await fetch(`${url}/api/requests/${reqId}/run`, { method: "POST" });
@@ -1029,7 +1032,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       const cr = await fetch(`${url}/api/requests`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind: "change", targetPage: "notes-dotted", profile: "rmpro", title: "Fail rollback", prompt: "Edit then fail" }),
+        body: JSON.stringify({ kind: "change", targetPage: "sec-page:notes:1", profile: "rmpro", title: "Fail rollback", prompt: "Edit then fail" }),
       });
       const reqId = ((await cr.json()) as any).request.id;
       const { runId } = (await (await fetch(`${url}/api/requests/${reqId}/run`, { method: "POST" })).json()) as any;
@@ -1093,7 +1096,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
   test("POST /api/annotations saves session, composite PNG, inbox copy, and a ready-to-run request", async () => {
     const session = {
       version: 1,
-      pageType: "notes-index",
+      pageType: "sec-toc:notes",
       profile: "nomad",
       pageW_pt: 460.8,
       pageH_pt: 614.4,
@@ -1244,35 +1247,33 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       expect(delProf.status).toBe(200);
 
       // Private template override actually changes rendered output vs built-in, then resets cleanly.
-      // NOTE: `notes-dotted` renders emit-pool-note in planner.typ; shadow pages/notes.typ's
-      // section-label so the notes-index page type measurably differs instead.
       const baseIdxRes = await fetch(`${u}/api/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile: "nomad", pageType: "notes-index" }),
+        body: JSON.stringify({ profile: "nomad", pageType: "sec-toc:notes" }),
       });
       expect(baseIdxRes.status).toBe(200);
       expect(baseIdxRes.headers.get("content-type")).toBe("image/png");
       const baseIdxPng = new Uint8Array(await baseIdxRes.arrayBuffer());
       expect([baseIdxPng[0], baseIdxPng[1], baseIdxPng[2], baseIdxPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
-      const ovPath = path.join(userHome, "templates", "pages", "notes.typ");
+      const ovPath = path.join(userHome, "templates", "pages", "sections.typ");
       await mkdir(path.dirname(ovPath), { recursive: true });
-      const origNotes = await readFile(path.join(fixtureRoot, "pages", "notes.typ"), "utf8");
-      const marker = 'OVERRIDE MARKER XXL';
-      const marked = origNotes.replace('section-label(prof, "Index")', `section-label(prof, "${marker}")`);
-      if (marked === origNotes) {
-        throw new Error("Test setup failed: could not inject override marker into notes.typ copy");
+      const origSec = await readFile(path.join(fixtureRoot, "pages", "sections.typ"), "utf8");
+      const marker = "OVERRIDE MARKER XXL";
+      const marked = origSec.replace('kicker: "Section · Table of Contents"', `kicker: "${marker}"`);
+      if (marked === origSec) {
+        throw new Error("Test setup failed: could not inject override marker into sections.typ copy");
       }
       await writeFile(ovPath, marked, "utf8");
 
       const ovList = (await (await fetch(`${u}/api/templates-overrides`)).json()) as any;
-      expect(ovList.overrides).toContain("pages/notes.typ");
+      expect(ovList.overrides).toContain("pages/sections.typ");
 
       const ovIdxRes = await fetch(`${u}/api/preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile: "nomad", pageType: "notes-index" }),
+        body: JSON.stringify({ profile: "nomad", pageType: "sec-toc:notes" }),
       });
       expect(ovIdxRes.status).toBe(200);
       expect(ovIdxRes.headers.get("content-type")).toBe("image/png");
@@ -1280,7 +1281,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
       expect([ovIdxPng[0], ovIdxPng[1], ovIdxPng[2], ovIdxPng[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
       expect(Buffer.compare(Buffer.from(baseIdxPng), Buffer.from(ovIdxPng))).not.toBe(0);
 
-      const resetOv = await fetch(`${u}/api/templates-overrides?path=pages/notes.typ`, { method: "DELETE" });
+      const resetOv = await fetch(`${u}/api/templates-overrides?path=pages/sections.typ`, { method: "DELETE" });
       expect(resetOv.status).toBe(200);
       expect(((await resetOv.json()) as any).overrides).toEqual([]);
 
@@ -2120,8 +2121,8 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       });
       expect(putCfg.status).toBe(200);
 
-      // Render Hub, Year (overflowing to +N Hub), Month (overflowing with Budget), Week (with WkRev strip), Notes Index (with Meeting Hub), and Crafted Template!
-      for (const pageType of ["hub", "year", "month-jan", "week", "notes-index", "crafted:budget-pulse", "crafted:weekly-review", "tpl:retro-board", "tpl-bare:retro-board"]) {
+      // Render Hub, Year (overflowing to +N Hub), Month (overflowing with Budget), Week (with WkRev strip), Section TOC, and Crafted Template!
+      for (const pageType of ["hub", "year", "month-jan", "week", "sec-toc:notes", "crafted:budget-pulse", "crafted:weekly-review", "tpl:retro-board", "tpl-bare:retro-board"]) {
         const pRes = await fetch(`${u}/api/preview`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2197,7 +2198,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       await writeFile(path.join(libOvDir, "nav.typ"), staleNav, "utf8");
 
       const app = createApp(SRC_REPO, { dataDir: userHome, llmEnabled: false });
-      for (const pageType of ["day-weekday", "year", "month-jan", "week", "notes-index", "templates-index", "hub"]) {
+      for (const pageType of ["day-weekday", "year", "month-jan", "week", "sec-toc:notes", "templates-index", "hub"]) {
         const res = await app.handleRequest(
           new Request("http://127.0.0.1/api/preview", {
             method: "POST",
@@ -2439,57 +2440,34 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
     }
   }, 60_000);
 
-  test("composable note_sections & template-enabled custom_pages: validation, paginated TOC, preview, parity, and verify_pdf safe-zone audit", async () => {
-    const userHome = await mkdtemp(path.join(os.tmpdir(), "diary-nsec-test-"));
+  test("unified flexible sections[], reactive header (<...>), compact-24/notes-12/crafted TOC variants, parity, and verify_pdf safe-zone audit", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "diary-unified-sec-"));
     const app = createApp(SRC_REPO, { dataDir: userHome, llmEnabled: false });
     try {
+      // Seed a crafted TOC layout alternative ("slot: toc")
+      await upsertCraftedItemVersion(
+        path.join(userHome, "crafted"),
+        { slug: "minimal-toc", kind: "alternative", slot: "toc", title: "Minimal TOC", pillLabel: "MinTOC", description: "Crafted TOC layout" },
+        '#import "../../lib/components.typ": dot-notes-block\n#let render(prof, cfg, ctx) = { dot-notes-block(prof, ctx.ml, ctx.body_top, ctx.body_w, ctx.body_h, label-text: ctx.title) }\n',
+        "craft minimal toc",
+        "v1",
+      );
+
       const st = (await (await app.handleRequest(new Request("http://127.0.0.1/api/state"))).json()) as any;
       const cfg = structuredClone(st.config);
 
-      // Reject bad section template / empty pages / over cap
-      const bad1 = structuredClone(cfg);
-      bad1.options.note_sections = [{ slug: "bad", title: "Bad", copies: 2, enabled: true, pages: [{ template: "not-a-template", copies: 1 }] }];
-      expect(validateConfig(bad1).ok).toBe(false);
-
-      const bad2 = structuredClone(cfg);
-      bad2.options.note_sections = [{ slug: "huge", title: "Huge", copies: 30, enabled: true, pages: [{ template: "dotted", copies: 15 }] }];
-      expect(validateConfig(bad2).ok).toBe(false);
-
-      // Valid composable sections matching all 3 examples + template-styled custom page + 30 pool pages (forces 2-page TOC!)
-      cfg.options.custom_pages = [{ slug: "kanban-scratch", title: "Kanban Scratch", style: "kanban", enabled: true }];
-      cfg.options.note_sections = [
-        { slug: "simple-notes", title: "Simple Notes", copies: 3, enabled: true, pages: [{ template: "paper-dotted", copies: 1 }] },
-        {
-          slug: "project-sprint",
-          title: "Project Sprint",
-          copies: 4,
-          enabled: true,
-          pages: [
-            { template: "kanban", copies: 1 },
-            { template: "paper-dotted", copies: 2 },
-          ],
-        },
-        {
-          slug: "slidedeck",
-          title: "Slide Deck",
-          copies: 2,
-          enabled: true,
-          pages: [
-            { template: "paper-lined", copies: 1 },
-            { template: "paper-storybook", copies: 4 },
-          ],
-        },
+      // 6 sections total: 5 marked show_in_header=true (4 fit + 1 spills!) + 1 unpinned -> 2 in Others (<...>)!
+      // Includes notes-12 pagination (15 copies -> 2 TOC pages!), compact-24, and crafted minimal-toc!
+      cfg.sections_nav = { overflow_label: "...", others_toc_variant: "notes-12" };
+      cfg.sections = [
+        { slug: "projects", title: "Projects", short_label: "", show_in_header: true, toc_variant: "compact-24", enabled: true, copies: 4, titles: ["Alpha", "Beta"], pages: [{ template: "project-overview", copies: 1 }, { template: "paper-dotted", copies: 1 }] },
+        { slug: "areas", title: "Areas", short_label: "", show_in_header: true, toc_variant: "notes-12", enabled: true, copies: 15, titles: ["Work", "Health"], pages: [{ template: "area-overview", copies: 1 }] },
+        { slug: "notes", title: "Notes", short_label: "", show_in_header: true, toc_variant: "compact-24", enabled: true, copies: 6, titles: [], pages: [{ template: "paper-dotted", copies: 1 }] },
+        { slug: "sprint", title: "Sprint", short_label: "", show_in_header: true, toc_variant: "minimal-toc", enabled: true, copies: 2, titles: [], pages: [{ template: "kanban", copies: 1 }, { template: "paper-dotted", copies: 1 }] },
+        { slug: "spilled", title: "Spilled", short_label: "", show_in_header: true, toc_variant: "compact-24", enabled: true, copies: 2, titles: [], pages: [{ template: "paper-lined", copies: 1 }] },
+        { slug: "slidedeck", title: "Slide Deck", short_label: "", show_in_header: false, toc_variant: "notes-12", enabled: true, copies: 3, titles: ["Keynote"], pages: [{ template: "paper-lined", copies: 1 }, { template: "paper-storybook-dotted", copies: 2 }, { template: "paper-slides-dotted", copies: 1 }] },
       ];
-      const check = validateConfig(cfg);
-      expect(check.ok).toBe(true);
 
-      // Expected: 3*1 + 4*3 + 2*5 = 25 note section pages; 30 pool + 9 section copies = 39 TOC entries -> ceil(39/26) = 2 TOC pages
-      const bd = computePageBreakdown(cfg);
-      expect(bd.note_sections).toBe(25);
-      expect(bd.notes_pool).toBe(32); // 2 TOC pages + 30 pool pages
-      expect(bd.custom_pages).toBe(1);
-
-      // Save config via PUT /api/config
       const putRes = await app.handleRequest(
         new Request("http://127.0.0.1/api/config", {
           method: "PUT",
@@ -2498,9 +2476,21 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
         }),
       );
       expect(putRes.status).toBe(200);
+      const putData = (await putRes.json()) as any;
+      expect(putData.breakdown.others_toc).toBe(1);
+      // projects: 1+8=9, areas: 2+15=17 (15 copies on notes-12 = 2 TOC pages!), notes: 1+6=7, sprint: 1+4=5, spilled: 1+2=3, slidedeck: 1+12=13 -> 54
+      expect(putData.breakdown.sections).toBe(54);
 
-      // Preview paginated TOC pages, each section page type, and template-styled custom page
-      for (const pageType of ["notes-index", "notes-index-p:2", "notes-sec:project-sprint:1", "notes-sec:project-sprint:2", "notes-sec:slidedeck:2", "custom:kanban-scratch"]) {
+      for (const pageType of [
+        "sections-others",
+        "sec-toc:projects",
+        "sec-toc:areas:1",
+        "sec-toc:areas:2",
+        "sec-toc:sprint",
+        "sec-page:slidedeck:2",
+        "sec-page:slidedeck:4",
+        "toc-alt:minimal-toc",
+      ]) {
         const pRes = await app.handleRequest(
           new Request("http://127.0.0.1/api/preview", {
             method: "POST",
@@ -2513,7 +2503,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
         expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
       }
 
-      // Build dual-profile sampler and verify manta == rmpro parity AND verify_pdf.py safe-zone/7mm tap-target audit!
+      // Build dual-profile sampler and run verify_pdf.py to audit EVERY reactive header tab & TOC badge!
       const bRes = await app.handleRequest(
         new Request("http://127.0.0.1/api/build", {
           method: "POST",
@@ -2526,7 +2516,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(bData.build.parityOk).toBe(true);
 
       const bDir = path.join(userHome, "builds", bData.build.id);
-      const verifyDir = path.join(userHome, "verify-nsec");
+      const verifyDir = path.join(userHome, "verify-unified");
       await mkdir(verifyDir, { recursive: true });
       const mPdf = bData.build.artifacts.find((a: any) => a.kind === "pdf" && a.filename.includes("manta"));
       const rPdf = bData.build.artifacts.find((a: any) => a.kind === "pdf" && a.filename.includes("rmpro"));

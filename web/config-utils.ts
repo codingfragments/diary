@@ -581,12 +581,24 @@ export function validateConfig(
   return { ok: true, config: c };
 }
 
-export function validateProfile(raw: unknown): { ok: true } | { ok: false; errors: string[] } {
+export function validateProfile(raw: unknown): { ok: true; profile: Record<string, any> } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, errors: ["Profile must be an object"] };
   }
   const p = raw as Record<string, any>;
+  if (!p.page || typeof p.page !== "object" || typeof p.page.width_pt !== "number" || typeof p.page.height_pt !== "number") {
+    errors.push("Profile page.width_pt and page.height_pt must be finite numbers");
+  }
+  if (!p.zones_pt || typeof p.zones_pt !== "object") {
+    errors.push("Profile zones_pt object is required");
+  } else {
+    for (const [k, v] of Object.entries(p.zones_pt)) {
+      if (typeof v !== "number" || !Number.isFinite(v)) {
+        errors.push(`zones_pt.${k} must be a finite number`);
+      }
+    }
+  }
   if (!p.fonts || p.fonts.sans !== "Poppins" || p.fonts.mono !== "Noto Sans Mono") {
     errors.push("Fonts must remain Poppins and Noto Sans Mono (per AGENTS.md)");
   }
@@ -620,7 +632,7 @@ export function validateProfile(raw: unknown): { ok: true } | { ok: false; error
     }
   }
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true };
+  return { ok: true, profile: p };
 }
 
 export const PAGE_CATALOG = [

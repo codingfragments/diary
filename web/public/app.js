@@ -16,6 +16,12 @@ import {
 
 const WEEK_VARIANTS = [
   { id: "classic", title: "Classic Week", desc: "Intentions + Habits top · 2×4 day cards + Next Week" },
+  { id: "compact-schedule", title: "Compact Schedule", desc: "Mon–Fri cards · combined Sat/Sun header · full-width Next Week" },
+];
+
+const TOC_VARIANTS = [
+  { id: "compact-24", title: "Compact (up to 24 links)" },
+  { id: "notes-12", title: "25% Blank + 12 links + Dotted" },
 ];
 
 const MONTH_VARIANTS = [
@@ -211,8 +217,6 @@ function computeClientBreakdown(cfg) {
   const incReadingLog = inc.reading_log ?? true;
   const incTvLog = inc.tv_log ?? true;
   const incQuarters = inc.quarters ?? true;
-  const incProjects = inc.projects ?? true;
-  const incAreas = inc.areas ?? true;
   const incMonths = inc.months ?? true;
   const incMonthHabits = inc.month_habits ?? true;
   const incMonthFitness = inc.month_fitness ?? true;
@@ -220,7 +224,6 @@ function computeClientBreakdown(cfg) {
   const incMonthReview = inc.month_review ?? true;
   const incWeeks = inc.weeks ?? true;
   const incDays = inc.days ?? true;
-  const incNotesPool = inc.notes_pool ?? true;
 
   const year = cfg.year || 2027;
   const ws = cfg.week_start === "sunday" ? "sunday" : "monday";
@@ -245,10 +248,6 @@ function computeClientBreakdown(cfg) {
   const readingP = incReadingLog ? 1 : 0;
   const tvP = incTvLog ? 1 : 0;
   const quartersP = incQuarters ? 4 : 0;
-  const projSlots = (cfg.projects?.items?.length || 0) + Math.max(0, cfg.projects?.spares || 0);
-  const projP = incProjects && projSlots > 0 ? 1 + projSlots * (1 + Math.max(0, cfg.projects?.notes_per_item || 0)) : 0;
-  const areaSlots = (cfg.areas?.items?.length || 0) + Math.max(0, cfg.areas?.spares || 0);
-  const areaP = incAreas && areaSlots > 0 ? 1 + areaSlots * (1 + Math.max(0, cfg.areas?.notes_per_item || 0)) : 0;
   const monthP = incMonths ? 12 : 0;
   const mHabitsP = incMonthHabits ? 12 : 0;
   const mFitnessP = incMonthFitness ? 12 : 0;
@@ -258,32 +257,24 @@ function computeClientBreakdown(cfg) {
   const wdDaysP = incDays ? weekdays : 0;
   const weDaysP = incDays ? weekends : 0;
   const wdNotesP = incDays && cfg.options?.weekday_notes_page ? weekdays : 0;
-  const poolCount =
-    Math.max(0, cfg.notes_pool?.dotted || 0) +
-    Math.max(0, cfg.notes_pool?.lined || 0) +
-    Math.max(0, cfg.notes_pool?.blank || 0);
-  const effPool = incNotesPool ? poolCount : 0;
 
-  let secCopies = 0;
-  let noteSecP = 0;
-  for (const sec of cfg.options?.note_sections || []) {
-    if (sec.enabled === false) continue;
-    const copies = Math.max(0, sec.copies || 0);
-    const perCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(0, p.copies || 0), 0);
-    if (copies > 0 && perCopy > 0) {
-      secCopies += copies;
-      noteSecP += copies * perCopy;
-    }
+  const tocCap = (v) => (v === "notes-12" ? 12 : 24);
+  const tocPagesFor = (cnt, v) => Math.max(1, Math.ceil(Math.max(1, cnt) / tocCap(v)));
+  const enabledSecs = (cfg.sections || []).filter(
+    (s) => s.enabled !== false && (s.copies || 0) > 0 && Array.isArray(s.pages) && s.pages.length > 0,
+  );
+  const pinnedSecs = enabledSecs.filter((s) => s.show_in_header !== false);
+  const unpinnedSecs = enabledSecs.filter((s) => s.show_in_header === false);
+  const maxPinned = unpinnedSecs.length > 0 || pinnedSecs.length > 5 ? 4 : 5;
+  const othersSecs = [...pinnedSecs.slice(maxPinned), ...unpinnedSecs];
+  const othersTocP = othersSecs.length > 0 ? tocPagesFor(othersSecs.length, cfg.sections_nav?.others_toc_variant || "compact-24") : 0;
+  let sectionsP = 0;
+  for (const sec of enabledSecs) {
+    const copies = Math.max(1, sec.copies || 1);
+    const perCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(1, p.copies || 1), 0);
+    sectionsP += tocPagesFor(copies, sec.toc_variant || "compact-24") + copies * perCopy;
   }
-  const notesIdxP =
-    cfg.notes_pool?.index !== false
-      ? secCopies <= 0
-        ? effPool > 0 ? 1 : 0
-        : Math.max(1, Math.ceil((effPool + secCopies) / 26))
-      : 0;
-  const notesP = notesIdxP + effPool;
 
-  const customP = (cfg.options?.custom_pages || []).filter((c) => c.enabled !== false).length;
   const enabledTpls = (cfg.options?.enabled_templates || []).length;
   const tplIdxP = enabledTpls <= 0 ? 0 : enabledTpls <= 30 ? 1 : Math.ceil(enabledTpls / 24);
   const tplsP = enabledTpls > 0 ? tplIdxP + enabledTpls : 0;
@@ -305,8 +296,6 @@ function computeClientBreakdown(cfg) {
     reading_log: readingP,
     tv_log: tvP,
     quarters: quartersP,
-    projects: projP,
-    areas: areaP,
     months: monthP,
     month_habits: mHabitsP,
     month_fitness: mFitnessP,
@@ -316,17 +305,16 @@ function computeClientBreakdown(cfg) {
     days_weekday: wdDaysP,
     days_weekend: weDaysP,
     weekday_notes: wdNotesP,
-    notes_pool: notesP,
-    note_sections: noteSecP,
-    custom_pages: customP,
+    others_toc: othersTocP,
+    sections: sectionsP,
     crafted_pages: craftedPagesP,
     hub: hubP,
     templates_section: tplsP,
     enabled_tpl_count: enabledTpls,
     total:
       yearP + hubP + yearGoalsP + readingP + tvP + quartersP +
-      projP + areaP + monthP + mHabitsP + mFitnessP + mGratitudeP + mReviewP +
-      weekP + wdDaysP + weDaysP + wdNotesP + notesP + noteSecP + customP + craftedPagesP + tplsP,
+      monthP + mHabitsP + mFitnessP + mGratitudeP + mReviewP +
+      weekP + wdDaysP + weDaysP + wdNotesP + othersTocP + sectionsP + craftedPagesP + tplsP,
   };
 }
 
@@ -360,6 +348,7 @@ function craftedPreviewIdForItem(item) {
     if (item.slot === "month") return `month-alt:${item.slug}`;
     if (item.slot === "workday") return `workday-alt:${item.slug}`;
     if (item.slot === "weekend") return `weekend-alt:${item.slug}`;
+    if (item.slot === "toc") return `toc-alt:${item.slug}`;
     return `notes-alt:${item.slug}`;
   }
   if (item.cadence === "template") return `${state.tplPreviewBare ? "tpl-bare:" : "tpl:"}${item.slug}`;
@@ -368,7 +357,7 @@ function craftedPreviewIdForItem(item) {
 
 function isValidClientPageId(pageId) {
   if (!pageId || typeof pageId !== "string") return false;
-  if (pageId === "hub") return true;
+  if (pageId === "hub" || pageId === "sections-others") return true;
   if ((state.pageCatalog || []).some((p) => p.id === pageId)) return true;
   if (pageId.startsWith("tpl:")) {
     const slug = pageId.slice(4);
@@ -378,19 +367,18 @@ function isValidClientPageId(pageId) {
     const slug = pageId.slice(9);
     return (state.templateCatalog || []).some((t) => t.slug === slug);
   }
-  if (pageId.startsWith("custom:")) {
-    const slug = pageId.slice(7);
-    const list = state.config?.options?.custom_pages || [];
-    return list.some((c) => c.slug === slug && c.enabled !== false);
-  }
-  if (pageId.startsWith("notes-index-p:")) {
-    const n = Number(pageId.slice(14));
+  if (pageId.startsWith("sections-others:")) {
+    const n = Number(pageId.slice(16));
     return Number.isInteger(n) && n >= 1 && n <= 20;
   }
-  if (pageId.startsWith("notes-sec:")) {
-    const parts = pageId.slice(10).split(":");
+  if (pageId.startsWith("sec-toc:")) {
+    const slug = pageId.slice(8).split(":")[0] || "";
+    return (state.config?.sections || []).some((s) => s.slug === slug && s.enabled !== false);
+  }
+  if (pageId.startsWith("sec-page:")) {
+    const parts = pageId.slice(9).split(":");
     const slug = parts[0] || "";
-    const sec = (state.config?.options?.note_sections || []).find((s) => s.slug === slug && s.enabled !== false);
+    const sec = (state.config?.sections || []).find((s) => s.slug === slug && s.enabled !== false);
     if (!sec) return false;
     if (parts.length > 1) {
       const idx = Number(parts[1]);
@@ -399,9 +387,13 @@ function isValidClientPageId(pageId) {
     }
     return true;
   }
+  if (pageId.startsWith("toc-alt:")) {
+    const id = pageId.slice(8);
+    return TOC_VARIANTS.some((v) => v.id === id) || craftedAlternativesFor("toc").some((a) => a.id === id);
+  }
   if (pageId.startsWith("week-alt:")) {
     const id = pageId.slice(9);
-    return id === "classic" || craftedAlternativesFor("week").some((a) => a.id === id);
+    return WEEK_VARIANTS.some((v) => v.id === id) || craftedAlternativesFor("week").some((a) => a.id === id);
   }
   if (pageId.startsWith("month-alt:")) {
     const id = pageId.slice(10);
@@ -428,6 +420,7 @@ function isValidClientPageId(pageId) {
 
 function resolvePageLabel(pageId) {
   if (pageId === "hub") return "Adaptive Index Hub";
+  if (pageId === "sections-others" || pageId.startsWith("sections-others:")) return "Others (<...>) TOC";
   const cat = (state.pageCatalog || []).find((p) => p.id === pageId);
   if (cat) return cat.label;
   if (pageId.startsWith("tpl-bare:")) {
@@ -440,18 +433,15 @@ function resolvePageLabel(pageId) {
     const meta = (state.templateCatalog || []).find((t) => t.slug === slug);
     return meta ? meta.title : slug;
   }
-  if (pageId.startsWith("custom:")) {
-    const slug = pageId.slice(7);
-    const cp = (state.config?.options?.custom_pages || []).find((c) => c.slug === slug);
-    return cp ? cp.title : slug;
+  if (pageId.startsWith("sec-toc:")) {
+    const slug = pageId.slice(8).split(":")[0] || "";
+    const sec = (state.config?.sections || []).find((s) => s.slug === slug);
+    return sec ? `${sec.title} · TOC` : pageId;
   }
-  if (pageId.startsWith("notes-index-p:")) {
-    return `Notes TOC (Page ${pageId.slice(14)})`;
-  }
-  if (pageId.startsWith("notes-sec:")) {
-    const parts = pageId.slice(10).split(":");
+  if (pageId.startsWith("sec-page:")) {
+    const parts = pageId.slice(9).split(":");
     const slug = parts[0] || "";
-    const sec = (state.config?.options?.note_sections || []).find((s) => s.slug === slug);
+    const sec = (state.config?.sections || []).find((s) => s.slug === slug);
     const pIdx = parts[1] ? ` · p${parts[1]}` : "";
     return sec ? `${sec.title}${pIdx}` : pageId;
   }
@@ -460,10 +450,14 @@ function resolvePageLabel(pageId) {
     const it = (state.crafted || []).find((x) => x.slug === slug);
     return it ? it.title : slug;
   }
-  const altMatch = pageId.match(/^(week|month|workday|weekend|notes|day-notes)-alt:(.+)$/);
+  const altMatch = pageId.match(/^(week|month|workday|weekend|notes|day-notes|toc)-alt:(.+)$/);
   if (altMatch) {
     const [, slotRaw, id] = altMatch;
     const slot = slotRaw === "day-notes" ? "notes" : slotRaw;
+    if (slot === "toc") {
+      const built = TOC_VARIANTS.find((v) => v.id === id);
+      if (built) return `TOC · ${built.title}`;
+    }
     const it = (state.crafted || []).find((x) => x.kind === "alternative" && x.slot === slot && x.slug === id);
     return it ? `${slotRaw} · ${it.title}` : pageId;
   }
@@ -698,10 +692,8 @@ function updatePageCountBadges() {
   $("#build-estimate").textContent = `Full build: ${bd.total} pages (${state.config.week_start} start · weekday notes: ${state.config.options?.weekday_notes_page ? "ON" : "OFF"})`;
   $("#workday-count-badge").textContent = bd.weekday_notes ? `${bd.days_weekday}p + ${bd.weekday_notes}p notes` : `${bd.days_weekday}p`;
   $("#weekend-count-badge").textContent = `${bd.days_weekend}p`;
-  $("#projects-pages-badge").textContent = `${bd.projects}p`;
-  $("#areas-pages-badge").textContent = `${bd.areas}p`;
-  $("#proj-area-count-badge").textContent = `${bd.projects + bd.areas}p`;
-  $("#notes-count-badge").textContent = `${bd.notes_pool + bd.note_sections + bd.custom_pages}p`;
+  const secBadge = $("#sections-count-badge");
+  if (secBadge) secBadge.textContent = `${bd.sections + bd.others_toc}p`;
   const tplBadge = $("#templates-count-badge");
   if (tplBadge) {
     tplBadge.textContent = bd.enabled_tpl_count > 0 ? `${bd.enabled_tpl_count} selected (${bd.templates_section}p)` : "0 selected (hidden)";
@@ -1048,31 +1040,9 @@ function renderGroupedSections() {
     );
   }
 
-  // Group 4: Projects & Areas direct toggles + counts
-  $("#inc-projects").checked = inc.projects ?? true;
-  $("#quick-projects-count").value = cfg.projects.items.length;
-  $("#quick-projects-spares").value = cfg.projects.spares;
-  $("#quick-projects-notes").value = cfg.projects.notes_per_item;
-
-  $("#inc-areas").checked = inc.areas ?? true;
-  $("#quick-areas-count").value = cfg.areas.items.length;
-  $("#quick-areas-spares").value = cfg.areas.spares;
-  $("#quick-areas-notes").value = cfg.areas.notes_per_item;
-
-  // Group 5: Notes Pool direct toggles + counts
-  $("#inc-notes-pool").checked = inc.notes_pool ?? true;
-  $("#quick-pool-dotted").value = cfg.notes_pool.dotted;
-  $("#quick-pool-lined").value = cfg.notes_pool.lined;
-  $("#quick-pool-blank").value = cfg.notes_pool.blank;
-
+  // Group 4: Crafted Diary Pages (unified sections[] rendered via renderSectionsBuilder)
   const diaryCrafted = craftedPagesByCadences(["diary"]);
   renderCraftedPagesToggleList("#crafted-diary-pages-list", "#crafted-diary-pages-wrap", diaryCrafted);
-
-  // Sync #new-custom-style with Simple Notes + all Templates + Crafted
-  const newCustomStyleSel = $("#new-custom-style");
-  if (newCustomStyleSel) {
-    populateNoteOrTemplateSelect(newCustomStyleSel, newCustomStyleSel.value || "dotted");
-  }
 
   // Group 6: Dedicated Templates Section (11 Structured + 7 Simple Paper, all disabled by default)
   const enabledSet = new Set(cfg.options.enabled_templates || []);
@@ -1130,12 +1100,24 @@ function syncRequestTargetDropdown() {
   for (const it of state.pageCatalog) {
     reqTarget.appendChild(el("option", { value: it.id, text: `${it.group}: ${it.label}` }));
   }
-  for (const cp of (state.config?.options?.custom_pages || []).filter((c) => c.enabled !== false)) {
-    reqTarget.appendChild(el("option", { value: `custom:${cp.slug}`, text: `Custom: ${cp.title}` }));
+  for (const sec of (state.config?.sections || []).filter((s) => s.enabled !== false)) {
+    reqTarget.appendChild(el("option", { value: `sec-toc:${sec.slug}`, text: `Section TOC: ${sec.title}` }));
   }
   if (prevTarget && Array.from(reqTarget.options).some((o) => o.value === prevTarget)) {
     reqTarget.value = prevTarget;
   }
+}
+
+function populateTocVariantSelect(sel, selectedValue) {
+  sel.innerHTML = "";
+  const opts = [
+    ...TOC_VARIANTS.map((v) => ({ value: v.id, text: v.title })),
+    ...craftedAlternativesFor("toc").map((a) => ({ value: a.id, text: `${a.title} (Crafted)` })),
+  ];
+  for (const o of opts) {
+    sel.appendChild(el("option", { value: o.value, text: o.text, selected: selectedValue === o.value }));
+  }
+  if (selectedValue && opts.some((o) => o.value === selectedValue)) sel.value = selectedValue;
 }
 
 function populateNoteOrTemplateSelect(sel, selectedValue) {
@@ -1168,19 +1150,69 @@ function populateNoteOrTemplateSelect(sel, selectedValue) {
   }
 }
 
-function renderNoteSections() {
-  const container = $("#note-sections-list");
+function computeHeaderPreviewHint(cfg) {
+  const enabled = (cfg.sections || []).filter((s) => s.enabled !== false && (s.copies || 0) > 0 && (s.pages || []).length > 0);
+  const pinned = enabled.filter((s) => s.show_in_header !== false);
+  const unpinned = enabled.filter((s) => s.show_in_header === false);
+  const hasOverflow = unpinned.length > 0 || pinned.length > 5;
+  const maxPinned = hasOverflow ? 4 : 5;
+  const shown = pinned.slice(0, maxPinned);
+  const others = [...pinned.slice(maxPinned), ...unpinned];
+  const ovLbl = (cfg.sections_nav?.overflow_label || "...").trim() || "...";
+
+  const estW = (t) => Math.max(20.5, [...t].length * 4.5 + 9.5);
+  const buildTier = (mode) => {
+    const out = shown.map((s) => {
+      const custom = (s.short_label || "").trim();
+      const base = custom || s.title.trim();
+      const txt =
+        mode === "full"
+          ? base
+          : mode === "short3"
+            ? custom && [...custom].length <= 3 ? custom : [...base].slice(0, 3).join("")
+            : [...base].slice(0, 1).join("");
+      return { txt, w: mode === "short1" ? 20.5 : estW(txt) };
+    });
+    if (others.length > 0) {
+      const ot = mode === "short1" ? [...ovLbl].slice(0, 3).join("") : ovLbl;
+      out.push({ txt: ot, w: mode === "short1" ? 20.5 : estW(ot) });
+    }
+    return out;
+  };
+  const sum = (arr) => arr.reduce((a, b) => a + b.w, 0);
+  let chosen = buildTier("full");
+  if (sum(chosen) > 103.8) chosen = buildTier("short3");
+  if (sum(chosen) > 103.8) chosen = buildTier("short1");
+  return {
+    text: chosen.length > 0 ? `Header: ${chosen.map((x) => x.txt).join(" · ")}` : "Header: (no sections)",
+    othersCount: others.length,
+  };
+}
+
+function renderSectionsBuilder() {
+  const container = $("#sections-list");
   if (!container || !state.config) return;
   container.innerHTML = "";
-  if (!Array.isArray(state.config.options.note_sections)) {
-    state.config.options.note_sections = [];
+  if (!Array.isArray(state.config.sections)) state.config.sections = [];
+  if (!state.config.sections_nav) state.config.sections_nav = { overflow_label: "...", others_toc_variant: "compact-24" };
+
+  const ovIn = $("#sec-nav-overflow-label");
+  if (ovIn) ovIn.value = state.config.sections_nav.overflow_label || "...";
+  const ovToc = $("#sec-nav-others-toc");
+  if (ovToc) populateTocVariantSelect(ovToc, state.config.sections_nav.others_toc_variant || "compact-24");
+
+  const hint = computeHeaderPreviewHint(state.config);
+  const hintEl = $("#header-nav-preview-hint");
+  if (hintEl) {
+    hintEl.textContent = hint.othersCount > 0 ? `${hint.text} (+${hint.othersCount} in Others)` : hint.text;
   }
-  const sections = state.config.options.note_sections;
+
+  const sections = state.config.sections;
   if (sections.length === 0) {
     container.appendChild(
       el("div", {
         class: "muted small",
-        text: "No composable note sections yet. Add a section below or click a preset (e.g. Project Kanban + Notes, or Slidedeck).",
+        text: "No sections configured yet. Add a section below or click a preset (Projects, Areas, Simple Notes, Sprint, Slidedeck).",
       }),
     );
     return;
@@ -1188,16 +1220,23 @@ function renderNoteSections() {
 
   sections.forEach((sec, sIdx) => {
     const pagesPerCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(1, Number(p.copies || 1)), 0);
-    const totalP = sec.enabled === false ? 0 : Math.max(1, Number(sec.copies || 1)) * pagesPerCopy;
+    const copies = Math.max(1, Number(sec.copies || 1));
+    const tocCap = sec.toc_variant === "notes-12" ? 12 : 24;
+    const tocP = Math.max(1, Math.ceil(copies / tocCap));
+    const totalP = sec.enabled === false ? 0 : tocP + copies * pagesPerCopy;
 
     const enabledCb = el("input", {
       type: "checkbox",
       checked: sec.enabled !== false,
+      title: "Include section in diary",
       onchange: (e) => {
         sec.enabled = e.target.checked;
-        if (sec.enabled) selectPreviewPage(`notes-sec:${sec.slug}:1`, sec.title, { immediate: false });
-        else if (state.selectedPage.startsWith(`notes-sec:${sec.slug}`)) resetPreviewSelectionFallback();
-        renderNoteSections();
+        if (sec.enabled) selectPreviewPage(`sec-toc:${sec.slug}`, `${sec.title} · TOC`, { immediate: false });
+        else if (state.selectedPage.startsWith(`sec-toc:${sec.slug}`) || state.selectedPage.startsWith(`sec-page:${sec.slug}`)) {
+          resetPreviewSelectionFallback();
+        }
+        renderSectionsBuilder();
+        renderSectionsTitlesEditor();
         markDirty();
       },
     });
@@ -1207,33 +1246,103 @@ function renderNoteSections() {
       value: sec.title,
       onchange: (e) => {
         sec.title = e.target.value.trim() || sec.title;
-        renderNoteSections();
+        renderSectionsBuilder();
+        renderSectionsTitlesEditor();
         markDirty();
       },
     });
+
+    const shortIn = el("input", {
+      type: "text",
+      value: sec.short_label || "",
+      maxlength: "12",
+      style: "width:70px",
+      placeholder: "Auto",
+      title: "Optional custom header label (blank = auto full -> 3-char -> 1-char)",
+      onchange: (e) => {
+        sec.short_label = e.target.value.trim().slice(0, 12);
+        renderSectionsBuilder();
+        markDirty();
+      },
+    });
+
+    const headerCb = el("input", {
+      type: "checkbox",
+      checked: sec.show_in_header !== false,
+      onchange: (e) => {
+        sec.show_in_header = e.target.checked;
+        renderSectionsBuilder();
+        markDirty();
+      },
+    });
+
+    const tocSel = el("select", {
+      class: "compact-select",
+      title: "Section TOC layout variant",
+      onchange: (e) => {
+        sec.toc_variant = e.target.value;
+        selectPreviewPage(`sec-toc:${sec.slug}`, `${sec.title} · TOC`, { immediate: false });
+        renderSectionsBuilder();
+        markDirty();
+      },
+    });
+    populateTocVariantSelect(tocSel, sec.toc_variant || "compact-24");
 
     const copiesIn = el("input", {
       type: "number",
       min: "1",
       max: "30",
-      value: sec.copies ?? 1,
-      style: "width:54px",
-      title: "How many copies of this entire section",
+      value: copies,
+      style: "width:52px",
+      title: "Number of copies of this section",
       onchange: (e) => {
         const v = Math.min(30, Math.max(1, parseInt(e.target.value || "1", 10)));
         sec.copies = v;
         e.target.value = String(v);
-        renderNoteSections();
+        renderSectionsBuilder();
+        renderSectionsTitlesEditor();
+        markDirty();
+      },
+    });
+
+    const secUpBtn = el("button", {
+      type: "button",
+      class: "cat-btn inline-view-btn",
+      text: "↑",
+      disabled: sIdx === 0,
+      title: "Move section earlier",
+      onclick: () => {
+        if (sIdx <= 0) return;
+        const [m] = sections.splice(sIdx, 1);
+        sections.splice(sIdx - 1, 0, m);
+        renderSectionsBuilder();
+        renderSectionsTitlesEditor();
+        markDirty();
+      },
+    });
+
+    const secDownBtn = el("button", {
+      type: "button",
+      class: "cat-btn inline-view-btn",
+      text: "↓",
+      disabled: sIdx === sections.length - 1,
+      title: "Move section later",
+      onclick: () => {
+        if (sIdx >= sections.length - 1) return;
+        const [m] = sections.splice(sIdx, 1);
+        sections.splice(sIdx + 1, 0, m);
+        renderSectionsBuilder();
+        renderSectionsTitlesEditor();
         markDirty();
       },
     });
 
     const badge = el("span", {
       class: "mono muted small",
-      text: `${sec.copies}×${pagesPerCopy}p = ${totalP}p`,
+      text: `${copies}×${pagesPerCopy}p + ${tocP} TOC = ${totalP}p`,
     });
 
-    const viewSecBtn = makeInlineViewBtn(`notes-sec:${sec.slug}:1`, `${sec.title} · p1`);
+    const viewTocBtn = makeInlineViewBtn(`sec-toc:${sec.slug}`, `${sec.title} · TOC`, "View TOC");
 
     const delSecBtn = el("button", {
       type: "button",
@@ -1242,10 +1351,11 @@ function renderNoteSections() {
       title: "Delete section",
       onclick: () => {
         const removed = sections.splice(sIdx, 1)[0];
-        if (removed && state.selectedPage.startsWith(`notes-sec:${removed.slug}`)) {
+        if (removed && (state.selectedPage.startsWith(`sec-toc:${removed.slug}`) || state.selectedPage.startsWith(`sec-page:${removed.slug}`))) {
           resetPreviewSelectionFallback();
         }
-        renderNoteSections();
+        renderSectionsBuilder();
+        renderSectionsTitlesEditor();
         markDirty();
       },
     });
@@ -1260,11 +1370,11 @@ function renderNoteSections() {
       const tplSel = el("select", {
         onchange: (e) => {
           step.template = e.target.value;
-          selectPreviewPage(`notes-sec:${sec.slug}:${startPageIdx}`, `${sec.title} · p${startPageIdx}`, { immediate: false });
+          selectPreviewPage(`sec-page:${sec.slug}:${startPageIdx}`, `${sec.title} · p${startPageIdx}`, { immediate: false });
           markDirty();
         },
       });
-      populateNoteOrTemplateSelect(tplSel, step.template || "dotted");
+      populateNoteOrTemplateSelect(tplSel, step.template || "paper-dotted");
 
       const pCopiesIn = el("input", {
         type: "number",
@@ -1276,7 +1386,7 @@ function renderNoteSections() {
           const v = Math.min(20, Math.max(1, parseInt(e.target.value || "1", 10)));
           step.copies = v;
           e.target.value = String(v);
-          renderNoteSections();
+          renderSectionsBuilder();
           markDirty();
         },
       });
@@ -1285,13 +1395,12 @@ function renderNoteSections() {
         type: "button",
         class: "cat-btn inline-view-btn",
         text: "↑",
-        title: "Move template earlier in section",
         disabled: pIdx === 0,
         onclick: () => {
           if (pIdx <= 0) return;
           const [moved] = sec.pages.splice(pIdx, 1);
           sec.pages.splice(pIdx - 1, 0, moved);
-          renderNoteSections();
+          renderSectionsBuilder();
           markDirty();
         },
       });
@@ -1300,18 +1409,17 @@ function renderNoteSections() {
         type: "button",
         class: "cat-btn inline-view-btn",
         text: "↓",
-        title: "Move template later in section",
         disabled: pIdx === sec.pages.length - 1,
         onclick: () => {
           if (pIdx >= sec.pages.length - 1) return;
           const [moved] = sec.pages.splice(pIdx, 1);
           sec.pages.splice(pIdx + 1, 0, moved);
-          renderNoteSections();
+          renderSectionsBuilder();
           markDirty();
         },
       });
 
-      const viewStepBtn = makeInlineViewBtn(`notes-sec:${sec.slug}:${startPageIdx}`, `${sec.title} · p${startPageIdx}`);
+      const viewStepBtn = makeInlineViewBtn(`sec-page:${sec.slug}:${startPageIdx}`, `${sec.title} · p${startPageIdx}`);
 
       const delStepBtn = el("button", {
         type: "button",
@@ -1319,11 +1427,10 @@ function renderNoteSections() {
         style: "padding:2px 6px",
         text: "×",
         disabled: sec.pages.length <= 1,
-        title: sec.pages.length <= 1 ? "Section must have at least 1 template" : "Remove template from section",
         onclick: () => {
           if (sec.pages.length <= 1) return;
           sec.pages.splice(pIdx, 1);
-          renderNoteSections();
+          renderSectionsBuilder();
           markDirty();
         },
       });
@@ -1342,18 +1449,19 @@ function renderNoteSections() {
       );
     });
 
-    const addStepBtn = el("button", {
-      type: "button",
-      class: "cat-btn inline-view-btn",
-      style: "align-self:flex-start",
-      text: "+ Add Template Page",
-      onclick: () => {
-        sec.pages.push({ template: "paper-dotted", copies: 1 });
-        renderNoteSections();
-        markDirty();
-      },
-    });
-    stepsBox.appendChild(addStepBtn);
+    stepsBox.appendChild(
+      el("button", {
+        type: "button",
+        class: "cat-btn inline-view-btn",
+        style: "align-self:flex-start",
+        text: "+ Add Template Page",
+        onclick: () => {
+          sec.pages.push({ template: "paper-dotted", copies: 1 });
+          renderSectionsBuilder();
+          markDirty();
+        },
+      }),
+    );
 
     container.appendChild(
       el("div", { class: "nsec-card" }, [
@@ -1362,8 +1470,15 @@ function renderNoteSections() {
           titleIn,
           el("label", { class: "mini-field" }, ["Copies", copiesIn]),
           badge,
-          viewSecBtn,
+          secUpBtn,
+          secDownBtn,
+          viewTocBtn,
           delSecBtn,
+        ]),
+        el("div", { class: "nsec-head" }, [
+          el("label", { class: "check-inline small" }, [headerCb, "Header tab"]),
+          el("label", { class: "mini-field" }, ["Short", shortIn]),
+          el("label", { class: "mini-field" }, ["TOC", tocSel]),
         ]),
         stepsBox,
       ]),
@@ -1371,14 +1486,57 @@ function renderNoteSections() {
   });
 }
 
+function renderSectionsTitlesEditor() {
+  const container = $("#sections-titles-editor");
+  if (!container || !state.config) return;
+  container.innerHTML = "";
+  const sections = state.config.sections || [];
+  if (sections.length === 0) {
+    container.appendChild(el("div", { class: "muted small", text: "Add sections in Pages & Preview to pre-fill copy titles here." }));
+    return;
+  }
+  for (const sec of sections) {
+    if (!Array.isArray(sec.titles)) sec.titles = [];
+    const copies = Math.max(1, Number(sec.copies || 1));
+    const rows = [];
+    for (let i = 0; i < copies; i++) {
+      const inp = el("input", {
+        type: "text",
+        value: sec.titles[i] || "",
+        placeholder: `(blank — hand-write copy ${pad2(i + 1)} on tablet)`,
+        onchange: (e) => {
+          while (sec.titles.length <= i) sec.titles.push("");
+          sec.titles[i] = e.target.value.trim();
+          // Trim trailing empty strings to keep YAML tidy
+          while (sec.titles.length > 0 && !sec.titles[sec.titles.length - 1]) sec.titles.pop();
+          markDirty();
+        },
+      });
+      rows.push(
+        el("div", { class: "item-row" }, [
+          el("span", { class: "mono muted small", style: "width:24px", text: pad2(i + 1) }),
+          inp,
+        ]),
+      );
+    }
+    container.appendChild(
+      el("div", { class: "nsec-card" }, [
+        el("div", { class: "sub-group-head" }, [
+          el("strong", { text: sec.title }),
+          el("span", { class: "mono muted small", text: `${copies} copies · ${sec.show_in_header !== false ? "Header" : "Others"}` }),
+        ]),
+        el("div", { class: "stack-sm" }, rows),
+      ]),
+    );
+  }
+}
+
 function renderAllConfigEditors() {
   $("#opt-weekday-notes").checked = !!state.config.options?.weekday_notes_page;
   updatePageCountBadges();
   renderGroupedSections();
-  renderNoteSections();
-  renderCustomPages();
-  renderAreasEditor();
-  renderProjectsEditor();
+  renderSectionsBuilder();
+  renderSectionsTitlesEditor();
   renderNotesAndTemplateFields();
 }
 
@@ -1392,335 +1550,8 @@ function makeUniqueSlug(rawTitle, existingSet, prefixIfSpare) {
   return `${base}-${n}`.slice(0, 48);
 }
 
-function resizeProjectsCount(rawValue, inputEl) {
-  const trimmed = String(rawValue ?? "").trim();
-  const parsed = Number(trimmed);
-  if (trimmed === "" || !Number.isInteger(parsed)) {
-    if (inputEl) inputEl.value = state.config.projects.items.length;
-    return;
-  }
-  const maxActive = Math.max(0, 20 - (state.config.projects.spares || 0));
-  const desired = Math.min(maxActive, Math.max(0, parsed));
-  const items = state.config.projects.items;
-  if (desired < items.length) {
-    const removed = items.splice(desired);
-    // Retain removed items in undo stash so stepping down & back up never destroys customized names
-    state.stashedProjects.unshift(...removed);
-  } else {
-    const used = new Set(items.map((p) => p.slug));
-    const validAreas = new Set(state.config.areas.items.map((a) => a.slug));
-    let n = items.length + 1;
-    while (items.length < desired) {
-      if (state.stashedProjects.length > 0) {
-        const restored = state.stashedProjects.shift();
-        if (!used.has(restored.slug)) {
-          if (restored.area && !validAreas.has(restored.area)) {
-            state.detachedAreaLinks[restored.slug] = restored.area;
-            restored.area = null;
-          } else if (!restored.area && state.detachedAreaLinks[restored.slug] && validAreas.has(state.detachedAreaLinks[restored.slug])) {
-            restored.area = state.detachedAreaLinks[restored.slug];
-            delete state.detachedAreaLinks[restored.slug];
-          }
-          used.add(restored.slug);
-          items.push(restored);
-          continue;
-        }
-      }
-      let slug = pad2(n);
-      while (used.has(slug)) {
-        n += 1;
-        slug = pad2(n);
-      }
-      used.add(slug);
-      // Default to area: null (consistent with manual editor and prevents crowding Area 01)
-      items.push({ slug, title: `Project ${pad2(n)}`, area: null });
-      n += 1;
-    }
-  }
-  if (inputEl) inputEl.value = items.length;
-  renderProjectsEditor();
-  renderGroupedSections();
-  markDirty();
-}
-
-function resizeAreasCount(rawValue, inputEl) {
-  const trimmed = String(rawValue ?? "").trim();
-  const parsed = Number(trimmed);
-  if (trimmed === "" || !Number.isInteger(parsed)) {
-    if (inputEl) inputEl.value = state.config.areas.items.length;
-    return;
-  }
-  const maxActive = Math.max(0, 20 - (state.config.areas.spares || 0));
-  const desired = Math.min(maxActive, Math.max(0, parsed));
-  const items = state.config.areas.items;
-  if (desired < items.length) {
-    const removed = items.splice(desired);
-    const removedSlugs = new Set(removed.map((a) => a.slug));
-    for (const p of [...state.config.projects.items, ...state.stashedProjects]) {
-      if (p.area && removedSlugs.has(p.area)) {
-        state.detachedAreaLinks[p.slug] = p.area;
-        p.area = null;
-      }
-    }
-    state.stashedAreas.unshift(...removed);
-  } else {
-    const used = new Set(items.map((a) => a.slug));
-    let n = items.length + 1;
-    while (items.length < desired) {
-      if (state.stashedAreas.length > 0) {
-        const restoredArea = state.stashedAreas.shift();
-        if (!used.has(restoredArea.slug)) {
-          used.add(restoredArea.slug);
-          items.push(restoredArea);
-          for (const p of [...state.config.projects.items, ...state.stashedProjects]) {
-            if (!p.area && state.detachedAreaLinks[p.slug] === restoredArea.slug) {
-              p.area = restoredArea.slug;
-              delete state.detachedAreaLinks[p.slug];
-            }
-          }
-          continue;
-        }
-      }
-      let slug = pad2(n);
-      while (used.has(slug)) {
-        n += 1;
-        slug = pad2(n);
-      }
-      used.add(slug);
-      items.push({ slug, title: `Area ${pad2(n)}` });
-      n += 1;
-    }
-  }
-  if (inputEl) inputEl.value = items.length;
-  renderAreasEditor();
-  renderProjectsEditor();
-  renderGroupedSections();
-  markDirty();
-}
-
-function renderCustomPages() {
-  const container = $("#custom-pages-list");
-  container.innerHTML = "";
-  const list = state.config.options.custom_pages || [];
-  if (list.length === 0) {
-    container.appendChild(el("div", { class: "muted small", text: "No custom optional pages added yet." }));
-    return;
-  }
-  list.forEach((cp, idx) => {
-    const enabledCb = el("input", {
-      type: "checkbox",
-      checked: cp.enabled !== false,
-      onchange: (e) => {
-        const cur = state.config.options.custom_pages[idx];
-        if (!cur) return;
-        cur.enabled = e.target.checked;
-        if (cur.enabled) {
-          selectPreviewPage(`custom:${cur.slug}`, cur.title, { immediate: false });
-        } else if (state.selectedPage === `custom:${cur.slug}`) {
-          resetPreviewSelectionFallback();
-        }
-        renderGroupedSections();
-        markDirty();
-      },
-    });
-    const titleInput = el("input", {
-      type: "text",
-      value: cp.title,
-      onchange: (e) => {
-        const cur = state.config.options.custom_pages[idx];
-        if (!cur) return;
-        cur.title = e.target.value.trim() || cur.title;
-        if (state.selectedPage === `custom:${cur.slug}`) {
-          $("#preview-title").textContent = cur.title;
-        }
-        renderGroupedSections();
-        markDirty();
-      },
-    });
-    const styleSel = el("select", {
-      onchange: (e) => {
-        const cur = state.config.options.custom_pages[idx];
-        if (!cur) return;
-        cur.style = e.target.value;
-        markDirty();
-      },
-    });
-    populateNoteOrTemplateSelect(styleSel, cp.style || "dotted");
-    const delBtn = el("button", {
-      class: "btn danger small",
-      text: "×",
-      onclick: () => {
-        const removed = state.config.options.custom_pages.splice(idx, 1)[0];
-        if (removed && state.selectedPage === `custom:${removed.slug}`) {
-          resetPreviewSelectionFallback();
-        }
-        renderCustomPages();
-        renderGroupedSections();
-        markDirty();
-      },
-    });
-    const viewBtn = makeInlineViewBtn(`custom:${cp.slug}`, cp.title);
-    container.appendChild(el("div", { class: "item-row" }, [enabledCb, titleInput, styleSel, viewBtn, delBtn]));
-  });
-}
-
-function renderAreasEditor() {
-  const container = $("#areas-editor");
-  container.innerHTML = "";
-  const areas = state.config.areas.items;
-  $("#areas-spares").value = state.config.areas.spares;
-  $("#areas-notes").value = state.config.areas.notes_per_item;
-
-  const newProjArea = $("#new-proj-area");
-  newProjArea.innerHTML = "";
-  newProjArea.appendChild(el("option", { value: "", text: "(No area)" }));
-  for (const a of areas) {
-    newProjArea.appendChild(el("option", { value: a.slug, text: a.title }));
-  }
-
-  areas.forEach((a, idx) => {
-    const slugIn = el("input", {
-      type: "text",
-      class: "slug-input",
-      value: a.slug,
-      title: "Label slug (a-z, 0-9, -)",
-      onchange: (e) => {
-        const cur = state.config.areas.items[idx];
-        if (!cur) return;
-        const oldSlug = cur.slug;
-        const nextSlug = slugify(e.target.value);
-        if (nextSlug.startsWith("spare-")) {
-          showToast("Area slug cannot start with reserved prefix 'spare-'", true);
-          e.target.value = oldSlug;
-          return;
-        }
-        if (state.config.areas.items.some((other, j) => j !== idx && other.slug === nextSlug)) {
-          showToast(`Duplicate area slug '${nextSlug}'`, true);
-          e.target.value = oldSlug;
-          return;
-        }
-        cur.slug = nextSlug;
-        e.target.value = nextSlug;
-        for (const p of state.config.projects.items) {
-          if (p.area === oldSlug) p.area = nextSlug;
-        }
-        renderAreasEditor();
-        renderProjectsEditor();
-        renderGroupedSections();
-        markDirty();
-      },
-    });
-    const titleIn = el("input", {
-      type: "text",
-      value: a.title,
-      onchange: (e) => {
-        const cur = state.config.areas.items[idx];
-        if (!cur) return;
-        cur.title = e.target.value.trim() || cur.title;
-        renderProjectsEditor();
-        markDirty();
-      },
-    });
-    const delBtn = el("button", {
-      class: "btn danger small",
-      text: "×",
-      onclick: () => {
-        const removed = state.config.areas.items.splice(idx, 1)[0];
-        if (removed) {
-          for (const p of state.config.projects.items) {
-            if (p.area === removed.slug) p.area = null;
-          }
-        }
-        renderAreasEditor();
-        renderProjectsEditor();
-        renderGroupedSections();
-        markDirty();
-      },
-    });
-    container.appendChild(el("div", { class: "item-row" }, [slugIn, titleIn, delBtn]));
-  });
-}
-
-function renderProjectsEditor() {
-  const container = $("#projects-editor");
-  container.innerHTML = "";
-  const projects = state.config.projects.items;
-  const areas = state.config.areas.items;
-  $("#projects-spares").value = state.config.projects.spares;
-  $("#projects-notes").value = state.config.projects.notes_per_item;
-
-  projects.forEach((p, idx) => {
-    const slugIn = el("input", {
-      type: "text",
-      class: "slug-input",
-      value: p.slug,
-      title: "Label slug (a-z, 0-9, -)",
-      onchange: (e) => {
-        const cur = state.config.projects.items[idx];
-        if (!cur) return;
-        const oldSlug = cur.slug;
-        const nextSlug = slugify(e.target.value);
-        if (nextSlug.startsWith("spare-")) {
-          showToast("Project slug cannot start with reserved prefix 'spare-'", true);
-          e.target.value = oldSlug;
-          return;
-        }
-        if (state.config.projects.items.some((other, j) => j !== idx && other.slug === nextSlug)) {
-          showToast(`Duplicate project slug '${nextSlug}'`, true);
-          e.target.value = oldSlug;
-          return;
-        }
-        cur.slug = nextSlug;
-        e.target.value = cur.slug;
-        markDirty();
-      },
-    });
-    const titleIn = el("input", {
-      type: "text",
-      value: p.title ?? "",
-      placeholder: "(blank — hand-write on tablet)",
-      onchange: (e) => {
-        const cur = state.config.projects.items[idx];
-        if (!cur) return;
-        cur.title = e.target.value.trim();
-        markDirty();
-      },
-    });
-    const areaSel = el(
-      "select",
-      {
-        onchange: (e) => {
-          const cur = state.config.projects.items[idx];
-          if (!cur) return;
-          cur.area = e.target.value || null;
-          markDirty();
-        },
-      },
-      [
-        el("option", { value: "", selected: !p.area, text: "(No area)" }),
-        ...areas.map((a) => el("option", { value: a.slug, selected: p.area === a.slug, text: a.title })),
-      ],
-    );
-    const delBtn = el("button", {
-      class: "btn danger small",
-      text: "×",
-      onclick: () => {
-        state.config.projects.items.splice(idx, 1);
-        renderProjectsEditor();
-        renderGroupedSections();
-        markDirty();
-      },
-    });
-    container.appendChild(el("div", { class: "item-row" }, [slugIn, titleIn, areaSel, delBtn]));
-  });
-}
-
 function renderNotesAndTemplateFields() {
   const cfg = state.config;
-  $("#pool-dotted").value = cfg.notes_pool.dotted;
-  $("#pool-lined").value = cfg.notes_pool.lined;
-  $("#pool-blank").value = cfg.notes_pool.blank;
-  $("#pool-index").checked = cfg.notes_pool.index !== false;
 
   const sched = (cfg.templates?.day_weekday?.left || []).find((b) => b.type === "schedule") || {};
   const top3 = (cfg.templates?.day_weekday?.right || []).find((b) => b.type === "top_priorities") || {};
@@ -3512,8 +3343,8 @@ async function refreshCrafted() {
     const data = await res.json();
     state.crafted = data.items || [];
     renderGroupedSections();
-    renderNoteSections();
-    renderCustomPages();
+    renderSectionsBuilder();
+    renderSectionsTitlesEditor();
     renderCraftedStudioList();
     updatePageCountBadges();
   }
@@ -5041,13 +4872,9 @@ function clearConfigLocalState() {
   state.stashedProjects = [];
   state.stashedAreas = [];
   state.detachedAreaLinks = {};
-  if (state.selectedPage.startsWith("custom:")) {
-    const slug = state.selectedPage.slice(7);
-    const exists = (state.config?.options?.custom_pages || []).some((c) => c.slug === slug && c.enabled !== false);
-    if (!exists) resetPreviewSelectionFallback();
-  } else if (state.selectedPage.startsWith("notes-sec:")) {
-    const slug = state.selectedPage.slice(10).split(":")[0];
-    const exists = (state.config?.options?.note_sections || []).some((s) => s.slug === slug && s.enabled !== false);
+  if (state.selectedPage.startsWith("sec-toc:") || state.selectedPage.startsWith("sec-page:")) {
+    const slug = state.selectedPage.replace(/^sec-(toc|page):/, "").split(":")[0];
+    const exists = (state.config?.sections || []).some((s) => s.slug === slug && s.enabled !== false);
     if (!exists) resetPreviewSelectionFallback();
   }
 }
@@ -5451,214 +5278,89 @@ function wireEvents() {
     markDirty();
   });
 
-  // Group 4 & 5 quick section toggles & counts (kept in sync with Tab 2)
-  $("#inc-projects").addEventListener("change", (e) => {
-    state.config.options.include.projects = e.target.checked;
-    if (e.target.checked) selectPreviewPage("projects-index", "Projects Index", { immediate: false });
+  // Group 4: Unified Sections & Header Bar controls
+  $("#sec-nav-overflow-label")?.addEventListener("change", (e) => {
+    if (!state.config.sections_nav) state.config.sections_nav = { overflow_label: "...", others_toc_variant: "compact-24" };
+    state.config.sections_nav.overflow_label = e.target.value.trim().slice(0, 6) || "...";
+    e.target.value = state.config.sections_nav.overflow_label;
+    renderSectionsBuilder();
     markDirty();
   });
-  $("#quick-projects-count").addEventListener("change", (e) => {
-    selectPreviewPage("projects-index", "Projects Index", { immediate: false });
-    resizeProjectsCount(e.target.value, e.target);
-  });
-  $("#quick-projects-spares").addEventListener("change", (e) => {
-    const maxSpares = Math.max(0, 20 - state.config.projects.items.length);
-    state.config.projects.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.projects.spares;
-    $("#projects-spares").value = state.config.projects.spares;
-    selectPreviewPage("projects-index", "Projects Index", { immediate: false });
-    markDirty();
-  });
-  $("#quick-projects-notes").addEventListener("change", (e) => {
-    state.config.projects.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.projects.notes_per_item;
-    $("#projects-notes").value = state.config.projects.notes_per_item;
-    selectPreviewPage("projects-index", "Projects Index", { immediate: false });
+  $("#sec-nav-others-toc")?.addEventListener("change", (e) => {
+    if (!state.config.sections_nav) state.config.sections_nav = { overflow_label: "...", others_toc_variant: "compact-24" };
+    state.config.sections_nav.others_toc_variant = e.target.value;
+    selectPreviewPage("sections-others", "Others (<...>) TOC", { immediate: false });
     markDirty();
   });
 
-  $("#inc-areas").addEventListener("change", (e) => {
-    state.config.options.include.areas = e.target.checked;
-    if (e.target.checked) selectPreviewPage("areas-index", "Areas Index", { immediate: false });
-    markDirty();
-  });
-  $("#quick-areas-count").addEventListener("change", (e) => {
-    selectPreviewPage("areas-index", "Areas Index", { immediate: false });
-    resizeAreasCount(e.target.value, e.target);
-  });
-  $("#quick-areas-spares").addEventListener("change", (e) => {
-    const maxSpares = Math.min(16, Math.max(0, 20 - state.config.areas.items.length));
-    state.config.areas.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.areas.spares;
-    $("#areas-spares").value = state.config.areas.spares;
-    selectPreviewPage("areas-index", "Areas Index", { immediate: false });
-    markDirty();
-  });
-  $("#quick-areas-notes").addEventListener("change", (e) => {
-    state.config.areas.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.areas.notes_per_item;
-    $("#areas-notes").value = state.config.areas.notes_per_item;
-    selectPreviewPage("areas-index", "Areas Index", { immediate: false });
-    markDirty();
-  });
-
-  $("#inc-notes-pool").addEventListener("change", (e) => {
-    state.config.options.include.notes_pool = e.target.checked;
-    if (e.target.checked) selectPreviewPage("notes-index", "Notes Index", { immediate: false });
-    markDirty();
-  });
-  const syncPool = (kind, rawVal) => {
-    const other =
-      (kind === "dotted" ? 0 : state.config.notes_pool.dotted) +
-      (kind === "lined" ? 0 : state.config.notes_pool.lined) +
-      (kind === "blank" ? 0 : state.config.notes_pool.blank);
-    const val = Math.min(Math.max(0, 54 - other), Math.max(0, parseInt(rawVal || "0", 10)));
-    state.config.notes_pool[kind] = val;
-    $(`#quick-pool-${kind}`).value = val;
-    $(`#pool-${kind}`).value = val;
-    selectPreviewPage("notes-index", "Notes Index", { immediate: false });
-    markDirty();
-  };
-  $("#quick-pool-dotted").addEventListener("change", (e) => syncPool("dotted", e.target.value));
-  $("#quick-pool-lined").addEventListener("change", (e) => syncPool("lined", e.target.value));
-  $("#quick-pool-blank").addEventListener("change", (e) => syncPool("blank", e.target.value));
-  $("#pool-dotted").addEventListener("change", (e) => syncPool("dotted", e.target.value));
-  $("#pool-lined").addEventListener("change", (e) => syncPool("lined", e.target.value));
-  $("#pool-blank").addEventListener("change", (e) => syncPool("blank", e.target.value));
-  $("#pool-index").addEventListener("change", (e) => {
-    state.config.notes_pool.index = e.target.checked;
-    markDirty();
-  });
-
-  const addNoteSection = (title, copies, pages) => {
-    if (!Array.isArray(state.config.options.note_sections)) state.config.options.note_sections = [];
-    const existing = new Set(state.config.options.note_sections.map((s) => s.slug));
-    const slug = makeUniqueSlug(title, existing, "section");
+  const addUnifiedSection = (title, copies, pages, opts = {}) => {
+    if (!Array.isArray(state.config.sections)) state.config.sections = [];
+    const existing = new Set(state.config.sections.map((s) => s.slug));
+    const slug = makeUniqueSlug(title, existing, "sec");
     const safeCopies = Math.min(30, Math.max(1, parseInt(String(copies || "1"), 10)));
-    state.config.options.note_sections.push({
+    state.config.sections.push({
       slug,
       title,
-      copies: safeCopies,
+      short_label: opts.short_label || "",
+      show_in_header: opts.show_in_header !== false,
+      toc_variant: opts.toc_variant || "compact-24",
       enabled: true,
+      copies: safeCopies,
+      titles: opts.titles || [],
       pages,
     });
-    selectPreviewPage(`notes-sec:${slug}:1`, `${title} · p1`, { immediate: false });
-    renderNoteSections();
+    selectPreviewPage(`sec-toc:${slug}`, `${title} · TOC`, { immediate: false });
+    renderSectionsBuilder();
+    renderSectionsTitlesEditor();
     renderGroupedSections();
     markDirty();
   };
 
-  $("#btn-add-nsec")?.addEventListener("click", () => {
-    const title = $("#new-nsec-title").value.trim();
+  $("#btn-add-sec")?.addEventListener("click", () => {
+    const title = $("#new-sec-title").value.trim();
     if (!title) return;
-    const copies = $("#new-nsec-copies")?.value || "3";
-    $("#new-nsec-title").value = "";
-    addNoteSection(title, copies, [{ template: "paper-dotted", copies: 1 }]);
+    const copies = $("#new-sec-copies")?.value || "5";
+    $("#new-sec-title").value = "";
+    addUnifiedSection(title, copies, [{ template: "paper-dotted", copies: 1 }]);
   });
 
-  $$("[data-nsec-preset]").forEach((btn) => {
+  $$("[data-sec-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const kind = btn.dataset.nsecPreset;
-      if (kind === "simple") {
-        addNoteSection("Simple Notes", 5, [{ template: "paper-dotted", copies: 1 }]);
-      } else if (kind === "project") {
-        addNoteSection("Project Sprint", 3, [
-          { template: "kanban", copies: 1 },
+      const kind = btn.dataset.secPreset;
+      if (kind === "projects") {
+        addUnifiedSection("Projects", 8, [
+          { template: "project-overview", copies: 1 },
           { template: "paper-dotted", copies: 2 },
         ]);
-      } else if (kind === "slidedeck") {
-        addNoteSection("Slide Deck", 2, [
-          { template: "paper-lined", copies: 1 },
-          { template: "paper-storybook", copies: 4 },
+      } else if (kind === "areas") {
+        addUnifiedSection("Areas", 6, [
+          { template: "area-overview", copies: 1 },
+          { template: "paper-dotted", copies: 2 },
         ]);
+      } else if (kind === "simple") {
+        addUnifiedSection("Simple Notes", 10, [{ template: "paper-dotted", copies: 1 }]);
+      } else if (kind === "sprint") {
+        addUnifiedSection(
+          "Project Sprint",
+          4,
+          [
+            { template: "kanban", copies: 1 },
+            { template: "paper-dotted", copies: 2 },
+          ],
+          { show_in_header: false, toc_variant: "notes-12" },
+        );
+      } else if (kind === "slidedeck") {
+        addUnifiedSection(
+          "Slide Deck",
+          3,
+          [
+            { template: "paper-lined", copies: 1 },
+            { template: "paper-storybook-dotted", copies: 4 },
+          ],
+          { show_in_header: false, toc_variant: "notes-12" },
+        );
       }
     });
-  });
-
-  $("#btn-add-custom").addEventListener("click", () => {
-    const title = $("#new-custom-title").value.trim();
-    if (!title) return;
-    const style = $("#new-custom-style").value;
-    let slug = slugify(title);
-    const existing = new Set((state.config.options.custom_pages || []).map((c) => c.slug));
-    let n = 2;
-    while (existing.has(slug)) slug = `${slugify(title)}-${n++}`;
-    state.config.options.custom_pages.push({ slug, title, style, enabled: true });
-    $("#new-custom-title").value = "";
-    selectPreviewPage(`custom:${slug}`, title, { immediate: false });
-    renderCustomPages();
-    renderGroupedSections();
-    markDirty();
-  });
-
-  // Tab 2 Areas & Projects controls
-  $("#areas-spares").addEventListener("change", (e) => {
-    const maxSpares = Math.min(16, Math.max(0, 20 - state.config.areas.items.length));
-    state.config.areas.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.areas.spares;
-    $("#quick-areas-spares").value = state.config.areas.spares;
-    markDirty();
-  });
-  $("#areas-notes").addEventListener("change", (e) => {
-    state.config.areas.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.areas.notes_per_item;
-    $("#quick-areas-notes").value = state.config.areas.notes_per_item;
-    markDirty();
-  });
-  $("#btn-add-area").addEventListener("click", () => {
-    const title = $("#new-area-title").value.trim();
-    if (!title) return;
-    if (state.config.areas.items.length + state.config.areas.spares >= 20) {
-      showToast("Max 20 total areas (active + spares)", true);
-      return;
-    }
-    const existing = new Set(state.config.areas.items.map((a) => a.slug));
-    const slug = makeUniqueSlug(title, existing, "a");
-    state.config.areas.items.push({ slug, title });
-    $("#new-area-title").value = "";
-    renderAreasEditor();
-    renderProjectsEditor();
-    renderGroupedSections();
-    markDirty();
-  });
-
-  $("#projects-spares").addEventListener("change", (e) => {
-    const maxSpares = Math.max(0, 20 - state.config.projects.items.length);
-    state.config.projects.spares = Math.min(maxSpares, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.projects.spares;
-    $("#quick-projects-spares").value = state.config.projects.spares;
-    markDirty();
-  });
-  $("#projects-notes").addEventListener("change", (e) => {
-    state.config.projects.notes_per_item = Math.min(4, Math.max(0, parseInt(e.target.value || "0", 10)));
-    e.target.value = state.config.projects.notes_per_item;
-    $("#quick-projects-notes").value = state.config.projects.notes_per_item;
-    markDirty();
-  });
-  $("#btn-add-proj").addEventListener("click", () => {
-    const title = $("#new-proj-title").value.trim();
-    if (state.config.projects.items.length + state.config.projects.spares >= 20) {
-      showToast("Max 20 total projects (active + spares)", true);
-      return;
-    }
-    const existing = new Set(state.config.projects.items.map((p) => p.slug));
-    let slug;
-    if (title) {
-      slug = makeUniqueSlug(title, existing, "p");
-    } else {
-      let n = state.config.projects.items.length + 1;
-      slug = pad2(n);
-      while (existing.has(slug)) {
-        n += 1;
-        slug = pad2(n);
-      }
-    }
-    const area = $("#new-proj-area").value || null;
-    state.config.projects.items.push({ slug, title, area });
-    $("#new-proj-title").value = "";
-    renderProjectsEditor();
-    renderGroupedSections();
-    markDirty();
   });
 
   const syncTemplates = () => {

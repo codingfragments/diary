@@ -18,7 +18,7 @@
       </div>
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="pages" role="tab">Pages &amp; Preview</button>
-        <button class="tab" data-tab="content" role="tab">Projects, Areas &amp; Config</button>
+        <button class="tab" data-tab="content" role="tab">Sections &amp; Config</button>
         <button class="tab" data-tab="profiles" role="tab">Device Profiles</button>
         <button class="tab" data-tab="studio" role="tab">LLM Page Studio</button>
         <button class="tab" data-tab="feedback" role="tab">Feedback</button>
@@ -120,112 +120,59 @@
             <div id="weekend-variant-picker" class="variant-grid three-col"></div>
           </div>
 
-          <!-- GROUP 4: PROJECTS & AREAS (WITH DIRECT COUNTS) -->
+          <!-- GROUP 4: UNIFIED FLEXIBLE SECTIONS & TOCS (REPLACES PROJECTS, AREAS & NOTES) -->
           <div class="card group-card">
             <div class="card-head">
-              <h2>4. Projects &amp; Areas</h2>
-              <span class="mono muted small" id="proj-area-count-badge">62p</span>
-            </div>
-            <div class="sub-group">
-              <div class="sub-group-head">
-                <label class="check-inline"><input type="checkbox" id="inc-projects" /> <strong>Projects</strong></label>
-                <div class="section-item-right">
-                  <span class="mono muted small" id="projects-pages-badge">37p</span>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="projects-index" data-inline-label="Projects Index">Index</button>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="project" data-inline-label="Project Overview">Page</button>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="project-note" data-inline-label="Project Notes">Notes</button>
-                </div>
-              </div>
-              <div class="count-row">
-                <label class="mini-field">Count <input type="number" id="quick-projects-count" min="0" max="20" /></label>
-                <label class="mini-field">Spares <input type="number" id="quick-projects-spares" min="0" max="20" /></label>
-                <label class="mini-field">Notes/ea <input type="number" id="quick-projects-notes" min="0" max="4" /></label>
-              </div>
-            </div>
-            <hr class="divider" />
-            <div class="sub-group">
-              <div class="sub-group-head">
-                <label class="check-inline"><input type="checkbox" id="inc-areas" /> <strong>Areas</strong></label>
-                <div class="section-item-right">
-                  <span class="mono muted small" id="areas-pages-badge">25p</span>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="areas-index" data-inline-label="Areas Index">Index</button>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="area" data-inline-label="Area Overview">Page</button>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="area-note" data-inline-label="Area Notes">Notes</button>
-                </div>
-              </div>
-              <div class="count-row">
-                <label class="mini-field">Count <input type="number" id="quick-areas-count" min="0" max="20" /></label>
-                <label class="mini-field">Spares <input type="number" id="quick-areas-spares" min="0" max="16" /></label>
-                <label class="mini-field">Notes/ea <input type="number" id="quick-areas-notes" min="0" max="4" /></label>
-              </div>
-            </div>
-          </div>
-
-          <!-- GROUP 5: NOTES POOL & CUSTOM OPTIONAL PAGES -->
-          <div class="card group-card">
-            <div class="card-head">
-              <h2>5. Notes &amp; Custom Pages</h2>
+              <h2>4. Sections &amp; TOCs</h2>
               <div class="inline-meta">
-                <button class="btn secondary small llm-only hidden" data-craft-open="alt:notes">+ Craft Notes Style</button>
+                <button class="btn secondary small llm-only hidden" data-craft-open="alt:toc">+ Craft TOC Layout</button>
                 <button class="btn secondary small llm-only hidden" data-craft-open="page:diary">+ Craft Diary Page</button>
-                <span class="mono muted small" id="notes-count-badge">31p</span>
+                <span class="mono muted small" id="sections-count-badge">77p</span>
               </div>
             </div>
-            <div class="sub-group">
+            <div class="muted small" style="margin-bottom:8px">
+              Every section gets its own Table of Contents and repeating multi-template blueprint. Pin sections to the top header bar (auto-shortening full → 3-char → 1-char), or leave unpinned to list them in the <strong>Others (&lt;...&gt;) TOC</strong>.
+            </div>
+            <div class="sub-group" style="margin-bottom:10px">
               <div class="sub-group-head">
-                <label class="check-inline"><input type="checkbox" id="inc-notes-pool" /> <strong>Notes Pool</strong></label>
+                <span class="variant-label mono muted small" style="margin:0">HEADER BAR &amp; OTHERS (&lt;...&gt;) TOC</span>
                 <div class="section-item-right">
-                  <span class="mono muted small">Max 54p</span>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-index" data-inline-label="Notes Pool Index">Index</button>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-dotted" data-inline-label="Notes (Dotted)">Dotted</button>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-lined" data-inline-label="Notes (Lined)">Lined</button>
-                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-blank" data-inline-label="Notes (Blank)">Blank</button>
+                  <span class="mono muted small" id="header-nav-preview-hint">Header: Pro · Are · Not</span>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="sections-others" data-inline-label="Others (<...>) TOC">View Others</button>
                 </div>
               </div>
-              <div class="count-row">
-                <label class="mini-field">Dotted <input type="number" id="quick-pool-dotted" min="0" max="54" /></label>
-                <label class="mini-field">Lined <input type="number" id="quick-pool-lined" min="0" max="54" /></label>
-                <label class="mini-field">Blank <input type="number" id="quick-pool-blank" min="0" max="54" /></label>
+              <div class="count-row" style="margin-top:6px">
+                <label class="mini-field">Overflow label <input type="text" id="sec-nav-overflow-label" maxlength="6" style="width:68px" class="mono" placeholder="..." /></label>
+                <label class="mini-field">Others TOC layout
+                  <select id="sec-nav-others-toc" class="compact-select"></select>
+                </label>
               </div>
             </div>
-            <hr class="divider" />
-            <div class="sub-group-head" style="margin-bottom:6px">
-              <span class="variant-label mono muted small" style="margin:0">COMPOSABLE NOTE SECTIONS (REPEATING MULTI-TEMPLATE BLUEPRINTS)</span>
-              <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-index" data-inline-label="Notes TOC">View TOC</button>
-            </div>
-            <div class="muted small" style="margin-bottom:6px">
-              Combine any templates or note patterns into a repeating section (e.g. Kanban + Notes, or Lined + Storybook). Every section copy appears in the <strong>Notes Index TOC</strong> with a writable title line and link.
-            </div>
-            <div id="note-sections-list" class="stack-sm"></div>
+            <div id="sections-list" class="stack-sm"></div>
             <div class="inline-form">
-              <input type="text" id="new-nsec-title" placeholder="Section name (e.g. Project Sprint, Slide Deck)" />
-              <label class="mini-field">Copies <input type="number" id="new-nsec-copies" min="1" max="30" value="3" style="width:54px" /></label>
-              <button id="btn-add-nsec" class="btn secondary small">+ Add Section</button>
+              <input type="text" id="new-sec-title" placeholder="New section name (e.g. Slide Deck, Meetings, Projects)" />
+              <label class="mini-field">Copies <input type="number" id="new-sec-copies" min="1" max="30" value="5" style="width:54px" /></label>
+              <button id="btn-add-sec" class="btn secondary small">+ Add Section</button>
             </div>
             <div class="inline-meta" style="margin-top:6px;flex-wrap:wrap">
               <span class="mono muted small">Presets:</span>
-              <button type="button" class="cat-btn inline-view-btn" data-nsec-preset="simple">+ Simple Notes</button>
-              <button type="button" class="cat-btn inline-view-btn" data-nsec-preset="project">+ Project (Kanban + Notes)</button>
-              <button type="button" class="cat-btn inline-view-btn" data-nsec-preset="slidedeck">+ Slidedeck (Notes + Storybook)</button>
+              <button type="button" class="cat-btn inline-view-btn" data-sec-preset="projects">+ Projects</button>
+              <button type="button" class="cat-btn inline-view-btn" data-sec-preset="areas">+ Areas</button>
+              <button type="button" class="cat-btn inline-view-btn" data-sec-preset="simple">+ Simple Notes</button>
+              <button type="button" class="cat-btn inline-view-btn" data-sec-preset="sprint">+ Sprint (Kanban + Notes)</button>
+              <button type="button" class="cat-btn inline-view-btn" data-sec-preset="slidedeck">+ Slidedeck (Lined + Storybook)</button>
             </div>
-            <hr class="divider" />
-            <div id="crafted-diary-pages-wrap" class="hidden" style="margin-bottom:10px">
+            <div id="crafted-diary-pages-wrap" class="hidden" style="margin-top:10px">
+              <hr class="divider" />
               <div class="variant-label mono muted small">CRAFTED DIARY PAGES (LLM-DESIGNED)</div>
               <div id="crafted-diary-pages-list" class="sections-grid"></div>
             </div>
-            <div class="variant-label mono muted small">CUSTOM OPTIONAL PAGES (ANY NOTE PATTERN OR TEMPLATE)</div>
-            <div id="custom-pages-list" class="stack-sm"></div>
-            <div class="inline-form">
-              <input type="text" id="new-custom-title" placeholder="Page title (e.g. Books to Read)" />
-              <select id="new-custom-style"></select>
-              <button id="btn-add-custom" class="btn secondary small">Add Page</button>
-            </div>
           </div>
 
-          <!-- GROUP 6: DEDICATED TEMPLATES SECTION (ALL DISABLED BY DEFAULT) -->
+          <!-- GROUP 5: DEDICATED TEMPLATES SECTION -->
           <div class="card group-card">
             <div class="card-head">
-              <h2>6. Templates Section</h2>
+              <h2>5. Templates Section</h2>
               <div class="inline-meta">
                 <button class="btn secondary small llm-only hidden" data-craft-open="page:template">+ Craft Template</button>
                 <span class="mono muted small" id="templates-count-badge">0 selected</span>
@@ -235,14 +182,14 @@
               </div>
             </div>
             <div class="muted small" style="margin-bottom:8px">
-              Disabled by default. Selected templates appear in the diary's header-nav-only <strong>Templates</strong> section (linked from the Year page). Export enabled or all 18 templates headerless via <strong>Build &amp; Download PDFs</strong>.
+              Selected templates appear in the diary's header-nav-only <strong>Templates</strong> section (linked from the Year page). Export enabled or all templates headerless via <strong>Build &amp; Download PDFs</strong>.
             </div>
             <div class="sub-group-head" style="margin-bottom:6px">
-              <span class="variant-label mono muted small" style="margin:0">STRUCTURED TEMPLATES (11)</span>
+              <span class="variant-label mono muted small" style="margin:0">STRUCTURED TEMPLATES (13)</span>
               <label class="check-inline small muted"><input type="checkbox" id="tpl-preview-bare" /> Preview headerless</label>
             </div>
             <div id="templates-structured-grid" class="sections-grid"></div>
-            <div class="variant-label mono muted small" style="margin-top:10px">SIMPLE NOTES &amp; PAPER TEMPLATES (7)</div>
+            <div class="variant-label mono muted small" style="margin-top:10px">SIMPLE NOTES &amp; PAPER TEMPLATES (9)</div>
             <div id="templates-paper-grid" class="sections-grid"></div>
           </div>
         </div>
@@ -274,52 +221,22 @@
       </div>
     </section>
 
-    <!-- TAB 2: PROJECTS, AREAS & CONFIG -->
+    <!-- TAB 2: SECTIONS & CONFIG -->
     <section id="tab-content" class="tab-panel">
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-head">
+          <h2>Sections &amp; Pre-Filled Copy Titles</h2>
+          <span class="mono muted small">Leave a copy blank for a hand-writable spare line on your tablet</span>
+        </div>
+        <div id="sections-titles-editor" class="two-col"></div>
+      </div>
+
       <div class="two-col">
         <div class="card">
           <div class="card-head">
-            <h2>Areas</h2>
-            <div class="inline-meta">
-              <label class="mini-field">Spares <input type="number" id="areas-spares" min="0" max="16" /></label>
-              <label class="mini-field">Notes/Area <input type="number" id="areas-notes" min="0" max="4" /></label>
-            </div>
+            <h2>Page Blocks &amp; Schedule</h2>
+            <span class="mono muted small">Daily, Week &amp; Month block counts</span>
           </div>
-          <div id="areas-editor" class="stack-sm"></div>
-          <div class="inline-form">
-            <input type="text" id="new-area-title" placeholder="New area name (e.g. Health)" />
-            <button id="btn-add-area" class="btn secondary small">Add Area</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h2>Projects</h2>
-            <div class="inline-meta">
-              <label class="mini-field">Spares <input type="number" id="projects-spares" min="0" max="20" /></label>
-              <label class="mini-field">Notes/Proj <input type="number" id="projects-notes" min="0" max="4" /></label>
-            </div>
-          </div>
-          <div id="projects-editor" class="stack-sm"></div>
-          <div class="inline-form">
-            <input type="text" id="new-proj-title" placeholder="New project name (e.g. Home Office)" />
-            <select id="new-proj-area"></select>
-            <button id="btn-add-proj" class="btn secondary small">Add Project</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <h2>Notes Pool &amp; Page Blocks</h2>
-            <span class="mono muted">Max 54 pool pages</span>
-          </div>
-          <div class="form-grid">
-            <label class="field">Dotted pages <input type="number" id="pool-dotted" min="0" max="54" /></label>
-            <label class="field">Lined pages <input type="number" id="pool-lined" min="0" max="54" /></label>
-            <label class="field">Blank pages <input type="number" id="pool-blank" min="0" max="54" /></label>
-            <label class="field checkbox-field"><input type="checkbox" id="pool-index" /> Include Notes Index</label>
-          </div>
-          <hr class="divider" />
           <div class="form-grid">
             <label class="field">Schedule start hr <input type="number" id="tmpl-sched-start" min="0" max="23" /></label>
             <label class="field">Schedule end hr (24 = Midnight) <input type="number" id="tmpl-sched-end" min="1" max="24" /></label>
@@ -615,7 +532,7 @@
               <option value="full">Individual Full Diary (all configured pages)</option>
               <option value="sampler">Sampler (1 page per active type + contact sheets)</option>
               <option value="templates">Enabled Templates Only (No Header PDF + ZIP)</option>
-              <option value="templates-all">All 18 Templates (No Header PDF + ZIP)</option>
+              <option value="templates-all">All Templates (No Header PDF + ZIP)</option>
             </select>
           </label>
           <div class="field">
@@ -744,6 +661,7 @@
                 <option value="notes">Notes Style Alternative (Daily Notes / Custom / Pool)</option>
                 <option value="workday">Daily Workday Alternative</option>
                 <option value="weekend">Daily Weekend Alternative</option>
+                <option value="toc">Section / Others TOC Layout Alternative</option>
               </select>
             </label>
             <label class="field hidden" id="craft-cadence-wrap">Category &amp; Cadence
