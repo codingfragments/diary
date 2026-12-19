@@ -12,7 +12,7 @@
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer,
   mini-month, lined-block, habit-tracker-block, dot-grid-box,
 )
-#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-week, adaptive-pill-bar
+#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-week, header-nav-tabs, adaptive-pill-bar
 #import "../crafted/registry.typ": (
   crafted-alt-meta, crafted-pages-enabled, render-crafted-alternative,
 )
@@ -59,6 +59,7 @@
     active-month: owner-month,
     active-week-lbl: wlbl,
     active-week-num: week.iso_week,
+    nav-tabs: header-nav-tabs(cfg),
     available: available,
   )
 
@@ -118,7 +119,7 @@
   }
 
   let week-variant = if variant-override != none { variant-override } else { opts.at("week_variant", default: "classic") }
-  let custom-alt = if week-variant != "classic" { crafted-alt-meta("week", week-variant) } else { none }
+  let custom-alt = if week-variant != "classic" and week-variant != "compact-schedule" { crafted-alt-meta("week", week-variant) } else { none }
 
   if custom-alt != none {
     render-crafted-alternative(
@@ -146,6 +147,144 @@
         available: available,
       ),
     )
+  } else if week-variant == "compact-schedule" {
+    // Built-in Compact Schedule week alternative:
+    // Mon-Fri individual lined cards + combined Sat/Sun header-only card + full-width Next Week dotted notes.
+    let tmpl = cfg.templates.week
+    let intent-lines = 3
+    let habit-rows = 4
+    let habit-days = 7
+    for blk in tmpl.blocks {
+      if blk.type == "intentions" {
+        intent-lines = blk.at("lines", default: 3)
+      } else if blk.type == "habit_tracker" {
+        habit-rows = blk.at("rows", default: 4)
+        habit-days = blk.at("days", default: 7)
+      }
+    }
+
+    let top-gap = 16pt
+    let intent-w = body-w * 0.52
+    let habit-x = ml + intent-w + top-gap
+    let habit-w = body-w - intent-w - top-gap
+
+    lined-block(prof, ml, eff-body-top, intent-w, label-text: "Intentions", lines: intent-lines, spacing: 19pt)
+    habit-tracker-block(prof, habit-x, eff-body-top, habit-w, rows: habit-rows, days: habit-days, week-start: ws)
+
+    let top-block-h = calc.max(20pt + intent-lines * 19pt, 13pt + habit-rows * 14pt + 10pt)
+    let gtop = eff-body-top + calc.max(78pt, top-block-h + 8pt)
+    let gbot = body-bot
+    let gap = 8pt
+    let cwid = (body-w - gap) / 2
+    let ch = (gbot - gtop - 3 * gap) / 4
+
+    for k in range(6) {
+      let r = calc.quo(k, 2)
+      let col = calc.rem(k, 2)
+      let cx = ml + col * (cwid + gap)
+      let cy = gtop + r * (ch + gap)
+
+      place(top + left, dx: cx, dy: cy,
+        rect(width: cwid, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+      )
+
+      if k < 5 {
+        let d = week.days.at(k)
+        let in-year = d.year() == year
+        let dlbl = if in-year { lbl-day(d) } else { none }
+        let is-we = d.weekday() >= 6
+        let evs = holidays-by-date.at(iso-date(d), default: ())
+        let ev-short = if evs.len() > 0 { evs.at(0).short } else { none }
+        let header-col = if not in-year { "faint" } else if is-we { "mid" } else { "ink" }
+
+        let card-hdr = box(
+          width: cwid,
+          height: 22pt,
+          inset: (x: 9pt),
+          align(horizon, grid(
+            columns: (auto, auto, 1fr, auto),
+            column-gutter: 5pt,
+            align: (left + horizon, left + horizon, left + horizon, right + horizon),
+            mono(prof, size: 6.5pt, weight: "bold", color: header-col, tracking: 0.8pt)[#upper(wd-shorts.at(k))],
+            sans(prof, size: 9.5pt, weight: "medium", color: header-col)[#d.day()],
+            if ev-short != none and in-year {
+              mono(prof, size: 5.5pt, color: "accent")[#ev-short]
+            } else { [] },
+            if in-year {
+              sans(prof, size: 10pt, color: "line")[›]
+            } else {
+              mono(prof, size: 5.2pt, color: "faint")[#d.year()]
+            },
+          ))
+        )
+        place(top + left, dx: cx, dy: cy, safe-link(dlbl, available, card-hdr))
+
+        let ly = cy + 34pt
+        while ly < cy + ch - 6pt {
+          hrule(prof, cx + 9pt, cx + cwid - 9pt, ly, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+          ly += 14.5pt
+        }
+      } else {
+        // Combined weekend card: Sat + Sun side-by-side in header only, same lined body as weekdays
+        let half-w = cwid / 2
+        place(top + left, dx: cx + half-w, dy: cy + 5pt,
+          line(start: (0pt, 0pt), end: (0pt, 12pt), stroke: p-pt(prof.strokes_pt.hairline) + p-col(prof, "faint"))
+        )
+        for (idx, day-i) in (5, 6).enumerate() {
+          let d = week.days.at(day-i)
+          let in-year = d.year() == year
+          let dlbl = if in-year { lbl-day(d) } else { none }
+          let evs = holidays-by-date.at(iso-date(d), default: ())
+          let ev-short = if evs.len() > 0 { evs.at(0).short } else { none }
+          let header-col = if not in-year { "faint" } else { "mid" }
+
+          let sub-hdr = box(
+            width: half-w,
+            height: 22pt,
+            inset: if idx == 0 { (left: 9pt, right: 6pt) } else { (left: 6pt, right: 9pt) },
+            align(horizon, grid(
+              columns: (auto, auto, 1fr, auto),
+              column-gutter: 4pt,
+              align: (left + horizon, left + horizon, left + horizon, right + horizon),
+              mono(prof, size: 6.5pt, weight: "bold", color: header-col, tracking: 0.8pt)[#upper(wd-shorts.at(day-i))],
+              sans(prof, size: 9.5pt, weight: "medium", color: header-col)[#d.day()],
+              if ev-short != none and in-year {
+                mono(prof, size: 5.5pt, color: "accent")[#ev-short]
+              } else { [] },
+              if in-year {
+                sans(prof, size: 10pt, color: "line")[›]
+              } else {
+                mono(prof, size: 5.2pt, color: "faint")[#d.year()]
+              },
+            ))
+          )
+          place(top + left, dx: cx + idx * half-w, dy: cy, safe-link(dlbl, available, sub-hdr))
+        }
+        let ly = cy + 34pt
+        while ly < cy + ch - 6pt {
+          hrule(prof, cx + 9pt, cx + cwid - 9pt, ly, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+          ly += 14.5pt
+        }
+      }
+    }
+
+    let nwy = gtop + 3 * (ch + gap)
+    place(top + left, dx: ml, dy: nwy,
+      rect(width: body-w, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    )
+    let nw-hdr = box(
+      width: body-w,
+      height: 22pt,
+      inset: (x: 9pt),
+      align(horizon, grid(
+        columns: (1fr, auto),
+        align: (left + horizon, right + horizon),
+        mono(prof, size: 6.5pt, weight: "bold", color: "mid", tracking: 0.8pt)[NEXT WEEK],
+        if next-week-lbl != none { sans(prof, size: 10pt, color: "line")[›] } else { [] },
+      ))
+    )
+    place(top + left, dx: ml, dy: nwy, safe-link(next-week-lbl, available, nw-hdr))
+    place(top + left, dx: ml + 9pt, dy: nwy + 23pt, dot-grid-box(prof, body-w - 18pt, ch - 29pt))
   } else {
   // ---------- BODY TOP: INTENTIONS + HABITS (from config/2027.yaml) ----------
   let tmpl = cfg.templates.week

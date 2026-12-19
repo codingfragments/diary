@@ -10,7 +10,7 @@
 
 #import "../lib/calendar.typ": pad2
 #import "../lib/nav.typ": lbl-week, lbl-templates-index, lbl-template, page-anchor, safe-link
-#import "../lib/adaptive.typ": lbl-templates-index-page, templates-index-page-count
+#import "../lib/adaptive.typ": lbl-templates-index-page, templates-index-page-count, header-nav-tabs
 #import "../lib/components.typ": (
   p-pt, p-mm, p-col, sans, mono, hrule, vrule, section-label, top-nav,
   lined-block, task-list-block, dot-grid-box, dot-notes-block,
@@ -18,6 +18,8 @@
 #import "../crafted/registry.typ": CRAFTED_TEMPLATES, render-crafted-template
 
 #let TEMPLATE_CATALOG = (
+  (slug: "project-overview", title: "Project Overview", group: "Structured"),
+  (slug: "area-overview", title: "Area Overview", group: "Structured"),
   (slug: "meeting-notes", title: "Meeting Notes", group: "Structured"),
   (slug: "one-on-one", title: "1:1 / Stakeholder Notes", group: "Structured"),
   (slug: "future-log", title: "Future Log (6 Months)", group: "Structured"),
@@ -34,7 +36,9 @@
   (slug: "paper-blank", title: "Simple Notes · Blank", group: "Paper"),
   (slug: "paper-hexagonal", title: "Simple Notes · Hexagonal", group: "Paper"),
   (slug: "paper-storybook", title: "Simple Notes · Storybook", group: "Paper"),
+  (slug: "paper-storybook-dotted", title: "Simple Notes · Storybook (Dotted)", group: "Paper"),
   (slug: "paper-slides", title: "Simple Notes · Slides / Storyboard", group: "Paper"),
+  (slug: "paper-slides-dotted", title: "Simple Notes · Slides (Dotted)", group: "Paper"),
   (slug: "paper-isometric", title: "Simple Notes · Isometric", group: "Paper"),
 )
 
@@ -71,6 +75,7 @@
       active: "templates",
       active-week-lbl: lbl-week(cfg.year, 1),
       active-week-num: 1,
+      nav-tabs: header-nav-tabs(cfg),
       available: available,
     )
   }
@@ -587,11 +592,97 @@
   )
 }
 
+// Project Overview: Goal & Outcome, Milestones, Action Items, and Open Dotted Notes
+#let render-project-overview(prof, f) = {
+  let y = f.top
+  lined-block(prof, f.ml, y, f.w, label-text: "Goal & Outcome", lines: 3, spacing: 20pt)
+  let mid-y = y + 86pt
+  let gap = 14pt
+  let cw = (f.w - gap) / 2
+  task-list-block(prof, f.ml, mid-y, cw, label-text: "Milestones", count: 5, spacing: 19pt)
+  task-list-block(prof, f.ml + cw + gap, mid-y, cw, label-text: "Next Actions", count: 5, spacing: 19pt)
+  let notes-y = mid-y + 120pt
+  dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Key Notes & Decisions")
+}
+
+// Area Overview: Purpose & Standards, Ongoing Routines, Active Initiatives, and Open Notes
+#let render-area-overview(prof, f) = {
+  let y = f.top
+  lined-block(prof, f.ml, y, f.w, label-text: "Purpose & Standards", lines: 4, spacing: 20pt)
+  let mid-y = y + 106pt
+  let gap = 14pt
+  let cw = (f.w - gap) / 2
+  lined-block(prof, f.ml, mid-y, cw, label-text: "Ongoing Routines", lines: 4, spacing: 20pt)
+  task-list-block(prof, f.ml + cw + gap, mid-y, cw, label-text: "Active Initiatives", count: 4, spacing: 20pt)
+  let notes-y = mid-y + 108pt
+  dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Open Notes")
+}
+
+// Storybook (Dotted): top ~54% clean framed sketch canvas + bottom ~46% 5 mm dotted notes (1.5x dot gap below frame)
+#let render-paper-storybook-dotted(prof, f) = {
+  let sketch-h = f.h * 0.54
+  place(top + left, dx: f.ml, dy: f.top,
+    rect(width: f.w, height: sketch-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+  )
+  let step = p-mm(prof.grid.dot_spacing_mm)
+  let r = p-pt(prof.strokes_pt.dot_radius)
+  let first-row-y = f.top + sketch-h + step * 1.5
+  let avail-h = f.bot - first-row-y - r
+  if avail-h >= 0pt {
+    let rows = calc.floor(avail-h / step)
+    let notes-y = first-row-y - r
+    let notes-h = rows * step + 2 * r
+    place(top + left, dx: f.ml, dy: notes-y, dot-grid-box(prof, f.w, notes-h))
+  }
+}
+
+// Slides (Dotted): 6 crisp 16:9 slide wireframes (2 cols x 3 rows) with 5 mm dotted speaker notes (1.25x dot gap below frame)
+#let render-paper-slides-dotted(prof, f) = {
+  let cgap = 14pt
+  let rgap = 12pt
+  let cw = (f.w - cgap) / 2
+  let slot-h = (f.h - 2 * rgap) / 3
+  let slide-h = cw * 9 / 16
+  let step = p-mm(prof.grid.dot_spacing_mm)
+  let r-dot = p-pt(prof.strokes_pt.dot_radius)
+  let dc = p-col(prof, "dot")
+  let top-gap = 1.25 * step
+  let cols = calc.floor(cw / step)
+  let ox = (cw - cols * step) / 2
+  let avail-h = slot-h - slide-h - top-gap
+  let rows = if avail-h >= 0pt { calc.floor(avail-h / step) } else { -1 }
+
+  for i in range(6) {
+    let r = calc.quo(i, 2)
+    let c = calc.rem(i, 2)
+    let cx = f.ml + c * (cw + cgap)
+    let cy = f.top + r * (slot-h + rgap)
+    place(top + left, dx: cx, dy: cy,
+      rect(width: cw, height: slide-h, radius: 4pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+    )
+    place(top + left, dx: cx + 6pt, dy: cy + 5pt,
+      mono(prof, size: 5.5pt, color: "line")[#pad2(i + 1)]
+    )
+    if rows >= 0 {
+      let y0 = cy + slide-h + top-gap
+      for row in range(rows + 1) {
+        for col in range(cols + 1) {
+          place(top + left, dx: cx + ox + col * step - r-dot, dy: y0 + row * step - r-dot,
+            circle(radius: r-dot, fill: dc)
+          )
+        }
+      }
+    }
+  }
+}
+
 // ---------- DISPATCHER ----------
 // Reusable body renderer so Custom Pages and Composable Note Sections can embed any
 // built-in or crafted template cleanly inside Notes chrome (`f = (pw, ph, ml, mr, w, top, bot, h)`).
 #let render-template-body(prof, f, slug) = {
-  if slug == "meeting-notes" { render-meeting-notes(prof, f) }
+  if slug == "project-overview" { render-project-overview(prof, f) }
+  else if slug == "area-overview" { render-area-overview(prof, f) }
+  else if slug == "meeting-notes" { render-meeting-notes(prof, f) }
   else if slug == "one-on-one" { render-one-on-one(prof, f) }
   else if slug == "future-log" { render-future-log(prof, f) }
   else if slug == "brain-dump" { render-brain-dump(prof, f) }
@@ -607,7 +698,9 @@
   else if slug == "paper-blank" { render-paper-blank(prof, f) }
   else if slug == "paper-hexagonal" { render-paper-hexagonal(prof, f) }
   else if slug == "paper-storybook" { render-paper-storybook(prof, f) }
+  else if slug == "paper-storybook-dotted" { render-paper-storybook-dotted(prof, f) }
   else if slug == "paper-slides" { render-paper-slides(prof, f) }
+  else if slug == "paper-slides-dotted" { render-paper-slides-dotted(prof, f) }
   else if slug == "paper-isometric" { render-paper-isometric(prof, f) }
   else if template-meta(slug) != none { render-crafted-template(slug, prof, f) }
   else { panic("Unknown template slug: " + str(slug)) }

@@ -17,7 +17,7 @@
   p-pt, p-col, sans, mono, hrule, vrule, section-label, top-nav, page-footer,
   lined-block, priorities-block, task-list-block, dot-notes-block,
 )
-#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-quarter, adaptive-pill-bar
+#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-quarter, header-nav-tabs, adaptive-pill-bar
 #import "../crafted/registry.typ": crafted-pages-enabled
 
 // Helper: pill button >= 20 pt tall
@@ -62,7 +62,7 @@
   let id = lbl-year-goals(year)
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "year", active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "year", active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   // Header
   place(top + left, dx: ml, dy: 47pt, section-label(prof, "Year Compass"))
@@ -143,7 +143,7 @@
   let id = lbl-reading-log(year)
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "year", active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "year", active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   place(top + left, dx: ml, dy: 47pt, section-label(prof, "Collection"))
   place(top + left, dx: ml - 2pt, dy: 61pt, sans(prof, size: 28pt, weight: "light", color: "ink")[Reading Log])
@@ -214,7 +214,7 @@
   let id = lbl-tv-log(year)
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "year", active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "year", active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   place(top + left, dx: ml, dy: 47pt, section-label(prof, "Collection"))
   place(top + left, dx: ml - 2pt, dy: 61pt, sans(prof, size: 28pt, weight: "light", color: "ink")[TV & Film Log])
@@ -297,7 +297,7 @@
   let next-q = if q < 4 { lbl-quarter(year, q + 1) } else { none }
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "year", active-month: m-start, active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "year", active-month: m-start, active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   // Header
   place(top + left, dx: ml - 3pt, dy: 52pt,
@@ -388,7 +388,7 @@
   let ndays = days-in-month(year, month)
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   place(top + left, dx: ml - 3pt, dy: 52pt, sans(prof, size: 54pt, weight: "light", color: "ink")[#pad2(month)])
   let hx = ml + 76pt
@@ -464,7 +464,7 @@
   let id = lbl-month-fitness(year, month)
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   place(top + left, dx: ml - 3pt, dy: 52pt, sans(prof, size: 54pt, weight: "light", color: "ink")[#pad2(month)])
   let hx = ml + 76pt
@@ -532,7 +532,7 @@
   let ndays = days-in-month(year, month)
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   place(top + left, dx: ml - 3pt, dy: 52pt, sans(prof, size: 54pt, weight: "light", color: "ink")[#pad2(month)])
   let hx = ml + 76pt
@@ -586,7 +586,7 @@
   let id = lbl-month-review(year, month)
 
   page-anchor(id)
-  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, available: available)
+  top-nav(prof, year: year, active: "month", active-month: month, active-week-lbl: lbl-week(year, 1), active-week-num: 1, nav-tabs: header-nav-tabs(cfg), available: available)
 
   place(top + left, dx: ml - 3pt, dy: 52pt, sans(prof, size: 54pt, weight: "light", color: "ink")[#pad2(month)])
   let hx = ml + 76pt

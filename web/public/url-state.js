@@ -15,7 +15,7 @@ export const DEFAULT_ANN_COLOR = "#d0021b";
 export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft", "diff", "bundle", "request"]);
 export const VALID_BUNDLE_TABS = new Set(["export", "import"]);
 export const VALID_CRAFT_KINDS = new Set(["alternative", "page"]);
-export const VALID_CRAFT_SLOTS = new Set(["week", "month", "notes", "workday", "weekend"]);
+export const VALID_CRAFT_SLOTS = new Set(["week", "month", "notes", "workday", "weekend", "toc"]);
 export const VALID_CRAFT_CADENCES = new Set(["template", "diary", "yearly", "quarterly", "monthly", "weekly"]);
 export const VALID_BUILD_MODES = new Set(["full", "sampler", "templates", "templates-all"]);
 export const VALID_FB_STATUSES = new Set(["all", "open", "resolved"]);
@@ -78,6 +78,8 @@ export function parseStudioUrl(pathname, search = "") {
   const profile = sanitizeToken(qs.get("profile"));
   const bareParam = qs.get("bare");
   const bare = bareParam === "1" || bareParam === "true" || Boolean(page && page.startsWith("tpl-bare:"));
+  const devUiParam = qs.get("deviceUi");
+  const deviceUi = devUiParam === "1" || devUiParam === "true";
 
   const focusProfile = sanitizeToken(qs.get("focus"));
 
@@ -168,6 +170,7 @@ export function parseStudioUrl(pathname, search = "") {
     page,
     profile,
     bare,
+    deviceUi,
     focusProfile,
     reqKind,
     reqTarget,
@@ -234,6 +237,9 @@ export function buildStudioUrl(ui, opts = {}) {
     }
     if (ui.bare) {
       qs.set("bare", "1");
+    }
+    if (ui.deviceUi) {
+      qs.set("deviceUi", "1");
     }
   }
 

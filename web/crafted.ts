@@ -9,11 +9,11 @@ import { ALLOWED_TEMPLATE_SLUGS, isValidSlug } from "./config-utils.ts";
 import { atomicWriteFile } from "./data-home.ts";
 
 export type CraftedKind = "alternative" | "page";
-export type CraftedAltSlot = "week" | "month" | "notes" | "workday" | "weekend";
+export type CraftedAltSlot = "week" | "month" | "notes" | "workday" | "weekend" | "toc";
 export type CraftedPageCadence = "template" | "diary" | "yearly" | "quarterly" | "monthly" | "weekly";
 export type CraftedTemplateGroup = "Structured" | "Paper";
 
-export const VALID_CRAFTED_SLOTS = new Set<CraftedAltSlot>(["week", "month", "notes", "workday", "weekend"]);
+export const VALID_CRAFTED_SLOTS = new Set<CraftedAltSlot>(["week", "month", "notes", "workday", "weekend", "toc"]);
 export const VALID_CRAFTED_CADENCES = new Set<CraftedPageCadence>([
   "template",
   "diary",
@@ -25,11 +25,12 @@ export const VALID_CRAFTED_CADENCES = new Set<CraftedPageCadence>([
 export const VALID_TEMPLATE_GROUPS = new Set<CraftedTemplateGroup>(["Structured", "Paper"]);
 
 const RESERVED_VARIANT_IDS: Record<CraftedAltSlot, Set<string>> = {
-  week: new Set(["classic"]),
+  week: new Set(["classic", "compact-schedule"]),
   month: new Set(["classic"]),
   notes: new Set(["dotted", "lined", "blank"]),
   workday: new Set(["classic", "deep-work", "cornell", "reflection"]),
   weekend: new Set(["plans-diary", "open-journal", "same-as-workday"]),
+  toc: new Set(["compact-24", "notes-12"]),
 };
 
 export interface CraftedVersionEntry {
@@ -138,7 +139,7 @@ export function validateNewCraftSpec(input: {
   if (kind === "alternative") {
     const rawSlot = String(input.slot || "").trim() as CraftedAltSlot;
     if (!VALID_CRAFTED_SLOTS.has(rawSlot)) {
-      errors.push("slot must be one of: week, month, notes, workday, weekend");
+      errors.push("slot must be one of: week, month, notes, workday, weekend, toc");
     } else {
       slot = rawSlot;
       if (RESERVED_VARIANT_IDS[rawSlot].has(slug)) {
@@ -211,6 +212,7 @@ export function buildCraftedValidationContext(manifest: CraftedManifest): Crafte
     notes: [],
     workday: [],
     weekend: [],
+    toc: [],
   };
   const templates: string[] = [];
   const pages: Array<{ slug: string; cadence: CraftedPageCadence }> = [];
@@ -235,6 +237,7 @@ export function craftedPreviewPageId(item: Pick<CraftedItem, "slug" | "kind" | "
     if (item.slot === "month") return `month-alt:${item.slug}`;
     if (item.slot === "workday") return `workday-alt:${item.slug}`;
     if (item.slot === "weekend") return `weekend-alt:${item.slug}`;
+    if (item.slot === "toc") return `toc-alt:${item.slug}`;
     return `notes-alt:${item.slug}`;
   }
   if (item.cadence === "template") return `tpl:${item.slug}`;
@@ -245,11 +248,12 @@ export function referenceFileForCraft(kind: CraftedKind, slot?: CraftedAltSlot, 
   if (kind === "alternative") {
     if (slot === "week") return "pages/week.typ";
     if (slot === "month") return "pages/month.typ";
-    if (slot === "notes") return "pages/notes.typ";
+    if (slot === "toc") return "pages/sections.typ";
+    if (slot === "notes") return "pages/sections.typ";
     return "pages/day.typ";
   }
   if (cadence === "template") return "pages/templates.typ";
-  if (cadence === "diary") return "pages/notes.typ";
+  if (cadence === "diary") return "pages/sections.typ";
   return "pages/extras.typ";
 }
 
@@ -269,7 +273,7 @@ export function generateCraftedRegistryTyp(manifest: CraftedManifest): string {
   const items = manifest.items || [];
   if (items.length === 0) {
     return `// Auto-generated empty crafted registry.
-#let CRAFTED_ALTERNATIVES = (week: (), month: (), notes: (), workday: (), weekend: ())
+#let CRAFTED_ALTERNATIVES = (week: (), month: (), notes: (), workday: (), weekend: (), toc: ())
 #let CRAFTED_TEMPLATES = ()
 #let CRAFTED_PAGES = ()
 #let crafted-alt-meta(slot, id) = none
@@ -288,6 +292,7 @@ export function generateCraftedRegistryTyp(manifest: CraftedManifest): string {
     notes: [],
     workday: [],
     weekend: [],
+    toc: [],
   };
   const templates: CraftedItem[] = [];
   const pages: CraftedItem[] = [];
@@ -307,7 +312,7 @@ export function generateCraftedRegistryTyp(manifest: CraftedManifest): string {
 
   const fmtTuple = (arr: string[]) => (arr.length === 0 ? "()" : `(${arr.join(", ")},)`);
 
-  const altDictEntries = (["week", "month", "notes", "workday", "weekend"] as CraftedAltSlot[]).map((slot) => {
+  const altDictEntries = (["week", "month", "notes", "workday", "weekend", "toc"] as CraftedAltSlot[]).map((slot) => {
     const entries = altsBySlot[slot].map(
       (it) =>
         `(id: "${escapeTypstString(it.slug)}", title: "${escapeTypstString(it.title)}", description: "${escapeTypstString(it.description)}")`,
@@ -326,7 +331,7 @@ export function generateCraftedRegistryTyp(manifest: CraftedManifest): string {
   });
 
   const altBranches: string[] = [];
-  for (const slot of ["week", "month", "notes", "workday", "weekend"] as CraftedAltSlot[]) {
+  for (const slot of ["week", "month", "notes", "workday", "weekend", "toc"] as CraftedAltSlot[]) {
     for (const it of altsBySlot[slot]) {
       const mod = safeTypstIdent(it.slug);
       altBranches.push(`  if slot == "${slot}" and id == "${escapeTypstString(it.slug)}" { return ${mod}.render(prof, cfg, ctx) }`);
@@ -556,7 +561,9 @@ export function buildCraftLlmPrompt(opts: {
               ? ", month, month_name, week_start, rows (2D array of datetimes), holidays, month_holidays"
               : item.slot === "workday" || item.slot === "weekend"
                 ? ", date, month, day, weekday, holidays"
-                : item.cadence === "quarterly"
+                : item.slot === "toc"
+                  ? ", title, kicker, items (array of (badge, title, meta, dest, accent)), all_items, page_num, total_pages"
+                  : item.cadence === "quarterly"
                   ? ", slug, title, subtitle, quarter (1..4)"
                   : item.cadence === "monthly"
                     ? ", slug, title, subtitle, month (1..12), month_name"

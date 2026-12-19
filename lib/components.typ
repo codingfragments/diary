@@ -45,28 +45,29 @@
 #let top-nav(
   prof,
   year: 2027,
-  active: "day",          // "year" | "month" | "week" | "day" | "projects" | "areas"
+  active: "day",          // "year" | "month" | "week" | "day" | "section" | "projects" | "areas"
   active-month: none,     // 1..12
   active-week-lbl: none,
   active-week-num: none,
+  nav-tabs: none,         // optional dynamic array of (text, w, dest, on) for unified sections[]
   available: none,
 ) = {
   let pw = p-pt(prof.page.width_pt)
   let ml = p-pt(prof.margins_pt.left)
   let mr = p-pt(prof.margins_pt.right)
   let nx1 = p-pt(prof.nav_inset_pt.left)
+  let nx2 = p-pt(prof.nav_inset_pt.right)
   let nav-y = p-pt(prof.zones_pt.nav_top)
   let h = p-pt(prof.zones_pt.nav_bottom - prof.zones_pt.nav_top) // 20 pt = 7 mm
 
-  // Tab definitions: total width = 28 + 12*17 + 6 + 28 + 6 + 52 + 42 = 366 pt <= 375.8 pt
-  let items = (
-    (kind: "tab", text: str(year), w: 28pt, dest: lbl-year(year), on: active == "year", underline: false),
+  // Left-aligned calendar zone: 28 + 12*17 = 232 pt (+ 6 pt min gap = 238 pt)
+  let cal-items = (
+    (text: str(year), w: 28pt, dest: lbl-year(year), on: active == "year", underline: false),
   )
   for m in range(1, 13) {
     let is_on = (active == "month" or active == "day") and active-month == m
     let is_ul = active == "week" and active-month == m
-    items.push((
-      kind: "tab",
+    cal-items.push((
       text: MONTH_LETTERS.at(m - 1),
       w: 17pt,
       dest: lbl-month(year, m),
@@ -74,19 +75,18 @@
       underline: is_ul,
     ))
   }
-  items.push((kind: "gap", w: 6pt))
-  let wk_text = if active-week-num != none { "W" + pad2(active-week-num) } else { "Wk" }
-  items.push((kind: "tab", text: wk_text, w: 28pt, dest: active-week-lbl, on: active == "week", underline: false))
-  items.push((kind: "gap", w: 6pt))
-  items.push((kind: "tab", text: "Projects", w: 52pt, dest: lbl-projects(), on: active == "projects", underline: false))
-  items.push((kind: "tab", text: "Areas", w: 42pt, dest: lbl-areas(), on: active == "areas", underline: false))
 
-  let x = nx1
-  for it in items {
-    if it.kind == "gap" {
-      x += it.w
-      continue
-    }
+  // Right-aligned section tabs (flush to pw - nx2, staying clear of top-right 15x15 mm safe zone)
+  let sec-items = if nav-tabs != none {
+    nav-tabs.map(nt => (text: nt.text, w: nt.w, dest: nt.dest, on: nt.on, underline: false))
+  } else {
+    (
+      (text: "Projects", w: 52pt, dest: lbl-projects(), on: active == "projects", underline: false),
+      (text: "Areas", w: 42pt, dest: lbl-areas(), on: active == "areas", underline: false),
+    )
+  }
+
+  let draw-tab(it, tx) = {
     let bw = it.w - 1.5pt
     let cell = box(
       width: bw,
@@ -102,15 +102,30 @@
         )[#it.text]
       )
     )
-    place(top + left, dx: x, dy: nav-y, safe-link(it.dest, available, cell))
+    place(top + left, dx: tx, dy: nav-y, safe-link(it.dest, available, cell))
     if it.underline {
-      hrule(prof, x + 3pt, x + bw - 3pt, nav-y + h - 2.5pt, color: "ink", width: 1pt)
+      hrule(prof, tx + 3pt, tx + bw - 3pt, nav-y + h - 2.5pt, color: "ink", width: 1pt)
     }
-    x += it.w
   }
 
-  // Faint separator rule below nav bar
-  hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.nav_bottom + 6), color: "faint", width: p-pt(prof.strokes_pt.rule))
+  let x = nx1
+  for it in cal-items {
+    draw-tab(it, x)
+    x += it.w
+  }
+  x += 6pt
+
+  if sec-items.len() > 0 {
+    let sec-total-w = sec-items.fold(0pt, (acc, it) => acc + it.w)
+    let sx = calc.max(x, pw - nx2 - sec-total-w + 1.5pt)
+    for it in sec-items {
+      draw-tab(it, sx)
+      sx += it.w
+    }
+  }
+
+  // Faint separator rule below nav bar (aligned flush with nav_inset_pt on both sides)
+  hrule(prof, nx1, pw - nx2, p-pt(prof.zones_pt.nav_bottom + 6), color: "faint", width: p-pt(prof.strokes_pt.rule))
 }
 
 // ---------- SHARED CHROME: FOOTER BREADCRUMBS ----------

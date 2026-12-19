@@ -16,8 +16,8 @@ margins_pt:
   right: 24.0         # Right edge is visually clear; buffer for bezel/sidebar
 
 nav_inset_pt:
-  left: 42.5          # Unified 15 mm left inset across profiles
-  right: 42.5         # Unified 15 mm top-right inset across profiles
+  left: 40.0          # Flush with Manta left body margin (clears docked left toolbar)
+  right: 24.0         # Flush with Manta right body margin (no top-right close button on Supernote)
 
 zones_pt:
   nav_top: 14.0
