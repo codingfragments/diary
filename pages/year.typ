@@ -66,7 +66,8 @@
   if inc.at("tv_log", default: true) { pill-items.push(("TV", lbl-tv-log(year))) }
   if inc.at("projects", default: true) { pill-items.push(("Projects", lbl-projects())) }
   if inc.at("areas", default: true) { pill-items.push(("Areas", lbl-areas())) }
-  if inc.at("notes_pool", default: true) { pill-items.push(("Notes", lbl-notes-index())) }
+  let has-note-secs = opts.at("note_sections", default: ()).filter(s => s.at("enabled", default: true) and s.at("copies", default: 1) > 0 and s.at("pages", default: ()).len() > 0).len() > 0
+  if inc.at("notes_pool", default: true) or has-note-secs { pill-items.push(("Notes", lbl-notes-index())) }
   if enabled-tpls.len() > 0 { pill-items.push(("Templates", lbl-templates-index())) }
   for item in crafted-pages-enabled(cfg, cadence: "yearly") {
     pill-items.push((item.pill_label, lbl-crafted-page(item.slug)))

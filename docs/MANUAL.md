@@ -196,8 +196,9 @@ Left column organizes all diary sections into 6 groups; right column renders a l
 4. **Group 4: Projects & Areas**
    - Toggle Projects and Areas sections independently and adjust active count, spare slots (hand-titled on tablet), and linked notes pages per item (`0..4`). Maximum 20 total slots per index to guarantee 7 mm tap targets.
 5. **Group 5: Notes & Custom Pages**
-   - Configure Notes Pool counts (Dotted, Lined, Blank; max 54 total pool pages).
-   - Add, rename, style (Dotted, Lined, Blank, or crafted notes style), enable/disable, or delete **Custom Optional Pages**.
+   - Configure Notes Pool counts (Dotted, Lined, Blank; max 54 total pool pages) with inline `Index`, `Dotted`, `Lined`, `Blank` preview buttons.
+   - **Composable Note Sections**: Create N repeating multi-template blueprints (for example 4 copies of `Project Sprint` = `1x Kanban + 2x Dotted`, or 2 copies of `Slide Deck` = `1x Lined + 4x Storybook`, or quick 1-click presets). Each section copy gets full Notes chrome (`< Notes` back-link, `Prev`/`Next` arrows across all pages in that copy, and page counter) and appears in the auto-paginating **Notes Index TOC** with a tappable badge and hand-writable title line.
+   - Add, rename, style (any simple note pattern **or** any built-in/crafted template), preview inline, enable/disable, or delete **Custom Optional Pages**.
    - Toggle LLM-crafted **Diary Pages** (standalone pages with rich Typst layouts).
 6. **Group 6: Templates Section**
    - 18 opt-in templates (all disabled by default so you only include what you use):

@@ -257,7 +257,27 @@ function computeClientBreakdown(cfg) {
     Math.max(0, cfg.notes_pool?.dotted || 0) +
     Math.max(0, cfg.notes_pool?.lined || 0) +
     Math.max(0, cfg.notes_pool?.blank || 0);
-  const notesP = incNotesPool && poolCount > 0 ? (cfg.notes_pool?.index !== false ? 1 : 0) + poolCount : 0;
+  const effPool = incNotesPool ? poolCount : 0;
+
+  let secCopies = 0;
+  let noteSecP = 0;
+  for (const sec of cfg.options?.note_sections || []) {
+    if (sec.enabled === false) continue;
+    const copies = Math.max(0, sec.copies || 0);
+    const perCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(0, p.copies || 0), 0);
+    if (copies > 0 && perCopy > 0) {
+      secCopies += copies;
+      noteSecP += copies * perCopy;
+    }
+  }
+  const notesIdxP =
+    cfg.notes_pool?.index !== false
+      ? secCopies <= 0
+        ? effPool > 0 ? 1 : 0
+        : Math.max(1, Math.ceil((effPool + secCopies) / 26))
+      : 0;
+  const notesP = notesIdxP + effPool;
+
   const customP = (cfg.options?.custom_pages || []).filter((c) => c.enabled !== false).length;
   const enabledTpls = (cfg.options?.enabled_templates || []).length;
   const tplIdxP = enabledTpls <= 0 ? 0 : enabledTpls <= 30 ? 1 : Math.ceil(enabledTpls / 24);
@@ -292,6 +312,7 @@ function computeClientBreakdown(cfg) {
     days_weekend: weDaysP,
     weekday_notes: wdNotesP,
     notes_pool: notesP,
+    note_sections: noteSecP,
     custom_pages: customP,
     crafted_pages: craftedPagesP,
     hub: hubP,
@@ -300,7 +321,7 @@ function computeClientBreakdown(cfg) {
     total:
       yearP + hubP + yearGoalsP + readingP + tvP + quartersP +
       projP + areaP + monthP + mHabitsP + mFitnessP + mGratitudeP + mReviewP +
-      weekP + wdDaysP + weDaysP + wdNotesP + notesP + customP + craftedPagesP + tplsP,
+      weekP + wdDaysP + weDaysP + wdNotesP + notesP + noteSecP + customP + craftedPagesP + tplsP,
   };
 }
 
@@ -357,6 +378,22 @@ function isValidClientPageId(pageId) {
     const list = state.config?.options?.custom_pages || [];
     return list.some((c) => c.slug === slug && c.enabled !== false);
   }
+  if (pageId.startsWith("notes-index-p:")) {
+    const n = Number(pageId.slice(14));
+    return Number.isInteger(n) && n >= 1 && n <= 20;
+  }
+  if (pageId.startsWith("notes-sec:")) {
+    const parts = pageId.slice(10).split(":");
+    const slug = parts[0] || "";
+    const sec = (state.config?.options?.note_sections || []).find((s) => s.slug === slug && s.enabled !== false);
+    if (!sec) return false;
+    if (parts.length > 1) {
+      const idx = Number(parts[1]);
+      const maxP = (sec.pages || []).reduce((a, p) => a + Math.max(0, p.copies || 0), 0);
+      return Number.isInteger(idx) && idx >= 1 && idx <= Math.max(1, maxP);
+    }
+    return true;
+  }
   if (pageId.startsWith("week-alt:")) {
     const id = pageId.slice(9);
     return id === "classic" || craftedAlternativesFor("week").some((a) => a.id === id);
@@ -402,6 +439,16 @@ function resolvePageLabel(pageId) {
     const slug = pageId.slice(7);
     const cp = (state.config?.options?.custom_pages || []).find((c) => c.slug === slug);
     return cp ? cp.title : slug;
+  }
+  if (pageId.startsWith("notes-index-p:")) {
+    return `Notes TOC (Page ${pageId.slice(14)})`;
+  }
+  if (pageId.startsWith("notes-sec:")) {
+    const parts = pageId.slice(10).split(":");
+    const slug = parts[0] || "";
+    const sec = (state.config?.options?.note_sections || []).find((s) => s.slug === slug);
+    const pIdx = parts[1] ? ` · p${parts[1]}` : "";
+    return sec ? `${sec.title}${pIdx}` : pageId;
   }
   if (pageId.startsWith("crafted:")) {
     const slug = pageId.slice(8);
@@ -642,7 +689,7 @@ function updatePageCountBadges() {
   $("#projects-pages-badge").textContent = `${bd.projects}p`;
   $("#areas-pages-badge").textContent = `${bd.areas}p`;
   $("#proj-area-count-badge").textContent = `${bd.projects + bd.areas}p`;
-  $("#notes-count-badge").textContent = `${bd.notes_pool + bd.custom_pages}p`;
+  $("#notes-count-badge").textContent = `${bd.notes_pool + bd.note_sections + bd.custom_pages}p`;
   const tplBadge = $("#templates-count-badge");
   if (tplBadge) {
     tplBadge.textContent = bd.enabled_tpl_count > 0 ? `${bd.enabled_tpl_count} selected (${bd.templates_section}p)` : "0 selected (hidden)";
@@ -1009,16 +1056,10 @@ function renderGroupedSections() {
   const diaryCrafted = craftedPagesByCadences(["diary"]);
   renderCraftedPagesToggleList("#crafted-diary-pages-list", "#crafted-diary-pages-wrap", diaryCrafted);
 
-  // Sync #new-custom-style with built-in + crafted notes styles
+  // Sync #new-custom-style with Simple Notes + all Templates + Crafted
   const newCustomStyleSel = $("#new-custom-style");
   if (newCustomStyleSel) {
-    const prevVal = newCustomStyleSel.value || "dotted";
-    const styles = [...DAILY_NOTES_STYLES, ...craftedAlternativesFor("notes")];
-    newCustomStyleSel.innerHTML = "";
-    for (const s of styles) {
-      newCustomStyleSel.appendChild(el("option", { value: s.id, text: s.crafted ? `${s.title} (Crafted)` : s.title }));
-    }
-    if (styles.some((s) => s.id === prevVal)) newCustomStyleSel.value = prevVal;
+    populateNoteOrTemplateSelect(newCustomStyleSel, newCustomStyleSel.value || "dotted");
   }
 
   // Group 6: Dedicated Templates Section (11 Structured + 7 Simple Paper, all disabled by default)
@@ -1085,10 +1126,244 @@ function syncRequestTargetDropdown() {
   }
 }
 
+function populateNoteOrTemplateSelect(sel, selectedValue) {
+  sel.innerHTML = "";
+  const simpleGroup = el("optgroup", { label: "Simple Notes" });
+  const simpleOpts = [
+    ...DAILY_NOTES_STYLES.map((s) => ({ value: s.id, text: s.title })),
+    ...craftedAlternativesFor("notes").map((a) => ({ value: a.id, text: `${a.title} (Crafted)` })),
+  ];
+  for (const o of simpleOpts) {
+    simpleGroup.appendChild(el("option", { value: o.value, text: o.text, selected: selectedValue === o.value }));
+  }
+  sel.appendChild(simpleGroup);
+
+  const structuredGroup = el("optgroup", { label: "Structured Templates" });
+  const paperGroup = el("optgroup", { label: "Paper Templates" });
+  for (const t of state.templateCatalog || []) {
+    const opt = el("option", {
+      value: t.slug,
+      text: t.crafted ? `${t.title} (Crafted)` : t.title,
+      selected: selectedValue === t.slug,
+    });
+    if (t.group === "Paper") paperGroup.appendChild(opt);
+    else structuredGroup.appendChild(opt);
+  }
+  if (structuredGroup.children.length > 0) sel.appendChild(structuredGroup);
+  if (paperGroup.children.length > 0) sel.appendChild(paperGroup);
+  if (selectedValue && Array.from(sel.options).some((o) => o.value === selectedValue)) {
+    sel.value = selectedValue;
+  }
+}
+
+function renderNoteSections() {
+  const container = $("#note-sections-list");
+  if (!container || !state.config) return;
+  container.innerHTML = "";
+  if (!Array.isArray(state.config.options.note_sections)) {
+    state.config.options.note_sections = [];
+  }
+  const sections = state.config.options.note_sections;
+  if (sections.length === 0) {
+    container.appendChild(
+      el("div", {
+        class: "muted small",
+        text: "No composable note sections yet. Add a section below or click a preset (e.g. Project Kanban + Notes, or Slidedeck).",
+      }),
+    );
+    return;
+  }
+
+  sections.forEach((sec, sIdx) => {
+    const pagesPerCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(1, Number(p.copies || 1)), 0);
+    const totalP = sec.enabled === false ? 0 : Math.max(1, Number(sec.copies || 1)) * pagesPerCopy;
+
+    const enabledCb = el("input", {
+      type: "checkbox",
+      checked: sec.enabled !== false,
+      onchange: (e) => {
+        sec.enabled = e.target.checked;
+        if (sec.enabled) selectPreviewPage(`notes-sec:${sec.slug}:1`, sec.title, { immediate: false });
+        else if (state.selectedPage.startsWith(`notes-sec:${sec.slug}`)) resetPreviewSelectionFallback();
+        renderNoteSections();
+        markDirty();
+      },
+    });
+
+    const titleIn = el("input", {
+      type: "text",
+      value: sec.title,
+      onchange: (e) => {
+        sec.title = e.target.value.trim() || sec.title;
+        renderNoteSections();
+        markDirty();
+      },
+    });
+
+    const copiesIn = el("input", {
+      type: "number",
+      min: "1",
+      max: "30",
+      value: sec.copies ?? 1,
+      style: "width:54px",
+      title: "How many copies of this entire section",
+      onchange: (e) => {
+        const v = Math.min(30, Math.max(1, parseInt(e.target.value || "1", 10)));
+        sec.copies = v;
+        e.target.value = String(v);
+        renderNoteSections();
+        markDirty();
+      },
+    });
+
+    const badge = el("span", {
+      class: "mono muted small",
+      text: `${sec.copies}×${pagesPerCopy}p = ${totalP}p`,
+    });
+
+    const viewSecBtn = makeInlineViewBtn(`notes-sec:${sec.slug}:1`, `${sec.title} · p1`);
+
+    const delSecBtn = el("button", {
+      type: "button",
+      class: "btn danger small",
+      text: "×",
+      title: "Delete section",
+      onclick: () => {
+        const removed = sections.splice(sIdx, 1)[0];
+        if (removed && state.selectedPage.startsWith(`notes-sec:${removed.slug}`)) {
+          resetPreviewSelectionFallback();
+        }
+        renderNoteSections();
+        markDirty();
+      },
+    });
+
+    // Ordered template steps inside this section
+    const stepsBox = el("div", { class: "nsec-steps" });
+    let cumulativePageIdx = 1;
+    (sec.pages || []).forEach((step, pIdx) => {
+      const startPageIdx = cumulativePageIdx;
+      cumulativePageIdx += Math.max(1, Number(step.copies || 1));
+
+      const tplSel = el("select", {
+        onchange: (e) => {
+          step.template = e.target.value;
+          selectPreviewPage(`notes-sec:${sec.slug}:${startPageIdx}`, `${sec.title} · p${startPageIdx}`, { immediate: false });
+          markDirty();
+        },
+      });
+      populateNoteOrTemplateSelect(tplSel, step.template || "dotted");
+
+      const pCopiesIn = el("input", {
+        type: "number",
+        min: "1",
+        max: "20",
+        value: step.copies ?? 1,
+        title: "Copies of this template inside each section copy",
+        onchange: (e) => {
+          const v = Math.min(20, Math.max(1, parseInt(e.target.value || "1", 10)));
+          step.copies = v;
+          e.target.value = String(v);
+          renderNoteSections();
+          markDirty();
+        },
+      });
+
+      const upBtn = el("button", {
+        type: "button",
+        class: "cat-btn inline-view-btn",
+        text: "↑",
+        title: "Move template earlier in section",
+        disabled: pIdx === 0,
+        onclick: () => {
+          if (pIdx <= 0) return;
+          const [moved] = sec.pages.splice(pIdx, 1);
+          sec.pages.splice(pIdx - 1, 0, moved);
+          renderNoteSections();
+          markDirty();
+        },
+      });
+
+      const downBtn = el("button", {
+        type: "button",
+        class: "cat-btn inline-view-btn",
+        text: "↓",
+        title: "Move template later in section",
+        disabled: pIdx === sec.pages.length - 1,
+        onclick: () => {
+          if (pIdx >= sec.pages.length - 1) return;
+          const [moved] = sec.pages.splice(pIdx, 1);
+          sec.pages.splice(pIdx + 1, 0, moved);
+          renderNoteSections();
+          markDirty();
+        },
+      });
+
+      const viewStepBtn = makeInlineViewBtn(`notes-sec:${sec.slug}:${startPageIdx}`, `${sec.title} · p${startPageIdx}`);
+
+      const delStepBtn = el("button", {
+        type: "button",
+        class: "btn danger small",
+        style: "padding:2px 6px",
+        text: "×",
+        disabled: sec.pages.length <= 1,
+        title: sec.pages.length <= 1 ? "Section must have at least 1 template" : "Remove template from section",
+        onclick: () => {
+          if (sec.pages.length <= 1) return;
+          sec.pages.splice(pIdx, 1);
+          renderNoteSections();
+          markDirty();
+        },
+      });
+
+      stepsBox.appendChild(
+        el("div", { class: "nsec-step-row" }, [
+          el("span", { class: "mono muted small", text: `#${pIdx + 1}` }),
+          tplSel,
+          el("span", { class: "mono muted small", text: "×" }),
+          pCopiesIn,
+          upBtn,
+          downBtn,
+          viewStepBtn,
+          delStepBtn,
+        ]),
+      );
+    });
+
+    const addStepBtn = el("button", {
+      type: "button",
+      class: "cat-btn inline-view-btn",
+      style: "align-self:flex-start",
+      text: "+ Add Template Page",
+      onclick: () => {
+        sec.pages.push({ template: "paper-dotted", copies: 1 });
+        renderNoteSections();
+        markDirty();
+      },
+    });
+    stepsBox.appendChild(addStepBtn);
+
+    container.appendChild(
+      el("div", { class: "nsec-card" }, [
+        el("div", { class: "nsec-head" }, [
+          enabledCb,
+          titleIn,
+          el("label", { class: "mini-field" }, ["Copies", copiesIn]),
+          badge,
+          viewSecBtn,
+          delSecBtn,
+        ]),
+        stepsBox,
+      ]),
+    );
+  });
+}
+
 function renderAllConfigEditors() {
   $("#opt-weekday-notes").checked = !!state.config.options?.weekday_notes_page;
   updatePageCountBadges();
   renderGroupedSections();
+  renderNoteSections();
   renderCustomPages();
   renderAreasEditor();
   renderProjectsEditor();
@@ -1250,24 +1525,15 @@ function renderCustomPages() {
         markDirty();
       },
     });
-    const styleOptions = [
-      { id: "dotted", label: "dotted" },
-      { id: "lined", label: "lined" },
-      { id: "blank", label: "blank" },
-      ...craftedAlternativesFor("notes").map((a) => ({ id: a.id, label: `${a.title} (crafted)` })),
-    ];
-    const styleSel = el(
-      "select",
-      {
-        onchange: (e) => {
-          const cur = state.config.options.custom_pages[idx];
-          if (!cur) return;
-          cur.style = e.target.value;
-          markDirty();
-        },
+    const styleSel = el("select", {
+      onchange: (e) => {
+        const cur = state.config.options.custom_pages[idx];
+        if (!cur) return;
+        cur.style = e.target.value;
+        markDirty();
       },
-      styleOptions.map((s) => el("option", { value: s.id, selected: cp.style === s.id, text: s.label })),
-    );
+    });
+    populateNoteOrTemplateSelect(styleSel, cp.style || "dotted");
     const delBtn = el("button", {
       class: "btn danger small",
       text: "×",
@@ -3234,6 +3500,7 @@ async function refreshCrafted() {
     const data = await res.json();
     state.crafted = data.items || [];
     renderGroupedSections();
+    renderNoteSections();
     renderCustomPages();
     renderCraftedStudioList();
     updatePageCountBadges();
@@ -4157,6 +4424,10 @@ function clearConfigLocalState() {
     const slug = state.selectedPage.slice(7);
     const exists = (state.config?.options?.custom_pages || []).some((c) => c.slug === slug && c.enabled !== false);
     if (!exists) resetPreviewSelectionFallback();
+  } else if (state.selectedPage.startsWith("notes-sec:")) {
+    const slug = state.selectedPage.slice(10).split(":")[0];
+    const exists = (state.config?.options?.note_sections || []).some((s) => s.slug === slug && s.enabled !== false);
+    if (!exists) resetPreviewSelectionFallback();
   }
 }
 
@@ -4634,6 +4905,51 @@ function wireEvents() {
   $("#pool-index").addEventListener("change", (e) => {
     state.config.notes_pool.index = e.target.checked;
     markDirty();
+  });
+
+  const addNoteSection = (title, copies, pages) => {
+    if (!Array.isArray(state.config.options.note_sections)) state.config.options.note_sections = [];
+    const existing = new Set(state.config.options.note_sections.map((s) => s.slug));
+    const slug = makeUniqueSlug(title, existing, "section");
+    const safeCopies = Math.min(30, Math.max(1, parseInt(String(copies || "1"), 10)));
+    state.config.options.note_sections.push({
+      slug,
+      title,
+      copies: safeCopies,
+      enabled: true,
+      pages,
+    });
+    selectPreviewPage(`notes-sec:${slug}:1`, `${title} · p1`, { immediate: false });
+    renderNoteSections();
+    renderGroupedSections();
+    markDirty();
+  };
+
+  $("#btn-add-nsec")?.addEventListener("click", () => {
+    const title = $("#new-nsec-title").value.trim();
+    if (!title) return;
+    const copies = $("#new-nsec-copies")?.value || "3";
+    $("#new-nsec-title").value = "";
+    addNoteSection(title, copies, [{ template: "paper-dotted", copies: 1 }]);
+  });
+
+  $$("[data-nsec-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const kind = btn.dataset.nsecPreset;
+      if (kind === "simple") {
+        addNoteSection("Simple Notes", 5, [{ template: "paper-dotted", copies: 1 }]);
+      } else if (kind === "project") {
+        addNoteSection("Project Sprint", 3, [
+          { template: "kanban", copies: 1 },
+          { template: "paper-dotted", copies: 2 },
+        ]);
+      } else if (kind === "slidedeck") {
+        addNoteSection("Slide Deck", 2, [
+          { template: "paper-lined", copies: 1 },
+          { template: "paper-storybook", copies: 4 },
+        ]);
+      }
+    });
   });
 
   $("#btn-add-custom").addEventListener("click", () => {

@@ -2421,4 +2421,112 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       await rm(userHome, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("composable note_sections & template-enabled custom_pages: validation, paginated TOC, preview, parity, and verify_pdf safe-zone audit", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "diary-nsec-test-"));
+    const app = createApp(SRC_REPO, { dataDir: userHome, llmEnabled: false });
+    try {
+      const st = (await (await app.handleRequest(new Request("http://127.0.0.1/api/state"))).json()) as any;
+      const cfg = structuredClone(st.config);
+
+      // Reject bad section template / empty pages / over cap
+      const bad1 = structuredClone(cfg);
+      bad1.options.note_sections = [{ slug: "bad", title: "Bad", copies: 2, enabled: true, pages: [{ template: "not-a-template", copies: 1 }] }];
+      expect(validateConfig(bad1).ok).toBe(false);
+
+      const bad2 = structuredClone(cfg);
+      bad2.options.note_sections = [{ slug: "huge", title: "Huge", copies: 30, enabled: true, pages: [{ template: "dotted", copies: 15 }] }];
+      expect(validateConfig(bad2).ok).toBe(false);
+
+      // Valid composable sections matching all 3 examples + template-styled custom page + 30 pool pages (forces 2-page TOC!)
+      cfg.options.custom_pages = [{ slug: "kanban-scratch", title: "Kanban Scratch", style: "kanban", enabled: true }];
+      cfg.options.note_sections = [
+        { slug: "simple-notes", title: "Simple Notes", copies: 3, enabled: true, pages: [{ template: "paper-dotted", copies: 1 }] },
+        {
+          slug: "project-sprint",
+          title: "Project Sprint",
+          copies: 4,
+          enabled: true,
+          pages: [
+            { template: "kanban", copies: 1 },
+            { template: "paper-dotted", copies: 2 },
+          ],
+        },
+        {
+          slug: "slidedeck",
+          title: "Slide Deck",
+          copies: 2,
+          enabled: true,
+          pages: [
+            { template: "paper-lined", copies: 1 },
+            { template: "paper-storybook", copies: 4 },
+          ],
+        },
+      ];
+      const check = validateConfig(cfg);
+      expect(check.ok).toBe(true);
+
+      // Expected: 3*1 + 4*3 + 2*5 = 25 note section pages; 30 pool + 9 section copies = 39 TOC entries -> ceil(39/26) = 2 TOC pages
+      const bd = computePageBreakdown(cfg);
+      expect(bd.note_sections).toBe(25);
+      expect(bd.notes_pool).toBe(32); // 2 TOC pages + 30 pool pages
+      expect(bd.custom_pages).toBe(1);
+
+      // Save config via PUT /api/config
+      const putRes = await app.handleRequest(
+        new Request("http://127.0.0.1/api/config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(cfg),
+        }),
+      );
+      expect(putRes.status).toBe(200);
+
+      // Preview paginated TOC pages, each section page type, and template-styled custom page
+      for (const pageType of ["notes-index", "notes-index-p:2", "notes-sec:project-sprint:1", "notes-sec:project-sprint:2", "notes-sec:slidedeck:2", "custom:kanban-scratch"]) {
+        const pRes = await app.handleRequest(
+          new Request("http://127.0.0.1/api/preview", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: "rmpro", pageType }),
+          }),
+        );
+        if (pRes.status !== 200) throw new Error(`Preview failed for ${pageType}: ${await pRes.text()}`);
+        const bytes = new Uint8Array(await pRes.arrayBuffer());
+        expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      }
+
+      // Build dual-profile sampler and verify manta == rmpro parity AND verify_pdf.py safe-zone/7mm tap-target audit!
+      const bRes = await app.handleRequest(
+        new Request("http://127.0.0.1/api/build", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "sampler", profiles: ["manta", "rmpro"] }),
+        }),
+      );
+      expect(bRes.status).toBe(200);
+      const bData = (await bRes.json()) as any;
+      expect(bData.build.parityOk).toBe(true);
+
+      const bDir = path.join(userHome, "builds", bData.build.id);
+      const verifyDir = path.join(userHome, "verify-nsec");
+      await mkdir(verifyDir, { recursive: true });
+      const mPdf = bData.build.artifacts.find((a: any) => a.kind === "pdf" && a.filename.includes("manta"));
+      const rPdf = bData.build.artifacts.find((a: any) => a.kind === "pdf" && a.filename.includes("rmpro"));
+      await cp(path.join(bDir, mPdf.filename), path.join(verifyDir, "planner-2027-manta.pdf"));
+      await cp(path.join(bDir, rPdf.filename), path.join(verifyDir, "planner-2027-rmpro.pdf"));
+      await cp(path.join(bDir, "manifest.json"), path.join(verifyDir, "manifest-manta.json"));
+      await cp(path.join(bDir, "manifest.json"), path.join(verifyDir, "manifest-rmpro.json"));
+      const vProc = Bun.spawnSync(["python3", path.join(SRC_REPO, "scripts", "verify_pdf.py"), verifyDir], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (vProc.exitCode !== 0) {
+        throw new Error(`verify_pdf.py failed:\n${new TextDecoder().decode(vProc.stdout)}\n${new TextDecoder().decode(vProc.stderr)}`);
+      }
+      expect(vProc.exitCode).toBe(0);
+    } finally {
+      await rm(userHome, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

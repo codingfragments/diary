@@ -188,19 +188,35 @@
               </div>
             </div>
             <hr class="divider" />
+            <div class="sub-group-head" style="margin-bottom:6px">
+              <span class="variant-label mono muted small" style="margin:0">COMPOSABLE NOTE SECTIONS (REPEATING MULTI-TEMPLATE BLUEPRINTS)</span>
+              <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-index" data-inline-label="Notes TOC">View TOC</button>
+            </div>
+            <div class="muted small" style="margin-bottom:6px">
+              Combine any templates or note patterns into a repeating section (e.g. Kanban + Notes, or Lined + Storybook). Every section copy appears in the <strong>Notes Index TOC</strong> with a writable title line and link.
+            </div>
+            <div id="note-sections-list" class="stack-sm"></div>
+            <div class="inline-form">
+              <input type="text" id="new-nsec-title" placeholder="Section name (e.g. Project Sprint, Slide Deck)" />
+              <label class="mini-field">Copies <input type="number" id="new-nsec-copies" min="1" max="30" value="3" style="width:54px" /></label>
+              <button id="btn-add-nsec" class="btn secondary small">+ Add Section</button>
+            </div>
+            <div class="inline-meta" style="margin-top:6px;flex-wrap:wrap">
+              <span class="mono muted small">Presets:</span>
+              <button type="button" class="cat-btn inline-view-btn" data-nsec-preset="simple">+ Simple Notes</button>
+              <button type="button" class="cat-btn inline-view-btn" data-nsec-preset="project">+ Project (Kanban + Notes)</button>
+              <button type="button" class="cat-btn inline-view-btn" data-nsec-preset="slidedeck">+ Slidedeck (Notes + Storybook)</button>
+            </div>
+            <hr class="divider" />
             <div id="crafted-diary-pages-wrap" class="hidden" style="margin-bottom:10px">
               <div class="variant-label mono muted small">CRAFTED DIARY PAGES (LLM-DESIGNED)</div>
               <div id="crafted-diary-pages-list" class="sections-grid"></div>
             </div>
-            <div class="variant-label mono muted small">CUSTOM OPTIONAL PAGES</div>
+            <div class="variant-label mono muted small">CUSTOM OPTIONAL PAGES (ANY NOTE PATTERN OR TEMPLATE)</div>
             <div id="custom-pages-list" class="stack-sm"></div>
             <div class="inline-form">
               <input type="text" id="new-custom-title" placeholder="Page title (e.g. Books to Read)" />
-              <select id="new-custom-style">
-                <option value="dotted">Dotted</option>
-                <option value="lined">Lined</option>
-                <option value="blank">Blank</option>
-              </select>
+              <select id="new-custom-style"></select>
               <button id="btn-add-custom" class="btn secondary small">Add Page</button>
             </div>
           </div>
