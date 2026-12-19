@@ -267,7 +267,7 @@
             <div class="preview-footer">
               <button id="btn-refresh-preview" class="btn secondary small">Re-render</button>
               <button id="btn-annotate-page" class="btn primary small">Annotate &amp; Adjust</button>
-              <button id="btn-request-this-page" class="btn secondary small">Request LLM Change on This Page →</button>
+              <button id="btn-request-this-page" class="btn secondary small">Request LLM Change on This Page</button>
             </div>
           </div>
         </aside>
@@ -808,6 +808,45 @@
           <div class="progress-track"><div id="craft-live-bar" class="progress-fill" style="width:0%"></div></div>
           <pre id="craft-live-log" class="code-box live-log"></pre>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- REQUEST LLM CHANGE ON CURRENT PREVIEW PAGE POPUP -->
+  <div id="page-change-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="page-change-modal-title">
+    <div class="modal-backdrop" id="page-change-backdrop"></div>
+    <div class="modal-box">
+      <div class="modal-head">
+        <div>
+          <h2 id="page-change-modal-title">Request LLM Change on This Page</h2>
+          <p class="muted small" id="page-change-modal-subtitle">Locked to the page currently shown in Live Typst Preview.</p>
+        </div>
+        <button id="btn-close-page-change" class="btn ghost small">Close</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-page-change" class="stack-md">
+          <div class="form-grid">
+            <label class="field">Target page / template (locked to preview)
+              <input type="text" id="pc-target-display" disabled />
+              <input type="hidden" id="pc-target-id" />
+            </label>
+            <label class="field">Preview profile (locked)
+              <input type="text" id="pc-profile-display" disabled />
+              <input type="hidden" id="pc-profile-id" />
+            </label>
+          </div>
+          <label class="field">Short title
+            <input type="text" id="pc-title" required maxlength="120" placeholder="e.g. Combine Sat/Sun header, widen Kanban columns" />
+          </label>
+          <label class="field">Instructions
+            <textarea id="pc-prompt" rows="4" required placeholder="Describe the exact layout change, spacing, or block tweak you want on this page..."></textarea>
+          </label>
+          <div class="form-actions">
+            <button type="submit" id="btn-pc-save" class="btn secondary">Save Request</button>
+            <button type="button" id="btn-pc-save-run" class="btn primary llm-only hidden">Save &amp; Run LLM</button>
+          </div>
+          <div id="pc-hint" class="muted small">Saved to LLM Page Studio.</div>
+        </form>
       </div>
     </div>
   </div>
