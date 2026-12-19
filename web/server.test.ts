@@ -28,6 +28,7 @@ import {
   upsertCraftedItemVersion,
   validateNewCraftSpec,
 } from "./crafted.ts";
+import { computeUnifiedDiff, formatDiffStat } from "./diff-utils.ts";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
 
@@ -1689,6 +1690,31 @@ describe("Deep URL state codec (url-state.js)", () => {
     });
     expect(refineUrl).toBe("/studio?modal=craft&craftSlug=timeblock-week");
     expect(parseStudioUrl("/studio", refineUrl.split("?")[1]).craftSlug).toBe("timeblock-week");
+
+    // 5. Change (.typ diff) modal deep URLs
+    const diffReqUrl = buildStudioUrl({
+      tab: "studio",
+      modal: "diff",
+      diffReq: "req-7",
+      diffIter: 2,
+    });
+    expect(diffReqUrl).toBe("/studio?req=req-7&modal=diff&iter=2");
+    const parsedDiffReq = parseStudioUrl("/studio", diffReqUrl.split("?")[1]);
+    expect(parsedDiffReq.modal).toBe("diff");
+    expect(parsedDiffReq.req).toBe("req-7");
+    expect(parsedDiffReq.diffIter).toBe(2);
+
+    const diffCraftUrl = buildStudioUrl({
+      tab: "studio",
+      modal: "diff",
+      diffCrafted: "compactschedule",
+      diffVer: 2,
+    });
+    expect(diffCraftUrl).toBe("/studio?modal=diff&crafted=compactschedule&ver=2");
+    const parsedDiffCraft = parseStudioUrl("/studio", diffCraftUrl.split("?")[1]);
+    expect(parsedDiffCraft.modal).toBe("diff");
+    expect(parsedDiffCraft.diffCrafted).toBe("compactschedule");
+    expect(parsedDiffCraft.diffVer).toBe(2);
   });
 });
 
@@ -2172,4 +2198,227 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       await rm(userHome, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("diff-utils computes accurate unified .typ diffs and stats", () => {
+    expect(computeUnifiedDiff("pages/week.typ", "a\nb\n", "a\nb\n")).toBeNull();
+    const d = computeUnifiedDiff("pages/week.typ", "line1\nold\nline3\n", "line1\nnewA\nnewB\nline3\n");
+    expect(d).not.toBeNull();
+    expect(d!.added).toBe(2);
+    expect(d!.removed).toBe(1);
+    expect(d!.unifiedDiff).toContain("--- a/pages/week.typ");
+    expect(d!.unifiedDiff).toContain("+++ b/pages/week.typ");
+    expect(d!.unifiedDiff).toContain("-old");
+    expect(d!.unifiedDiff).toContain("+newA");
+    expect(d!.unifiedDiff).toContain("+newB");
+    expect(formatDiffStat([d!])).toContain("pages/week.typ (+2 -1)");
+  });
+
+  test("separated user-home mode runs plain-text LLM requests, persists crafted-file annotation edits, serves Change .typ diffs, and reverts cleanly", async () => {
+    const userHome = await mkdtemp(path.join(os.tmpdir(), "diary-sep-llm-diff-"));
+    let mockWrite = { path: "", content: "" };
+    let lastUserPrompt = "";
+    let gwCall = 0;
+
+    const mockGw = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        if (new URL(req.url).pathname === "/v1/chat/completions") {
+          const body = (await req.json()) as any;
+          gwCall += 1;
+          const userMsg = (body.messages || []).find((m: any) => m.role === "user");
+          if (userMsg?.content) lastUserPrompt = String(userMsg.content);
+          const hasTool = (body.messages || []).some((m: any) => m.role === "tool");
+          if (!hasTool) {
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    finish_reason: "tool_calls",
+                    message: {
+                      role: "assistant",
+                      content: null,
+                      tool_calls: [
+                        {
+                          id: `tc_${gwCall}`,
+                          type: "function",
+                          function: { name: "write_file", arguments: JSON.stringify(mockWrite) },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              { headers: { "Content-Type": "application/json" } },
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              choices: [
+                { finish_reason: "stop", message: { role: "assistant", content: "Applied Typst update." } },
+              ],
+            }),
+            { headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    process.env.TEST_SEP_DIFF_KEY = "test-sep-key";
+    const app = createApp(SRC_REPO, {
+      dataDir: userHome,
+      llmEnabled: true,
+      llm: {
+        mode: "gateway",
+        model: "openai/gpt-5.4",
+        thinking: "low",
+        gatewayUrl: `http://127.0.0.1:${mockGw.port}/v1`,
+        apiKeyEnv: "TEST_SEP_DIFF_KEY",
+        timeoutMs: 60_000,
+      },
+    });
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.handleRequest });
+    const u = `http://127.0.0.1:${srv.port}`;
+
+    const waitSse = async (runId: string) => {
+      const res = await fetch(`${u}/api/runs/${runId}/events`);
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      const events = text
+        .split("\n\n")
+        .filter((b) => b.startsWith("data:"))
+        .map((b) => JSON.parse(b.replace(/^data:\s*/, "")));
+      const term = events.find((e) => e.type === "done" || e.type === "error");
+      expect(term?.type).toBe("done");
+      return term.payload;
+    };
+
+    try {
+      // 1. Plain-text (NON-annotation) LLM request in separated user-home mode (no --data-dir .)
+      const origWeekTyp = await readFile(path.join(SRC_REPO, "pages", "week.typ"), "utf8");
+      mockWrite = {
+        path: "pages/week.typ",
+        content: `// plain-text-llm-marker\n${origWeekTyp}`,
+      };
+      const createRes = await fetch(`${u}/api/requests`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "change",
+          targetPage: "week",
+          profile: "rmpro",
+          title: "Add comment marker to week",
+          prompt: "Add a clean comment marker at the top of pages/week.typ",
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const reqId = ((await createRes.json()) as any).request.id;
+
+      const runRes = await fetch(`${u}/api/requests/${reqId}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ followupPrompt: "" }),
+      });
+      expect(runRes.status).toBe(202);
+      const donePayload = await waitSse(((await runRes.json()) as any).runId);
+      expect(donePayload.request.status).toBe("preview_ready");
+
+      // Change (.typ diff) endpoint returns real unified diff
+      const diffRes = await fetch(`${u}/api/requests/${reqId}/diff`);
+      expect(diffRes.status).toBe(200);
+      const diffData = (await diffRes.json()) as any;
+      expect(diffData.files.length).toBe(1);
+      expect(diffData.files[0].path).toBe("pages/week.typ");
+      expect(diffData.files[0].unifiedDiff).toContain("+// plain-text-llm-marker");
+
+      // Revert cleanly rolls back private template version to Default (v0)
+      const revRes = await fetch(`${u}/api/requests/${reqId}/revert`, { method: "POST" });
+      expect(revRes.status).toBe(200);
+      const revData = (await revRes.json()) as any;
+      expect(revData.restoredFiles).toEqual(["pages/week.typ (default)"]);
+
+      // 2. Annotation LLM request targeting active crafted Week alternative ('compactschedule')
+      const craftedDir = path.join(userHome, "crafted");
+      const v1Body = [
+        '#import "../../lib/components.typ": lined-block, dot-notes-block',
+        "#let render(prof, cfg, ctx) = {",
+        '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Sat / Sun Split v1", lines: 3, spacing: 20pt)',
+        '  dot-notes-block(prof, ctx.ml, ctx.body_top + 100pt, ctx.body_w, ctx.body_h - 105pt, label-text: "Next Week")',
+        "}",
+        "",
+      ].join("\n");
+      const v2Body = v1Body.replace("Sat / Sun Split v1", "Sat & Sun Combined Header v2");
+      await upsertCraftedItemVersion(
+        craftedDir,
+        { slug: "compactschedule", kind: "alternative", slot: "week", title: "compactSchedule", pillLabel: "Compact", description: "Compact week" },
+        v1Body,
+        "initial",
+        "v1",
+      );
+
+      // Activate compactschedule as active week_variant
+      const st = (await (await fetch(`${u}/api/state`)).json()) as any;
+      st.config.options.week_variant = "compactschedule";
+      expect((await fetch(`${u}/api/config`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(st.config) })).status).toBe(200);
+
+      // Save a graphical annotation on pageType="week" (which renders compactschedule!)
+      const annSave = await fetch(`${u}/api/annotations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session: {
+            version: 1,
+            pageType: "week",
+            profile: "rmpro",
+            pageW_pt: 460.8,
+            pageH_pt: 614.4,
+            annotations: [
+              { id: "box-1", tool: "box", rect_pt: { x: 230, y: 390, w: 200, h: 90 }, color: "#d0021b", comment: "Combine Sat/Sun in header only" },
+            ],
+          },
+        }),
+      });
+      expect(annSave.status).toBe(201);
+      const annReqId = ((await annSave.json()) as any).request.id;
+
+      mockWrite = { path: "crafted/items/compactschedule.typ", content: v2Body };
+      const annRun = await fetch(`${u}/api/requests/${annReqId}/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ followupPrompt: "" }),
+      });
+      expect(annRun.status).toBe(202);
+      const annDone = await waitSse(((await annRun.json()) as any).runId);
+      expect(annDone.request.status).toBe("preview_ready");
+      // Prompt explicitly guided the LLM to crafted/items/compactschedule.typ!
+      expect(lastUserPrompt).toContain("crafted/items/compactschedule.typ");
+
+      // Crafted item bumped cleanly to v2 and persisted across overlay cleanup!
+      const craftedList = ((await (await fetch(`${u}/api/crafted`)).json()) as any).items;
+      const cs = craftedList.find((x: any) => x.slug === "compactschedule");
+      expect(cs.activeVersion).toBe(2);
+
+      // Both /api/requests/:id/diff and /api/crafted/:slug/diff return exact unified .typ diff!
+      const annDiff = (await (await fetch(`${u}/api/requests/${annReqId}/diff`)).json()) as any;
+      expect(annDiff.files[0].path).toBe("crafted/items/compactschedule.typ");
+      expect(annDiff.files[0].unifiedDiff).toContain("-  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: \"Sat / Sun Split v1\"");
+      expect(annDiff.files[0].unifiedDiff).toContain("+  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: \"Sat & Sun Combined Header v2\"");
+
+      const craftDiff = (await (await fetch(`${u}/api/crafted/compactschedule/diff?version=2`)).json()) as any;
+      expect(craftDiff.files[0].unifiedDiff).toContain("+  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: \"Sat & Sun Combined Header v2\"");
+
+      // Revert cleanly rolls compactschedule back from v2 -> v1!
+      const annRev = await fetch(`${u}/api/requests/${annReqId}/revert`, { method: "POST" });
+      expect(annRev.status).toBe(200);
+      expect(((await annRev.json()) as any).restoredFiles).toEqual(["crafted/items/compactschedule.typ (v1)"]);
+      const csAfter = ((await (await fetch(`${u}/api/crafted`)).json()) as any).items.find((x: any) => x.slug === "compactschedule");
+      expect(csAfter.activeVersion).toBe(1);
+    } finally {
+      srv.stop(true);
+      mockGw.stop(true);
+      delete process.env.TEST_SEP_DIFF_KEY;
+      await rm(userHome, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

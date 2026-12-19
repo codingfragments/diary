@@ -530,6 +530,75 @@ textarea { resize: vertical; }
   background: #fbfcfe;
 }
 
+.diff-box {
+  width: min(920px, 94vw);
+  max-height: 88vh;
+}
+
+.diff-file {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.diff-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  background: #f4f6fa;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.diff-counts {
+  display: inline-flex;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.diff-counts .add { color: #0f7a34; }
+.diff-counts .del { color: #c4232d; }
+
+.diff-code {
+  margin: 0;
+  padding: 6px 0;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.48;
+  background: #fcfdff;
+}
+
+.diff-line {
+  display: block;
+  padding: 0 11px;
+  white-space: pre;
+}
+
+.diff-line.add {
+  background: #e9f9ee;
+  color: #0b5d27;
+}
+
+.diff-line.del {
+  background: #fdeced;
+  color: #9e1b23;
+}
+
+.diff-line.hunk {
+  background: #eef3fb;
+  color: #244d8f;
+  font-weight: 600;
+}
+
+.diff-line.meta {
+  color: #6b7280;
+}
+
 .req-head, .fb-head, .build-head {
   display: flex;
   justify-content: space-between;

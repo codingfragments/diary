@@ -75,6 +75,7 @@ import {
   type CraftedManifest,
   type CraftedValidationContext,
 } from "./crafted.ts";
+import { computeUnifiedDiff, formatDiffStat, type FileDiffRecord } from "./diff-utils.ts";
 import {
   SAFE_NAME_RE,
   deleteNamedConfig,
@@ -112,6 +113,14 @@ export interface FeedbackItem {
   details: string;
 }
 
+export interface OverlayChangeRecord {
+  kind: "template" | "crafted";
+  path: string;
+  slug?: string;
+  prevVersion: number;
+  newVersion: number;
+}
+
 export interface LlmIteration {
   iter: number;
   timestamp: string;
@@ -120,6 +129,8 @@ export interface LlmIteration {
   compileOk: boolean;
   output: string;
   diffStat: string;
+  diffFiles?: FileDiffRecord[];
+  overlayChanges?: OverlayChangeRecord[];
   afterPreviewUrl: string | null;
 }
 
@@ -574,6 +585,42 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         crafted: true,
       }));
     return [...builtIn, ...crafted];
+  }
+
+  function resolveTargetFileHint(targetPage: string, cfg: PlannerConfig, manifest: CraftedManifest): string {
+    const findCrafted = (slug: string) => manifest.items.find((it) => it.slug === slug);
+    const altHint = (slot: string, activeId: string | undefined, baseFile: string) => {
+      if (activeId) {
+        const c = findCrafted(activeId);
+        if (c && c.kind === "alternative" && c.slot === slot) {
+          return `ACTIVE ${slot}_variant is crafted alternative '${c.slug}' (${c.title}) -> edit ${craftedItemRelPath(c.slug)} (NOT ${baseFile} unless changing shared header/chrome).`;
+        }
+      }
+      return baseFile;
+    };
+
+    if (targetPage.startsWith("crafted:")) {
+      const slug = targetPage.slice(8);
+      return craftedItemRelPath(slug);
+    }
+    if (targetPage.startsWith("tpl:") || targetPage.startsWith("tpl-bare:")) {
+      const slug = targetPage.replace(/^tpl(-bare)?:/, "");
+      if (findCrafted(slug)) return craftedItemRelPath(slug);
+      return "pages/templates.typ";
+    }
+    const altMatch = targetPage.match(/^(week|month|workday|weekend|notes|day-notes)-alt:(.+)$/);
+    if (altMatch) {
+      const slug = altMatch[2]!;
+      if (findCrafted(slug)) return craftedItemRelPath(slug);
+    }
+    if (targetPage === "week") return altHint("week", cfg.options.week_variant, "pages/week.typ");
+    if (targetPage === "month-jan" || targetPage === "month-may") return altHint("month", cfg.options.month_variant, "pages/month.typ");
+    if (targetPage === "day-weekday") return altHint("workday", cfg.options.workday_variant, "pages/day.typ");
+    if (targetPage === "day-weekend") return altHint("weekend", cfg.options.weekend_variant, "pages/day.typ");
+    if (targetPage === "day-notes") return altHint("notes", cfg.options.weekday_notes_style, "pages/day.typ");
+
+    const pageMeta = PAGE_CATALOG.find((p) => p.id === targetPage);
+    return pageMeta ? pageMeta.file : targetPage;
   }
 
   function isValidPageType(pageType: string, cfg: PlannerConfig, craftedCtx?: CraftedValidationContext): boolean {
@@ -1470,6 +1517,34 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         return jsonRes({ items: manifest.items });
       }
 
+      const craftedDiffMatch = pathname.match(/^\/api\/crafted\/([a-z0-9-]+)\/diff$/);
+      if (req.method === "GET" && craftedDiffMatch) {
+        const slug = craftedDiffMatch[1]!;
+        const { manifest } = await getCraftedContext();
+        const item = manifest.items.find((it) => it.slug === slug);
+        if (!item) return jsonRes({ error: `Crafted item '${slug}' not found` }, 404);
+        const vParam = url.searchParams.get("version");
+        const ver = vParam ? Number(vParam) : item.activeVersion;
+        if (!Number.isInteger(ver) || ver < 1) return jsonRes({ error: "Invalid version" }, 400);
+        const curSrc = await readCraftedItemSource(dataPaths.craftedDir, slug, ver);
+        if (curSrc === null) return jsonRes({ error: `Version v${ver} not found` }, 404);
+        const prevSrc = ver > 1 ? await readCraftedItemSource(dataPaths.craftedDir, slug, ver - 1) : undefined;
+        const diff = computeUnifiedDiff(craftedItemRelPath(slug), prevSrc ?? undefined, curSrc);
+        const files = diff ? [diff] : [];
+        const beforeUrl = ver > 1 ? `/api/previews/crafted-${slug}-v${ver - 1}-before.png` : null;
+        const afterUrl = `/api/previews/crafted-${slug}-v${ver}.png`;
+        return jsonRes({
+          ok: true,
+          title: `${item.title} (v${ver})`,
+          subtitle: ver > 1 ? `Crafted ${item.kind} diff: v${ver - 1} -> v${ver}` : `Crafted ${item.kind}: initial v1`,
+          version: ver,
+          diffStat: formatDiffStat(files),
+          files,
+          beforePreviewUrl: beforeUrl,
+          afterPreviewUrl: afterUrl,
+        });
+      }
+
       const craftedSrcMatch = pathname.match(/^\/api\/crafted\/([a-z0-9-]+)\/source$/);
       if (req.method === "GET" && craftedSrcMatch) {
         const slug = craftedSrcMatch[1]!;
@@ -1823,6 +1898,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             }
 
             const { manifest: nextManifest, ctx: nextCtx } = await getCraftedContext();
+            const craftedDiffRec = computeUnifiedDiff(
+              craftedItemRelPath(savedItem.slug),
+              isRefine ? preExistingSource : undefined,
+              generatedSource,
+            );
+            const craftedDiffFiles = craftedDiffRec ? [craftedDiffRec] : [];
             terminal = {
               type: "done",
               stage: isRefine ? `Refined '${savedItem.title}' (v${savedItem.activeVersion})` : `Crafted '${savedItem.title}' (v${savedItem.activeVersion})`,
@@ -1835,6 +1916,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 previewPageId,
                 beforePreviewUrl,
                 afterPreviewUrl,
+                diffStat: formatDiffStat(craftedDiffFiles),
+                diffFiles: craftedDiffFiles,
                 output: llmOutput,
               },
             };
@@ -2270,26 +2353,6 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             403,
           );
         }
-        if (!dataPaths.isRepoDataDir) {
-          // M4: annotation-sourced requests CAN run in separated mode — they edit via
-          // withTypstOverlay + saveTemplateVersion, producing versioned private templates!
-          // Only manual (non-annotation) requests are blocked in separated mode.
-          const reqMeta = await withStoreLock(requestsPath, async () => {
-            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-            const found = list.find((r) => r.id === reqId);
-            return found ? { id: found.id, prompt: found.prompt, targetPage: found.targetPage, title: found.title, status: found.status } : null;
-          });
-          if (!reqMeta) return jsonRes({ error: "Request not found" }, 404);
-          const isAnnotationRequest = reqMeta.id.startsWith("req-ann-") || reqMeta.prompt.includes("Annotated page:");
-          if (!isAnnotationRequest) {
-            return jsonRes(
-              {
-                error: `Live LLM editing of non-annotation requests in separated user-home mode (${dataPaths.dataDir}) is not supported. Use annotation-based requests (Annotate & Adjust) or start with '--data-dir .'.`,
-              },
-              409,
-            );
-          }
-        }
         if (workspaceBusy || buildBusy) {
           return jsonRes({ error: "Workspace or build is already busy" }, 409);
         }
@@ -2361,7 +2424,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
               let beforePreviewUrl = currentReq.beforePreviewUrl;
               const cfgBefore = await loadConfig();
-              const { ctx: craftedCtxBefore } = await getCraftedContext();
+              const { manifest: craftedManifestBefore, ctx: craftedCtxBefore } = await getCraftedContext();
               if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore, craftedCtxBefore)) {
                 emitRunEvent(run, { type: "progress", pct: 15, stage: "Rendering Before preview..." });
                 const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
@@ -2372,49 +2435,65 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 }
               }
 
-              const pageMeta = PAGE_CATALOG.find((p) => p.id === currentReq.targetPage);
+              const targetHint = resolveTargetFileHint(currentReq.targetPage, cfgBefore, craftedManifestBefore);
               const isAnnotationRequest = currentReq.id.startsWith("req-ann-") || currentReq.prompt.includes("Annotated page:");
               const scopedPrompt = [
-                "You are editing the Diary 2027 Typst planner inside this repository.",
+                "You are editing the Diary 2027 Typst planner inside this workspace.",
                 "Strict invariants from AGENTS.md and docs/SETUP.md:",
                 "- Page size is 460.8 x 614.4 pt (portrait 3:4). Identical page order across manta and rmpro profiles.",
                 "- Fonts: Poppins and Noto Sans Mono only. Never Inter, Roboto, or Arial.",
                 "- Tap targets >= 20 pt (7 mm); keep left 40-42.5 pt, top-right 15x15 mm, and bottom 30 pt clear of tap targets.",
-                "- Links must always use semantic Typst labels from lib/nav.typ, never page numbers.",
-                "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, profiles/, planner.typ, config/2027.yaml).",
-                "- Do NOT render PNG previews yourself (Diary Studio compiles and renders Before/After PNGs automatically after you finish). Only verify `typst compile --input profile=rmpro --input mode=sampler planner.typ studio/tmp/llm-check.pdf` once and summarize concisely.",
+                "- Links must always use semantic Typst labels from lib/nav.typ or lib/adaptive.typ, never page numbers.",
+                "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, crafted/items/, profiles/, planner.typ, config/2027.yaml).",
+                "- Do NOT render PNG previews yourself (Diary Studio compiles and renders Before/After PNGs automatically after you finish). Only verify `typst compile --font-path assets/fonts --input profile=rmpro --input mode=sampler planner.typ /tmp/llm-check.pdf` once and summarize concisely.",
                 "",
                 `Request kind: ${currentReq.kind}`,
-                `Target page: ${currentReq.targetPage}${pageMeta ? ` (${pageMeta.file})` : ""}`,
+                `Target page: ${currentReq.targetPage} (${targetHint})`,
                 `Title: ${currentReq.title}`,
                 `User instruction (iteration ${currentReq.iterations.length + 1}):`,
                 iterPrompt,
               ].join("\n");
 
-              // For annotation requests in separated mode, run the ENTIRE LLM + diff + version-save
-              // cycle inside the overlay callback (the workspace is cleaned up in withTypstOverlay's finally)
-              let llmRes: { exitCode: number; output: string; aborted: boolean } = { exitCode: 0, output: "(no-op)", aborted: false };
-              let versionedCount = 0;
-
-              if (isAnnotationRequest && !dataPaths.isRepoDataDir) {
-                await withTypstOverlay(dataPaths, async (wsRoot) => {
-                  emitRunEvent(run, { type: "progress", pct: 20, stage: "Running Vision LLM in overlay workspace..." });
-
-                  // Capture PRE-run snapshot of all .typ files in the workspace for change detection
-                  const preRunContent = new Map<string, string>();
-                  for (const root of ["pages", "lib"]) {
-                    const wsDir = path.join(wsRoot, root);
-                    const entries = await listRelativeFiles(wsDir, root);
-                    for (const rel of entries) {
-                      if (rel.endsWith(".typ")) {
-                        preRunContent.set(rel, await readFile(path.join(wsRoot, rel), "utf8"));
+              const snapshotTypFiles = async (rootDir: string): Promise<Map<string, string>> => {
+                const map = new Map<string, string>();
+                for (const root of ["pages", "lib", "crafted/items"]) {
+                  const wsDir = path.join(rootDir, root);
+                  const entries = await listRelativeFiles(wsDir, root);
+                  for (const rel of entries) {
+                    if (rel.endsWith(".typ")) {
+                      try {
+                        map.set(rel, await readFile(path.join(rootDir, rel), "utf8"));
+                      } catch {
+                        // skip unreadable
                       }
                     }
                   }
-                  // Also snapshot planner.typ
-                  try {
-                    preRunContent.set("planner.typ", await readFile(path.join(wsRoot, "planner.typ"), "utf8"));
-                  } catch { /* optional */ }
+                }
+                try {
+                  map.set("planner.typ", await readFile(path.join(rootDir, "planner.typ"), "utf8"));
+                } catch {
+                  // optional
+                }
+                return map;
+              };
+
+              // In separated user-home mode (~/.local/cf-diary), run ALL LLM requests (both annotated and text)
+              // inside withTypstOverlay and persist changed files cleanly as versioned private templates / crafted items!
+              let llmRes: { exitCode: number; output: string; aborted: boolean } = { exitCode: 0, output: "(no-op)", aborted: false };
+              let diffFiles: FileDiffRecord[] = [];
+              const overlayChanges: OverlayChangeRecord[] = [];
+
+              if (!dataPaths.isRepoDataDir) {
+                await withTypstOverlay(dataPaths, async (wsRoot) => {
+                  emitRunEvent(run, {
+                    type: "progress",
+                    pct: 20,
+                    stage: isAnnotationRequest
+                      ? "Running Vision LLM in overlay workspace..."
+                      : "Running LLM in overlay workspace...",
+                  });
+
+                  const preRunContent = await snapshotTypFiles(wsRoot);
 
                   llmRes = await runLlmRequest(
                     wsRoot,
@@ -2427,58 +2506,97 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                     run.abortController.signal,
                   );
 
-                  // After the LLM run, diff POST-run workspace against the PRE-run snapshot
-                  // (NOT against built-ins) so only THIS run's edits become versions
+                  // Diff POST-run workspace against PRE-run snapshot so every edited template OR crafted item is saved!
                   if (llmRes.exitCode === 0 && !llmRes.aborted) {
-                    emitRunEvent(run, { type: "progress", pct: 78, stage: "Saving versioned private templates..." });
+                    emitRunEvent(run, { type: "progress", pct: 78, stage: "Saving versioned changes & computing Typst diff..." });
+                    const postRunContent = await snapshotTypFiles(wsRoot);
                     const savedTemplatePaths: string[] = [];
-                    // Enumerate POST-run files (includes both pre-existing AND newly created .typ files)
-                    const postRunFiles = new Set<string>();
-                    for (const root of ["pages", "lib"]) {
-                      const wsDir = path.join(wsRoot, root);
-                      const entries = await listRelativeFiles(wsDir, root);
-                      for (const rel of entries) {
-                        if (rel.endsWith(".typ")) postRunFiles.add(rel);
-                      }
-                    }
-                    try {
-                      await stat(path.join(wsRoot, "planner.typ"));
-                      postRunFiles.add("planner.typ");
-                    } catch { /* optional */ }
 
-                    for (const rel of postRunFiles) {
-                      const preContent = preRunContent.get(rel); // undefined for newly created files
-                      let postContent: string;
-                      try {
-                        postContent = await readFile(path.join(wsRoot, rel), "utf8");
-                      } catch {
-                        continue;
-                      }
-                      // Version files that are new (no pre-content) OR changed (differs from pre-content)
-                      if (preContent === undefined || postContent !== preContent) {
+                    for (const [rel, postContent] of postRunContent.entries()) {
+                      const preContent = preRunContent.get(rel);
+                      if (preContent === postContent) continue;
+
+                      const diffRec = computeUnifiedDiff(rel, preContent, postContent);
+                      if (diffRec) diffFiles.push(diffRec);
+
+                      if (rel.startsWith("crafted/items/") && rel.endsWith(".typ")) {
+                        const slug = rel.slice("crafted/items/".length, -4);
+                        const craftedItem = craftedManifestBefore.items.find((it) => it.slug === slug);
+                        if (craftedItem) {
+                          const prevVer = craftedItem.activeVersion;
+                          const savedCrafted = await upsertCraftedItemVersion(
+                            dataPaths.craftedDir,
+                            {
+                              slug: craftedItem.slug,
+                              kind: craftedItem.kind,
+                              slot: craftedItem.slot,
+                              cadence: craftedItem.cadence,
+                              templateGroup: craftedItem.templateGroup,
+                              title: craftedItem.title,
+                              pillLabel: craftedItem.pillLabel,
+                              description: craftedItem.description,
+                            },
+                            postContent,
+                            iterPrompt,
+                            currentReq.title,
+                            currentReq.id,
+                          );
+                          overlayChanges.push({
+                            kind: "crafted",
+                            path: rel,
+                            slug,
+                            prevVersion: prevVer,
+                            newVersion: savedCrafted.activeVersion,
+                          });
+                          emitRunEvent(run, {
+                            type: "log",
+                            line: `Saved crafted version: ${rel} (v${prevVer} -> v${savedCrafted.activeVersion})`,
+                          });
+                        }
+                      } else if (isValidTemplateRelPath(rel)) {
+                        const prevMeta = await loadVersionMetaFor(dataPaths, rel);
+                        const prevVer = prevMeta ? prevMeta.activeVersion : 0;
                         await saveTemplateVersion(
                           dataPaths,
                           rel,
                           postContent,
                           currentReq.id,
-                          currentReq.id.startsWith("req-ann-") ? currentReq.id.replace("req-", "") : null,
+                          isAnnotationRequest ? currentReq.id.replace("req-", "") : null,
                           currentReq.title,
                         );
                         savedTemplatePaths.push(rel);
-                        versionedCount += 1;
-                        emitRunEvent(run, { type: "log", line: `Saved versioned template: ${rel}` });
+                        const afterMeta = await loadVersionMetaFor(dataPaths, rel);
+                        const newVer = afterMeta && afterMeta.versions.length > 0
+                          ? afterMeta.versions[afterMeta.versions.length - 1]!.version
+                          : prevVer + 1;
+                        overlayChanges.push({
+                          kind: "template",
+                          path: rel,
+                          prevVersion: prevVer,
+                          newVersion: newVer,
+                        });
+                        emitRunEvent(run, { type: "log", line: `Saved versioned template: ${rel} (v${prevVer} -> v${newVer})` });
                       }
                     }
+
                     // Activate ONLY the newly saved versions (never touch previously rolled-back ones)
                     for (const rel of savedTemplatePaths) {
                       const meta = await loadVersionMetaFor(dataPaths, rel);
                       if (meta && meta.versions.length > 0) {
-                        await switchTemplateVersion(dataPaths, rel, meta.versions[meta.versions.length - 1].version);
+                        await switchTemplateVersion(dataPaths, rel, meta.versions[meta.versions.length - 1]!.version);
                       }
+                    }
+
+                    if (diffFiles.length === 0) {
+                      emitRunEvent(run, {
+                        type: "log",
+                        line: "WARNING: LLM completed without modifying any .typ files.",
+                      });
                     }
                   }
                 });
               } else {
+                const preRepoContent = await snapshotTypFiles(repoRoot);
                 llmRes = await runLlmRequest(
                   repoRoot,
                   scopedPrompt,
@@ -2489,10 +2607,19 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   },
                   run.abortController.signal,
                 );
+                const postRepoContent = await snapshotTypFiles(repoRoot);
+                for (const [rel, postContent] of postRepoContent.entries()) {
+                  const preContent = preRepoContent.get(rel);
+                  if (preContent === postContent) continue;
+                  const diffRec = computeUnifiedDiff(rel, preContent, postContent);
+                  if (diffRec) diffFiles.push(diffRec);
+                }
               }
 
               emitRunEvent(run, { type: "progress", pct: 82, stage: "Recording changed files & verifying Typst..." });
-              await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir);
+              if (dataPaths.isRepoDataDir) {
+                await recordPostIterationChanges(currentReq.id, snap, iterPreHashes, iterPreBackupDir);
+              }
               changesRecorded = true;
 
               const cancelled = llmRes.aborted || run.abortController.signal.aborted;
@@ -2501,13 +2628,30 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               let previewRendered = false;
 
               if (!cancelled) {
-                const compCheck = await runCmd(
-                  ["typst", "compile", "--input", `profile=${currentReq.profile}`, "--input", "mode=sampler", "planner.typ", path.join(tmpDir, `${currentReq.id}-verify.pdf`)],
-                  repoRoot,
-                  60_000,
-                  run.abortController.signal,
+                const fontFlags = await typstFontFlags();
+                const activeName = await resolveActiveConfigName();
+                const verifyPdf = path.join(tmpDir, `${currentReq.id}-verify.pdf`);
+                const compCheck = await withTypstOverlay(dataPaths, (workRoot) =>
+                  runCmd(
+                    [
+                      "typst",
+                      "compile",
+                      ...fontFlags,
+                      "--input",
+                      `profile=${currentReq.profile}`,
+                      "--input",
+                      `config=config/${activeName}.yaml`,
+                      "--input",
+                      "mode=sampler",
+                      "planner.typ",
+                      verifyPdf,
+                    ],
+                    workRoot,
+                    60_000,
+                    run.abortController.signal,
+                  ),
                 );
-                await rm(path.join(tmpDir, `${currentReq.id}-verify.pdf`), { force: true });
+                await rm(verifyPdf, { force: true });
                 await rm(path.join(tmpDir, "llm-check.pdf"), { force: true });
                 compOk = !compCheck.aborted && !run.abortController.signal.aborted && compCheck.exitCode === 0;
                 emitRunEvent(run, {
@@ -2541,7 +2685,6 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 }
               }
 
-              const diffStatRes = await runCmd(["git", "diff", "--stat", "pages", "lib", "config", "planner.typ"], repoRoot, 15_000);
               // Point of no return: freeze cancellation before persisting final iteration & status
               run.finalizing = true;
               const isCancelledFinal = cancelled || run.abortController.signal.aborted;
@@ -2553,7 +2696,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 exitCode: isCancelledFinal ? 130 : llmRes.exitCode,
                 compileOk: compOk,
                 output: (isCancelledFinal ? "Run cancelled by user." : llmRes.output).slice(0, 6000),
-                diffStat: diffStatRes.stdout.trim() || "(no tracked file changes)",
+                diffStat: formatDiffStat(diffFiles),
+                diffFiles,
+                overlayChanges: overlayChanges.length > 0 ? overlayChanges : undefined,
                 afterPreviewUrl: isCancelledFinal ? null : afterPreviewUrl,
               };
 
@@ -2691,6 +2836,42 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         return jsonRes({ ok: true, request: updated });
       }
 
+      const reqDiffMatch = pathname.match(/^\/api\/requests\/([^/]+)\/diff$/);
+      if (req.method === "GET" && reqDiffMatch) {
+        const reqId = reqDiffMatch[1]!;
+        if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
+        const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+        const item = list.find((r) => r.id === reqId);
+        if (!item) return jsonRes({ error: "Request not found" }, 404);
+        if (item.iterations.length === 0) {
+          return jsonRes({
+            ok: true,
+            title: item.title,
+            subtitle: `${item.targetPage} (${item.profile}) — no iterations yet`,
+            iter: 0,
+            diffStat: "(no iterations yet)",
+            files: [],
+            beforePreviewUrl: item.beforePreviewUrl,
+            afterPreviewUrl: null,
+          });
+        }
+        const iterParam = url.searchParams.get("iter");
+        const targetIter = iterParam
+          ? item.iterations.find((it) => it.iter === Number(iterParam))
+          : item.iterations[item.iterations.length - 1];
+        if (!targetIter) return jsonRes({ error: "Iteration not found" }, 404);
+        return jsonRes({
+          ok: true,
+          title: item.title,
+          subtitle: `${item.targetPage} (${item.profile}) · Iteration ${targetIter.iter}`,
+          iter: targetIter.iter,
+          diffStat: targetIter.diffStat,
+          files: targetIter.diffFiles || [],
+          beforePreviewUrl: item.beforePreviewUrl,
+          afterPreviewUrl: targetIter.afterPreviewUrl,
+        });
+      }
+
       const revertMatch = pathname.match(/^\/api\/requests\/([^/]+)\/revert$/);
       if (req.method === "POST" && revertMatch) {
         const reqId = revertMatch[1]!;
@@ -2699,14 +2880,35 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         workspaceBusy = true;
         activeLlmRequestId = reqId;
         try {
-          const exists = await withStoreLock(requestsPath, async () => {
+          const targetReq = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
-            return list.some((r) => r.id === reqId);
+            return list.find((r) => r.id === reqId) ?? null;
           });
-          if (!exists) return jsonRes({ error: "Request not found" }, 404);
+          if (!targetReq) return jsonRes({ error: "Request not found" }, 404);
 
-          const resRev = await revertRequestSnapshot(reqId);
-          if (!resRev.ok) return jsonRes({ error: resRev.error, conflicts: resRev.conflicts }, resRev.status);
+          let restoredFiles: string[] = [];
+          const allOverlayChanges = targetReq.iterations.flatMap((it) => it.overlayChanges || []);
+          if (!dataPaths.isRepoDataDir) {
+            // Roll each touched template or crafted item back to its earliest pre-request version
+            const earliest = new Map<string, OverlayChangeRecord>();
+            for (const ch of allOverlayChanges) {
+              const key = `${ch.kind}:${ch.path}`;
+              if (!earliest.has(key)) earliest.set(key, ch);
+            }
+            for (const ch of earliest.values()) {
+              if (ch.kind === "crafted" && ch.slug && ch.prevVersion >= 1) {
+                const sw = await switchCraftedItemVersion(dataPaths.craftedDir, ch.slug, ch.prevVersion);
+                if (sw) restoredFiles.push(`${ch.path} (v${ch.prevVersion})`);
+              } else if (ch.kind === "template") {
+                await switchTemplateVersion(dataPaths, ch.path, ch.prevVersion);
+                restoredFiles.push(`${ch.path} (${ch.prevVersion === 0 ? "default" : `v${ch.prevVersion}`})`);
+              }
+            }
+          } else {
+            const resRev = await revertRequestSnapshot(reqId);
+            if (!resRev.ok) return jsonRes({ error: resRev.error, conflicts: resRev.conflicts }, resRev.status);
+            restoredFiles = resRev.restoredFiles;
+          }
 
           const updated = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
@@ -2717,7 +2919,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             await atomicWrite(requestsPath, JSON.stringify(list, null, 2));
             return item;
           });
-          return jsonRes({ ok: true, request: updated, restoredFiles: resRev.restoredFiles });
+          return jsonRes({ ok: true, request: updated, restoredFiles });
         } finally {
           activeLlmRequestId = null;
           workspaceBusy = false;
