@@ -63,8 +63,8 @@
   calc.max(20.5pt, label-str.clusters().len() * 4.5pt + 9.5pt)
 }
 
-// Compute reactive top-nav section tabs + Others (<...>) overflow partition within the 103.8 pt budget.
-// Guarantees >= 20 pt tap targets and zero top-right toolbar intrusion.
+// Compute reactive top-nav section tabs + Others (<...>) overflow partition within the 137.8 pt budget
+// (375.8 pt total - 238 pt Year+Months). Fits up to 6 tabs (or 5 + <...>) at >= 20 pt tap targets.
 #let compute-header-sections(cfg) = {
   let secs = enabled-sections(cfg)
   let nav-cfg = cfg.at("sections_nav", default: (:))
@@ -74,14 +74,14 @@
   let pinned-all = secs.filter(s => s.at("show_in_header", default: true))
   let unpinned = secs.filter(s => not s.at("show_in_header", default: true))
 
-  let has-overflow = unpinned.len() > 0 or pinned-all.len() > 5
-  let max-pinned = if has-overflow { 4 } else { 5 }
+  let has-overflow = unpinned.len() > 0 or pinned-all.len() > 6
+  let max-pinned = if has-overflow { 5 } else { 6 }
   let shown-secs = if pinned-all.len() > max-pinned { pinned-all.slice(0, max-pinned) } else { pinned-all }
   let spilled = if pinned-all.len() > max-pinned { pinned-all.slice(max-pinned) } else { () }
   let others = spilled + unpinned
 
   // Build candidate tab lists across 3 progressive label-shortening tiers (full -> 3-char -> 1-char)
-  let budget = 103.8pt
+  let budget = 137.8pt
   let build-tier(mode) = {
     let list = ()
     for s in shown-secs {

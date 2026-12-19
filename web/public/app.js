@@ -265,7 +265,7 @@ function computeClientBreakdown(cfg) {
   );
   const pinnedSecs = enabledSecs.filter((s) => s.show_in_header !== false);
   const unpinnedSecs = enabledSecs.filter((s) => s.show_in_header === false);
-  const maxPinned = unpinnedSecs.length > 0 || pinnedSecs.length > 5 ? 4 : 5;
+  const maxPinned = unpinnedSecs.length > 0 || pinnedSecs.length > 6 ? 5 : 6;
   const othersSecs = [...pinnedSecs.slice(maxPinned), ...unpinnedSecs];
   const othersTocP = othersSecs.length > 0 ? tocPagesFor(othersSecs.length, cfg.sections_nav?.others_toc_variant || "compact-24") : 0;
   let sectionsP = 0;
@@ -1154,8 +1154,8 @@ function computeHeaderPreviewHint(cfg) {
   const enabled = (cfg.sections || []).filter((s) => s.enabled !== false && (s.copies || 0) > 0 && (s.pages || []).length > 0);
   const pinned = enabled.filter((s) => s.show_in_header !== false);
   const unpinned = enabled.filter((s) => s.show_in_header === false);
-  const hasOverflow = unpinned.length > 0 || pinned.length > 5;
-  const maxPinned = hasOverflow ? 4 : 5;
+  const hasOverflow = unpinned.length > 0 || pinned.length > 6;
+  const maxPinned = hasOverflow ? 5 : 6;
   const shown = pinned.slice(0, maxPinned);
   const others = [...pinned.slice(maxPinned), ...unpinned];
   const ovLbl = (cfg.sections_nav?.overflow_label || "...").trim() || "...";
@@ -1181,8 +1181,8 @@ function computeHeaderPreviewHint(cfg) {
   };
   const sum = (arr) => arr.reduce((a, b) => a + b.w, 0);
   let chosen = buildTier("full");
-  if (sum(chosen) > 103.8) chosen = buildTier("short3");
-  if (sum(chosen) > 103.8) chosen = buildTier("short1");
+  if (sum(chosen) > 137.8) chosen = buildTier("short3");
+  if (sum(chosen) > 137.8) chosen = buildTier("short1");
   return {
     text: chosen.length > 0 ? `Header: ${chosen.map((x) => x.txt).join(" · ")}` : "Header: (no sections)",
     othersCount: others.length,

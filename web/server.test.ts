@@ -434,7 +434,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(new TextDecoder("latin1").decode((await dl.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
   }, 90_000);
 
-  test("computeHeaderPartition splits pinned vs unpinned/spilled sections at the 5-tab physical cap", async () => {
+  test("computeHeaderPartition splits pinned vs unpinned/spilled sections at the 6-tab physical cap", async () => {
     const cfg = await loadFixtureConfig();
     // 3 pinned, 0 unpinned -> all 3 shown, 0 in Others
     const p3 = computeHeaderPartition(cfg.sections);
@@ -450,16 +450,16 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(pUn.shown.map((s) => s.slug)).toEqual(["projects", "areas", "notes"]);
     expect(pUn.others.map((s) => s.slug)).toEqual(["slides"]);
 
-    // 6 pinned -> 4 shown + 2 spilled into Others (preserving >= 20 pt tap targets for 4 + <...>)
-    const sixPinned = Array.from({ length: 6 }, (_, i) => ({
+    // 7 pinned -> 5 shown + 2 spilled into Others (preserving >= 20 pt tap targets for 5 + <...>)
+    const sevenPinned = Array.from({ length: 7 }, (_, i) => ({
       ...structuredClone(cfg.sections[2]!),
       slug: `sec-${i + 1}`,
       title: `Section ${i + 1}`,
       show_in_header: true,
     }));
-    const p6 = computeHeaderPartition(sixPinned);
-    expect(p6.shown.map((s) => s.slug)).toEqual(["sec-1", "sec-2", "sec-3", "sec-4"]);
-    expect(p6.others.map((s) => s.slug)).toEqual(["sec-5", "sec-6"]);
+    const p7 = computeHeaderPartition(sevenPinned);
+    expect(p7.shown.map((s) => s.slug)).toEqual(["sec-1", "sec-2", "sec-3", "sec-4", "sec-5"]);
+    expect(p7.others.map((s) => s.slug)).toEqual(["sec-6", "sec-7"]);
   });
 
   test("malformed feedback JSON store returns 500 rather than silently wiping", async () => {

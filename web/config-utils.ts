@@ -122,8 +122,8 @@ export function computeHeaderPartition(sections: SectionItem[]) {
   );
   const pinned = enabled.filter((s) => s.show_in_header !== false);
   const unpinned = enabled.filter((s) => s.show_in_header === false);
-  const hasOverflow = unpinned.length > 0 || pinned.length > 5;
-  const maxPinned = hasOverflow ? 4 : 5;
+  const hasOverflow = unpinned.length > 0 || pinned.length > 6;
+  const maxPinned = hasOverflow ? 5 : 6;
   const shown = pinned.slice(0, maxPinned);
   const others = [...pinned.slice(maxPinned), ...unpinned];
   return { enabled, shown, others };

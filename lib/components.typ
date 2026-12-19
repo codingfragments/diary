@@ -59,7 +59,7 @@
   let nav-y = p-pt(prof.zones_pt.nav_top)
   let h = p-pt(prof.zones_pt.nav_bottom - prof.zones_pt.nav_top) // 20 pt = 7 mm
 
-  // Tab definitions: calendar zone = 28 + 12*17 + 6 + 28 + 6 = 272 pt; right section zone <= 103.8 pt (total <= 375.8 pt)
+  // Tab definitions: calendar zone = 28 + 12*17 + 6 = 238 pt; right section zone <= 137.8 pt (total <= 375.8 pt)
   let items = (
     (kind: "tab", text: str(year), w: 28pt, dest: lbl-year(year), on: active == "year", underline: false),
   )
@@ -75,9 +75,6 @@
       underline: is_ul,
     ))
   }
-  items.push((kind: "gap", w: 6pt))
-  let wk_text = if active-week-num != none { "W" + pad2(active-week-num) } else { "Wk" }
-  items.push((kind: "tab", text: wk_text, w: 28pt, dest: active-week-lbl, on: active == "week", underline: false))
   items.push((kind: "gap", w: 6pt))
   if nav-tabs != none {
     for nt in nav-tabs {
