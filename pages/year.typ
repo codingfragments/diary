@@ -13,7 +13,9 @@
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, top-nav, page-footer,
 )
-#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-page, adaptive-pill-bar
+#import "../lib/adaptive.typ": (
+  lbl-hub, lbl-crafted-page, lbl-section-toc, enabled-sections, header-nav-tabs, adaptive-pill-bar,
+)
 #import "../crafted/registry.typ": crafted-pages-enabled
 
 #let year-page(prof, cfg, holidays-by-date: (:), total-pages: 524, available: none) = {
@@ -38,6 +40,7 @@
     active-month: none,
     active-week-lbl: lbl-week(year, 1),
     active-week-num: 1,
+    nav-tabs: header-nav-tabs(cfg),
     available: available,
   )
 
@@ -55,8 +58,8 @@
     mono(prof, size: 6.8pt, color: "mid")[#wk-meta · #day-cnt DAYS · #total-pages PAGES]
   )
 
-  // Quick-jump index pills (only show enabled sections; Templates pill ONLY when >= 1 template selected!)
-  // Uses adaptive-pill-bar so adding crafted yearly/diary pages cleanly spills into `+N Hub` without shrinking tap targets.
+  // Quick-jump index pills (enabled yearly extras + dynamic unified sections + Templates + crafted yearly/diary)
+  // Uses adaptive-pill-bar so crowded headers spill cleanly into `+N Hub` without shrinking tap targets.
   let opts = cfg.at("options", default: (:))
   let inc = opts.at("include", default: (:))
   let enabled-tpls = opts.at("enabled_templates", default: ())
@@ -64,10 +67,9 @@
   if inc.at("year_goals", default: true) { pill-items.push(("Goals", lbl-year-goals(year))) }
   if inc.at("reading_log", default: true) { pill-items.push(("Books", lbl-reading-log(year))) }
   if inc.at("tv_log", default: true) { pill-items.push(("TV", lbl-tv-log(year))) }
-  if inc.at("projects", default: true) { pill-items.push(("Projects", lbl-projects())) }
-  if inc.at("areas", default: true) { pill-items.push(("Areas", lbl-areas())) }
-  let has-note-secs = opts.at("note_sections", default: ()).filter(s => s.at("enabled", default: true) and s.at("copies", default: 1) > 0 and s.at("pages", default: ()).len() > 0).len() > 0
-  if inc.at("notes_pool", default: true) or has-note-secs { pill-items.push(("Notes", lbl-notes-index())) }
+  for sec in enabled-sections(cfg) {
+    pill-items.push((sec.title, lbl-section-toc(sec.slug)))
+  }
   if enabled-tpls.len() > 0 { pill-items.push(("Templates", lbl-templates-index())) }
   for item in crafted-pages-enabled(cfg, cadence: "yearly") {
     pill-items.push((item.pill_label, lbl-crafted-page(item.slug)))

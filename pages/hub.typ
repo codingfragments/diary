@@ -10,7 +10,9 @@
   page-anchor, safe-link,
 )
 #import "../lib/adaptive.typ": (
-  lbl-hub, lbl-crafted-page, lbl-crafted-quarter, lbl-crafted-month, lbl-crafted-week,
+  lbl-hub, lbl-section-toc, lbl-sections-others,
+  enabled-sections, compute-header-sections, header-nav-tabs,
+  lbl-crafted-page, lbl-crafted-quarter, lbl-crafted-month, lbl-crafted-week,
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer,
@@ -58,6 +60,7 @@
     active: "year",
     active-week-lbl: lbl-week(year, 1),
     active-week-num: 1,
+    nav-tabs: header-nav-tabs(cfg),
     available: available,
   )
 
@@ -81,27 +84,27 @@
   if inc.at("year_goals", default: true) { core-items.push(("Annual Goals", lbl-year-goals(year), false)) }
   if inc.at("reading_log", default: true) { core-items.push(("Reading Log", lbl-reading-log(year), false)) }
   if inc.at("tv_log", default: true) { core-items.push(("TV & Film", lbl-tv-log(year), false)) }
-  if inc.at("projects", default: true) { core-items.push(("Projects", lbl-projects(), false)) }
-  if inc.at("areas", default: true) { core-items.push(("Areas", lbl-areas(), false)) }
-  if inc.at("notes_pool", default: true) { core-items.push(("Notes Index", lbl-notes-index(), false)) }
+  for sec in enabled-sections(cfg) {
+    core-items.push((sec.title, lbl-section-toc(sec.slug), false))
+  }
+  if compute-header-sections(cfg).others.len() > 0 {
+    core-items.push(("More Sections", lbl-sections-others(), false))
+  }
   if enabled-tpls.len() > 0 { core-items.push(("Templates (" + str(enabled-tpls.len()) + ")", lbl-templates-index(), false)) }
   for item in c-yearly {
     core-items.push((item.title, lbl-crafted-page(item.slug), true))
   }
   if core-items.len() > 0 {
-    blocks.push((heading: "Core & Yearly Sections", chips: core-items))
+    blocks.push((heading: "Core & Sections", chips: core-items))
   }
 
-  // 2. Diary & Custom standalone pages
+  // 2. Crafted Diary standalone pages
   let diary-items = ()
   for item in c-diary {
     diary-items.push((item.title, lbl-crafted-page(item.slug), true))
   }
-  for cp in custom-pages {
-    diary-items.push((cp.title, lbl-custom(cp.slug), false))
-  }
   if diary-items.len() > 0 {
-    blocks.push((heading: "Diary & Custom Pages", chips: diary-items))
+    blocks.push((heading: "Crafted Diary Pages", chips: diary-items))
   }
 
   // 3. Quarterly crafted companions
@@ -195,6 +198,7 @@
     active-month: active-month,
     active-week-lbl: if active-week-lbl != none { active-week-lbl } else { lbl-week(year, 1) },
     active-week-num: if active-week-num != none { active-week-num } else { 1 },
+    nav-tabs: header-nav-tabs(cfg),
     available: available,
   )
 

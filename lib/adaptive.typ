@@ -11,6 +11,9 @@
 #let lbl-templates-index-page(n) = if n <= 1 { "templates" } else { "templates-" + str(n) }
 #let lbl-notes-index-page(n) = if n <= 1 { "notes-index" } else { "notes-index-" + str(n) }
 #let lbl-note-section-page(slug, copy-idx, page-idx) = "notes-sec-" + slug + "-" + pad2(copy-idx) + "-p" + pad2(page-idx)
+#let lbl-section-toc(slug, page-num: 1) = if page-num <= 1 { "sec-" + slug } else { "sec-" + slug + "-toc-" + str(page-num) }
+#let lbl-section-item-page(slug, copy-idx, page-idx) = "sec-" + slug + "-" + pad2(copy-idx) + "-p" + pad2(page-idx)
+#let lbl-sections-others(page-num: 1) = if page-num <= 1 { "sections-others" } else { "sections-others-" + str(page-num) }
 #let lbl-crafted-page(slug) = "crafted-" + slug
 #let lbl-crafted-quarter(slug, year, q) = "crafted-" + slug + "-" + str(year) + "-Q" + str(q)
 #let lbl-crafted-month(slug, year, month) = "crafted-" + slug + "-" + str(year) + "-" + pad2(month)
@@ -18,6 +21,120 @@
 
 #let templates-index-page-count(total) = {
   if total <= 30 { 1 } else { calc.ceil(total / 24) }
+}
+
+#let section-toc-capacity(variant) = {
+  if variant == "notes-12" { 12 } else { 24 }
+}
+
+#let section-toc-page-count(item-count, variant: "compact-24") = {
+  let cap = section-toc-capacity(variant)
+  calc.max(1, calc.ceil(calc.max(1, item-count) / cap))
+}
+
+// Expand a unified section's `pages` sequence by each entry's `copies`.
+#let section-expanded-pages(sec) = {
+  let out = ()
+  for p in sec.at("pages", default: ()) {
+    let tpl = p.at("template", default: "paper-dotted")
+    let cnt = calc.max(1, p.at("copies", default: 1))
+    for _ in range(cnt) {
+      out.push(tpl)
+    }
+  }
+  out
+}
+
+#let enabled-sections(cfg) = {
+  cfg.at("sections", default: ()).filter(s =>
+    s.at("enabled", default: true) and
+    s.at("copies", default: 1) > 0 and
+    s.at("pages", default: ()).len() > 0
+  )
+}
+
+// Safely slice first `n` Unicode characters of a string in Typst.
+#let str-prefix(s, n) = {
+  let chars = s.clusters()
+  if chars.len() <= n { s } else { chars.slice(0, n).join() }
+}
+
+#let nav-tab-est-w(label-str) = {
+  calc.max(20.5pt, label-str.clusters().len() * 4.5pt + 9.5pt)
+}
+
+// Compute reactive top-nav section tabs + Others (<...>) overflow partition within the 103.8 pt budget.
+// Guarantees >= 20 pt tap targets and zero top-right toolbar intrusion.
+#let compute-header-sections(cfg) = {
+  let secs = enabled-sections(cfg)
+  let nav-cfg = cfg.at("sections_nav", default: (:))
+  let overflow-lbl-raw = nav-cfg.at("overflow_label", default: "...").trim()
+  let overflow-lbl = if overflow-lbl-raw == "" { "..." } else { str-prefix(overflow-lbl-raw, 4) }
+
+  let pinned-all = secs.filter(s => s.at("show_in_header", default: true))
+  let unpinned = secs.filter(s => not s.at("show_in_header", default: true))
+
+  let has-overflow = unpinned.len() > 0 or pinned-all.len() > 5
+  let max-pinned = if has-overflow { 4 } else { 5 }
+  let shown-secs = if pinned-all.len() > max-pinned { pinned-all.slice(0, max-pinned) } else { pinned-all }
+  let spilled = if pinned-all.len() > max-pinned { pinned-all.slice(max-pinned) } else { () }
+  let others = spilled + unpinned
+
+  // Build candidate tab lists across 3 progressive label-shortening tiers (full -> 3-char -> 1-char)
+  let budget = 103.8pt
+  let build-tier(mode) = {
+    let list = ()
+    for s in shown-secs {
+      let custom = s.at("short_label", default: "").trim()
+      let base = if custom != "" { custom } else { s.title.trim() }
+      let txt = if mode == "full" {
+        base
+      } else if mode == "short3" {
+        if custom != "" and custom.clusters().len() <= 3 { custom } else { str-prefix(base, 3) }
+      } else {
+        str-prefix(base, 1)
+      }
+      let w = if mode == "short1" { 20.5pt } else { nav-tab-est-w(txt) }
+      list.push((slug: s.slug, text: txt, w: w, dest: lbl-section-toc(s.slug), is_others: false))
+    }
+    if others.len() > 0 {
+      let o-txt = if mode == "short1" { str-prefix(overflow-lbl, 3) } else { overflow-lbl }
+      let o-w = if mode == "short1" { 20.5pt } else { nav-tab-est-w(o-txt) }
+      list.push((slug: "__others__", text: o-txt, w: o-w, dest: lbl-sections-others(), is_others: true))
+    }
+    list
+  }
+
+  let sum-w(list) = list.fold(0pt, (acc, it) => acc + it.w)
+  let t-full = build-tier("full")
+  let chosen = if sum-w(t-full) <= budget {
+    t-full
+  } else {
+    let t3 = build-tier("short3")
+    if sum-w(t3) <= budget { t3 } else { build-tier("short1") }
+  }
+
+  (
+    tabs: chosen,
+    shown: shown-secs,
+    others: others,
+    overflow_label: overflow-lbl,
+    others_slugs: others.map(s => s.slug),
+  )
+}
+
+// Convert computed header sections into top-nav `nav-tabs` tuples with active highlighting.
+#let header-nav-tabs(cfg, active-section: none) = {
+  let secs = enabled-sections(cfg)
+  if secs.len() == 0 { return () }
+  let info = compute-header-sections(cfg)
+  let in-others = active-section == "__others__" or (active-section != none and active-section in info.others_slugs)
+  info.tabs.map(t => (
+    text: t.text,
+    w: t.w,
+    dest: t.dest,
+    on: if t.is_others { in-others } else { active-section == t.slug },
+  ))
 }
 
 // Notes Index TOC page count:

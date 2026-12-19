@@ -9,6 +9,7 @@
   notes: (),
   workday: (),
   weekend: (),
+  toc: (),
 )
 
 #let CRAFTED_TEMPLATES = ()

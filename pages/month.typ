@@ -14,7 +14,7 @@
   p-pt, p-col, sans, mono, hrule, vrule, section-label,
   top-nav, page-footer, lined-block, dot-notes-block,
 )
-#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-month, adaptive-pill-bar
+#import "../lib/adaptive.typ": lbl-hub, lbl-crafted-month, header-nav-tabs, adaptive-pill-bar
 #import "../crafted/registry.typ": (
   crafted-alt-meta, crafted-pages-enabled, render-crafted-alternative,
 )
@@ -49,6 +49,7 @@
     active-month: month,
     active-week-lbl: first-wlbl,
     active-week-num: first-winfo.iso_week,
+    nav-tabs: header-nav-tabs(cfg),
     available: available,
   )
 

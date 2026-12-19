@@ -6,6 +6,8 @@ options:
   weekday_notes_page: false
   weekday_notes_style: dotted
   weekend_lighter: true
+  week_variant: classic
+  month_variant: classic
   workday_variant: classic
   weekend_variant: plans-diary
   holiday_regions:
@@ -17,8 +19,6 @@ options:
     reading_log: true
     tv_log: true
     quarters: true
-    projects: true
-    areas: true
     months: true
     month_habits: true
     month_fitness: false
@@ -26,7 +26,6 @@ options:
     month_review: true
     weeks: true
     days: true
-    notes_pool: true
   enabled_templates:
     - meeting-notes
     - future-log
@@ -38,6 +37,8 @@ options:
     - decision-journal
     - paper-dotted
     - paper-lined
+    - paper-storybook-dotted
+    - paper-slides-dotted
     - paper-blank
     - paper-hexagonal
     - paper-storybook
@@ -138,53 +139,55 @@ holidays:
     short: 2. Weihnachtstag
     region: DE-NRW
 fixed_dates: []
-projects:
-  notes_per_item: 2
-  spares: 2
-  items:
-    - slug: "01"
-      title: yarvis
-      area: "01"
-    - slug: "02"
-      title: AI toolings
-      area: "01"
-    - slug: "03"
-      title: POCs
-      area: "02"
-    - slug: "04"
-      title: ""
-      area: "02"
-    - slug: "05"
-      title: ""
-      area: "02"
-    - slug: "06"
-      title: ""
-      area: "02"
-    - slug: "07"
-      title: ""
-      area: "02"
-    - slug: "08"
-      title: ""
-      area: "02"
-areas:
-  notes_per_item: 2
-  spares: 3
-  items:
-    - slug: "01"
-      title: Skunkworks
-    - slug: "02"
-      title: Corpdev
-    - slug: "03"
-      title: Prodeng
-    - slug: "04"
-      title: AI-first
-    - slug: "05"
-      title: ideas
-notes_pool:
-  index: true
-  dotted: 20
-  lined: 5
-  blank: 5
+sections_nav:
+  overflow_label: "..."
+  others_toc_variant: compact-24
+sections:
+  - slug: projects
+    title: Projects
+    short_label: ""
+    show_in_header: true
+    toc_variant: compact-24
+    enabled: true
+    copies: 10
+    titles:
+      - yarvis
+      - AI toolings
+      - POCs
+    pages:
+      - template: project-overview
+        copies: 1
+      - template: paper-dotted
+        copies: 2
+  - slug: areas
+    title: Areas
+    short_label: ""
+    show_in_header: true
+    toc_variant: compact-24
+    enabled: true
+    copies: 8
+    titles:
+      - Skunkworks
+      - Corpdev
+      - Prodeng
+      - AI-first
+      - ideas
+    pages:
+      - template: area-overview
+        copies: 1
+      - template: paper-dotted
+        copies: 2
+  - slug: notes
+    title: Notes
+    short_label: ""
+    show_in_header: true
+    toc_variant: compact-24
+    enabled: true
+    copies: 20
+    titles: []
+    pages:
+      - template: paper-dotted
+        copies: 1
 templates:
   year:
     blocks:

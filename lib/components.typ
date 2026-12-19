@@ -45,10 +45,11 @@
 #let top-nav(
   prof,
   year: 2027,
-  active: "day",          // "year" | "month" | "week" | "day" | "projects" | "areas"
+  active: "day",          // "year" | "month" | "week" | "day" | "section" | "projects" | "areas"
   active-month: none,     // 1..12
   active-week-lbl: none,
   active-week-num: none,
+  nav-tabs: none,         // optional dynamic array of (text, w, dest, on) for unified sections[]
   available: none,
 ) = {
   let pw = p-pt(prof.page.width_pt)
@@ -58,7 +59,7 @@
   let nav-y = p-pt(prof.zones_pt.nav_top)
   let h = p-pt(prof.zones_pt.nav_bottom - prof.zones_pt.nav_top) // 20 pt = 7 mm
 
-  // Tab definitions: total width = 28 + 12*17 + 6 + 28 + 6 + 52 + 42 = 366 pt <= 375.8 pt
+  // Tab definitions: calendar zone = 28 + 12*17 + 6 + 28 + 6 = 272 pt; right section zone <= 103.8 pt (total <= 375.8 pt)
   let items = (
     (kind: "tab", text: str(year), w: 28pt, dest: lbl-year(year), on: active == "year", underline: false),
   )
@@ -78,8 +79,14 @@
   let wk_text = if active-week-num != none { "W" + pad2(active-week-num) } else { "Wk" }
   items.push((kind: "tab", text: wk_text, w: 28pt, dest: active-week-lbl, on: active == "week", underline: false))
   items.push((kind: "gap", w: 6pt))
-  items.push((kind: "tab", text: "Projects", w: 52pt, dest: lbl-projects(), on: active == "projects", underline: false))
-  items.push((kind: "tab", text: "Areas", w: 42pt, dest: lbl-areas(), on: active == "areas", underline: false))
+  if nav-tabs != none {
+    for nt in nav-tabs {
+      items.push((kind: "tab", text: nt.text, w: nt.w, dest: nt.dest, on: nt.on, underline: false))
+    }
+  } else {
+    items.push((kind: "tab", text: "Projects", w: 52pt, dest: lbl-projects(), on: active == "projects", underline: false))
+    items.push((kind: "tab", text: "Areas", w: 42pt, dest: lbl-areas(), on: active == "areas", underline: false))
+  }
 
   let x = nx1
   for it in items {

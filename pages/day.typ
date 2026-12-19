@@ -21,6 +21,7 @@
   p-pt, p-col, sans, mono, hrule, vrule, section-label, top-nav, page-footer, week-strip,
   schedule-block, priorities-block, task-list-block, lined-block, dot-notes-block,
 )
+#import "../lib/adaptive.typ": header-nav-tabs
 #import "../crafted/registry.typ": crafted-alt-meta, render-crafted-alternative
 
 // Shared weekday/day header used identically on day-page and day-notes-page.
@@ -139,7 +140,7 @@
     if blk.type == "top_priorities" {
       let cnt = blk.at("count", default: 3)
       priorities-block(prof, right-x, cy, right-w, label-text: blk.at("label", default: "Top 3"), count: cnt, spacing: 24pt)
-      cy += 22pt + cnt * 24pt + 12pt
+      cy += 16pt + cnt * 24pt
     } else if blk.type == "task_list" {
       let cnt = blk.at("count", default: 7)
       task-list-block(prof, right-x, cy, right-w, label-text: blk.at("label", default: "Tasks"), count: cnt, spacing: 18.5pt)
@@ -405,6 +406,7 @@
     active-month: d.month(),
     active-week-lbl: wlbl,
     active-week-num: winfo.iso_week,
+    nav-tabs: header-nav-tabs(cfg),
     available: available,
   )
 
@@ -503,6 +505,7 @@
     active-month: d.month(),
     active-week-lbl: wlbl,
     active-week-num: winfo.iso_week,
+    nav-tabs: header-nav-tabs(cfg),
     available: available,
   )
 
