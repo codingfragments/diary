@@ -13,6 +13,21 @@ import {
   buildStudioUrl,
   parseStudioUrl,
 } from "./url-state.js";
+import {
+  deleteAllHostedBuilds,
+  deleteHostedBuild,
+  deleteOlderHostedBuilds,
+  deleteOrResetHostedProfile,
+  getHostedArtifactBlob,
+  listHostedBuilds,
+  loadHostedConfigs,
+  loadHostedProfiles,
+  saveHostedArtifactBlob,
+  saveHostedBuild,
+  saveHostedConfig,
+  saveHostedProfile,
+  setHostedActiveConfig,
+} from "./hosted-store.js";
 
 const WEEK_VARIANTS = [
   { id: "classic", title: "Classic Week", desc: "Intentions + Habits top · 2×4 day cards + Next Week" },
@@ -99,12 +114,15 @@ const state = {
   stashedAreas: [],
   detachedAreaLinks: {}, // projectSlug -> areaSlug remembered whenever an area is temporarily removed
   studio: {
+    hosted: false,
     llmEnabled: false,
     inboxDir: "~/.local/cf-diary/requests",
     llmConfig: null,
     apiKeyPresent: false,
     availableModels: [],
   },
+  builtinProfileList: [],
+  hostedConfigsMap: {},
   llmRunActive: false,
   batchCancelled: false,
 };
@@ -642,6 +660,32 @@ async function switchConfigByName(targetName, { skipConfirm = false, historyMode
     if (switcher) switcher.value = state.activeConfig;
     return false;
   }
+
+  if (state.studio.hosted) {
+    const nextCfg = state.hostedConfigsMap?.[targetName];
+    if (!nextCfg) {
+      showToast(`Config '${targetName}' not found`, true);
+      if (switcher) switcher.value = state.activeConfig;
+      return false;
+    }
+    setHostedActiveConfig(targetName);
+    state.activeConfig = targetName;
+    state.config = structuredClone(nextCfg);
+    state.dirty = false;
+    state.editRev += 1;
+    $("#dirty-badge").classList.add("hidden");
+    clearConfigLocalState();
+    renderConfigSwitcher();
+    renderAllConfigEditors();
+    if (!isValidClientPageId(state.selectedPage)) {
+      state.selectedPage = DEFAULT_PAGE;
+      $("#preview-title").textContent = resolvePageLabel(DEFAULT_PAGE);
+    }
+    if (historyMode) syncUrlFromState(historyMode);
+    if (renderPreviewAfter) await renderPreview();
+    return true;
+  }
+
   const res = await fetch(`/api/configs/${encodeURIComponent(targetName)}/select`, { method: "PUT" });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -821,15 +865,22 @@ async function renderPreview(reqPageType, reqProfile) {
   state.previewLoaded = false; // mark stale while a new render is in flight
 
   try {
+    const previewBody = {
+      profile,
+      pageType,
+      config: state.config,
+    };
+    if (state.studio.hosted) {
+      const pMeta = (state.profileList || []).find((p) => p.name === profile);
+      if (pMeta && pMeta.source !== "builtin" && state.profiles[profile]) {
+        previewBody.profileData = state.profiles[profile];
+      }
+    }
     const res = await fetch("/api/preview", {
       method: "POST",
       signal: controller.signal,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        profile,
-        pageType,
-        config: state.config,
-      }),
+      body: JSON.stringify(previewBody),
     });
     if (seq !== state.previewSeq) return;
     if (!res.ok) {
@@ -1921,7 +1972,11 @@ function renderTemplateVersions() {
 
 function renderAllProfilesTab() {
   const dataEl = $("#data-home-display");
-  if (dataEl && state.studio?.dataDir) dataEl.textContent = state.studio.dataDir;
+  if (dataEl) {
+    dataEl.textContent = state.studio?.hosted
+      ? "Browser-only storage (Chrome localStorage + IndexedDB)"
+      : state.studio?.dataDir || "~/.local/cf-diary";
+  }
 
   const grid = $("#profiles-grid");
   if (!grid) return;
@@ -1939,6 +1994,18 @@ function renderAllProfilesTab() {
         class: "btn primary small",
         text: "Save",
         onclick: async () => {
+          if (state.studio.hosted) {
+            saveHostedProfile(name, state.profiles[name]);
+            const reloaded = loadHostedProfiles(state.builtinProfileList);
+            state.profileList = reloaded.profileList;
+            state.profiles = reloaded.profilesMap;
+            state.profileDirty[name] = false;
+            renderDynamicProfileSelectors();
+            renderAllProfilesTab();
+            showToast(`Saved profile '${name}' in browser storage`);
+            renderPreview();
+            return;
+          }
           const revAtSend = state.profileRev[name] || 0;
           const res = await fetch(`/api/profiles/${name}`, {
             method: "PUT",
@@ -1975,6 +2042,18 @@ function renderAllProfilesTab() {
           onclick: async () => {
             const label = meta.source === "custom" ? `Delete custom profile '${name}'?` : `Reset '${name}' back to built-in defaults?`;
             if (!window.confirm(label)) return;
+            if (state.studio.hosted) {
+              deleteOrResetHostedProfile(name);
+              const reloaded = loadHostedProfiles(state.builtinProfileList);
+              state.profileList = reloaded.profileList;
+              state.profiles = reloaded.profilesMap;
+              delete state.profileDirty[name];
+              renderDynamicProfileSelectors();
+              renderAllProfilesTab();
+              renderPreview();
+              showToast(meta.source === "custom" ? `Deleted '${name}'` : `Reset '${name}' to default`);
+              return;
+            }
             const res = await fetch(`/api/profiles/${name}`, { method: "DELETE" });
             const data = await res.json();
             if (!res.ok) showToast(data.error || "Failed", true);
@@ -3210,9 +3289,10 @@ function wireLightbox() {
 }
 
 function streamRunEvents(runId, ui, onFinished, opts = {}) {
-  const { panel, stageEl, timerEl, pctEl, barEl, logEl, cancelBtn } = ui;
-  const { prefixLabel = "", onCancelRequested = null, appendLog = false } = opts;
+  const { panel, stageEl, timerEl, pctEl, barEl, logEl, cancelBtn, queueBannerEl = null } = ui;
+  const { prefixLabel = "", onCancelRequested = null, appendLog = false, token = null } = opts;
   panel.classList.remove("hidden");
+  if (queueBannerEl) queueBannerEl.classList.add("hidden");
   barEl.className = "progress-fill";
   barEl.style.width = "4%";
   pctEl.textContent = "4%";
@@ -3226,20 +3306,22 @@ function streamRunEvents(runId, ui, onFinished, opts = {}) {
     timerEl.textContent = `${((Date.now() - startedAt) / 1000).toFixed(1)}s`;
   }, 150);
 
-  const es = new EventSource(`/api/runs/${runId}/events`);
+  const tokQs = token ? `?token=${encodeURIComponent(token)}` : "";
+  const es = new EventSource(`/api/runs/${runId}/events${tokQs}`);
   let finished = false;
   const cleanup = () => {
     clearInterval(ticker);
     es.close();
     cancelBtn.disabled = true;
     cancelBtn.classList.add("hidden");
+    if (queueBannerEl) queueBannerEl.classList.add("hidden");
   };
 
   cancelBtn.onclick = async () => {
     cancelBtn.disabled = true;
     stageEl.textContent = prefixLabel ? `${prefixLabel} — Cancelling...` : "Cancelling...";
     if (onCancelRequested) onCancelRequested();
-    await fetch(`/api/runs/${runId}/cancel`, { method: "POST" }).catch(() => undefined);
+    await fetch(`/api/runs/${runId}/cancel${tokQs}`, { method: "POST" }).catch(() => undefined);
   };
 
   es.onmessage = (msg) => {
@@ -3248,6 +3330,15 @@ function streamRunEvents(runId, ui, onFinished, opts = {}) {
       ev = JSON.parse(msg.data);
     } catch {
       return;
+    }
+    if (ev.type === "queue" && queueBannerEl) {
+      const q = ev.payload || {};
+      if (q.position > 0) {
+        queueBannerEl.textContent = `Waitlist: Position #${q.position} of ${q.queueLength} · ${q.activeWorkers}/${q.maxWorkers} workers active · Est. ~${q.estimatedWaitSec}s`;
+        queueBannerEl.classList.remove("hidden");
+      } else {
+        queueBannerEl.classList.add("hidden");
+      }
     }
     if (typeof ev.pct === "number") {
       barEl.style.width = `${ev.pct}%`;
@@ -3370,6 +3461,14 @@ function renderStudioMode() {
   const cfgCard = $("#llm-config-card");
   const formHint = $("#studio-form-hint");
   const createBtn = $("#btn-create-request");
+
+  document.body.classList.toggle("hosted-mode", Boolean(s.hosted));
+  if (s.hosted) {
+    pill.textContent = "Hosted · Browser Storage";
+    pill.className = "pill-muted active mono";
+    syncLlmOnlyVisibility();
+    return;
+  }
 
   $("#inbox-dir-display").textContent = s.inboxDir || "~/.local/cf-diary/requests";
   syncLlmOnlyVisibility();
@@ -4621,6 +4720,11 @@ function wirePageChangeModal() {
 }
 
 async function refreshBuilds() {
+  if (state.studio.hosted) {
+    state.builds = await listHostedBuilds();
+    renderBuildsHistory();
+    return;
+  }
   const res = await fetch("/api/builds");
   if (res.ok) {
     state.builds = (await res.json()).builds;
@@ -4918,17 +5022,54 @@ function renderBuildsHistory() {
     const linksSummary = Object.entries(b.linkCounts || {})
       .map(([k, v]) => `${k}: ${v} links`)
       .join(" · ");
-    const dlLinks = b.artifacts.map((a) =>
-      el("a", {
+    const dlLinks = b.artifacts.map((a) => {
+      if (state.studio.hosted) {
+        return el("button", {
+          type: "button",
+          class: a.kind === "pdf" || a.kind === "zip" ? "btn primary small" : "btn secondary small",
+          text: `${a.label} (${formatBytes(a.sizeBytes)})`,
+          onclick: async () => {
+            try {
+              let blob = await getHostedArtifactBlob(b.id, a.filename);
+              if (!blob) {
+                const res = await fetch(a.url);
+                if (!res.ok) {
+                  showToast(res.status === 410 ? "Build expired on server — run a fresh build" : "Download failed", true);
+                  return;
+                }
+                blob = await res.blob();
+                await saveHostedArtifactBlob(b.id, a.filename, blob);
+              }
+              const objUrl = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = objUrl;
+              link.download = a.filename;
+              document.body.appendChild(link);
+              link.click();
+              link.remove();
+              setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+            } catch (err) {
+              showToast(`Download error: ${err}`, true);
+            }
+          },
+        });
+      }
+      return el("a", {
         href: a.url,
         class: a.kind === "pdf" || a.kind === "zip" ? "btn primary small" : "btn secondary small",
         text: `${a.label} (${formatBytes(a.sizeBytes)})`,
-      }),
-    );
+      });
+    });
     const delBtn = el("button", {
       class: "btn danger small",
       text: "Delete",
       onclick: async () => {
+        if (state.studio.hosted) {
+          await deleteHostedBuild(b.id);
+          showToast(`Deleted build ${b.id} from browser history`);
+          await refreshBuilds();
+          return;
+        }
         const res = await fetch(`/api/builds/${b.id}`, { method: "DELETE" });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) showToast(data.error || "Could not delete build", true);
@@ -4970,6 +5111,17 @@ function clearConfigLocalState() {
 async function saveConfig() {
   const revAtSend = state.editRev;
   const cfgAtSend = state.activeConfig;
+  if (state.studio.hosted) {
+    const names = saveHostedConfig(cfgAtSend, state.config);
+    state.configNames = names;
+    state.hostedConfigsMap[cfgAtSend] = structuredClone(state.config);
+    state.dirty = false;
+    $("#dirty-badge").classList.add("hidden");
+    renderConfigSwitcher();
+    const bd = computeClientBreakdown(state.config);
+    showToast(`Saved ${cfgAtSend}.yaml in browser (${bd.total} pages)`);
+    return true;
+  }
   const res = await fetch(`/api/config?name=${encodeURIComponent(cfgAtSend)}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -5046,8 +5198,12 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
       }
     }
 
-    // 2. Active tab
-    setActiveTab(parsed.tab, { historyMode: null });
+    // 2. Active tab (block LLM/Feedback tabs in hosted mode)
+    const allowedTab =
+      state.studio.hosted && (parsed.tab === "studio" || parsed.tab === "feedback")
+        ? DEFAULT_TAB
+        : parsed.tab;
+    setActiveTab(allowedTab, { historyMode: null });
 
     // 3. Preview page, profile & bare mode
     const prevPage = state.selectedPage;
@@ -5182,20 +5338,24 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
       await renderPreview();
     }
 
-    // 10. Open / update target modal
-    if (parsed.modal === "build") {
+    // 10. Open / update target modal (block LLM/local-only modals in hosted mode)
+    const effectiveModal =
+      state.studio.hosted && ["annotator", "craft", "diff", "request", "bundle"].includes(parsed.modal)
+        ? null
+        : parsed.modal;
+    if (effectiveModal === "build") {
       openBuildModal({ historyMode: null });
-    } else if (parsed.modal === "diff") {
+    } else if (effectiveModal === "diff") {
       if (parsed.diffCrafted) {
         await openChangeDiffForCrafted(parsed.diffCrafted, parsed.diffVer, { historyMode: null });
       } else if (parsed.req) {
         await openChangeDiffForRequest(parsed.req, parsed.diffIter, { historyMode: null });
       }
-    } else if (parsed.modal === "bundle") {
+    } else if (effectiveModal === "bundle") {
       openBundleModal({ tab: parsed.bundleTab || "export", historyMode: null });
-    } else if (parsed.modal === "request") {
+    } else if (effectiveModal === "request") {
       openPageChangeModal({ historyMode: null });
-    } else if (parsed.modal === "craft") {
+    } else if (effectiveModal === "craft") {
       openCraftModal({
         kind: parsed.craftKind,
         slot: parsed.craftSlot,
@@ -5203,7 +5363,7 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
         refineSlug: parsed.craftSlug,
         historyMode: null,
       });
-    } else if (parsed.modal === "annotator") {
+    } else if (effectiveModal === "annotator") {
       if (ANN.open && ANN.annPageType === state.selectedPage && ANN.annProfile === state.previewProfile) {
         setAnnTool(parsed.annTool, { syncUrl: false });
         setAnnColor(parsed.annColor, { syncUrl: false });
@@ -5284,6 +5444,34 @@ async function loadInitialState({ fromUrl = false } = {}) {
   if (data.studio) {
     state.studio = { ...state.studio, ...data.studio };
     renderStudioMode();
+  }
+  if (state.studio.hosted) {
+    state.builtinProfileList = data.profileList || [];
+    const hostedCfgs = loadHostedConfigs(data.config);
+    state.hostedConfigsMap = hostedCfgs.configsMap;
+    state.configNames = hostedCfgs.configNames;
+    state.activeConfig = hostedCfgs.activeConfig;
+    state.config = structuredClone(hostedCfgs.configsMap[hostedCfgs.activeConfig]);
+    state.dirty = false;
+    $("#dirty-badge").classList.add("hidden");
+
+    const hostedProfs = loadHostedProfiles(state.builtinProfileList);
+    state.profileList = hostedProfs.profileList;
+    state.profiles = hostedProfs.profilesMap;
+    state.builds = await listHostedBuilds();
+
+    renderConfigSwitcher();
+    renderAllConfigEditors();
+    renderDynamicProfileSelectors();
+    renderAllProfilesTab();
+    renderBuildsHistory();
+    if (fromUrl) {
+      const parsed = parseStudioUrl(window.location.pathname, window.location.search);
+      await applyUrlState(parsed, { isInitial: true });
+    } else {
+      await renderPreview();
+    }
+    return;
   }
   if (!state.config || (!state.dirty && state.editRev === revAtFetch)) {
     state.activeConfig = data.activeConfig || "2027";
@@ -5535,6 +5723,29 @@ function wireEvents() {
     }
     const raw = window.prompt("New configuration name (e.g. work-2027):", "");
     if (!raw || !raw.trim()) return;
+    if (state.studio.hosted) {
+      const newName = slugify(raw.trim());
+      if (state.configNames.includes(newName)) {
+        showToast(`Config '${newName}' already exists`, true);
+        return;
+      }
+      const base = state.hostedConfigsMap[state.activeConfig] || state.config;
+      const names = saveHostedConfig(newName, base);
+      state.hostedConfigsMap[newName] = structuredClone(base);
+      state.configNames = names;
+      state.activeConfig = newName;
+      state.config = structuredClone(base);
+      state.dirty = false;
+      state.editRev += 1;
+      $("#dirty-badge").classList.add("hidden");
+      clearConfigLocalState();
+      renderConfigSwitcher();
+      renderAllConfigEditors();
+      syncUrlFromState("push");
+      renderPreview();
+      showToast(`Created ${newName}.yaml in browser storage`);
+      return;
+    }
     const res = await fetch("/api/configs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -5566,6 +5777,28 @@ function wireEvents() {
     const fromProfile = $("#new-prof-from").value;
     if (!slug) {
       showToast("Enter a profile slug (e.g. kindle-scribe)", true);
+      return;
+    }
+    if (state.studio.hosted) {
+      const cleanSlug = slugify(slug);
+      if (state.profileList.some((p) => p.name === cleanSlug)) {
+        showToast(`Profile '${cleanSlug}' already exists`, true);
+        return;
+      }
+      const base = state.profiles[fromProfile] || state.profileList[0]?.profile;
+      if (!base) return;
+      const cloned = structuredClone(base);
+      cloned.name = cleanSlug;
+      cloned.device = device || cleanSlug;
+      saveHostedProfile(cleanSlug, cloned);
+      const reloaded = loadHostedProfiles(state.builtinProfileList);
+      state.profileList = reloaded.profileList;
+      state.profiles = reloaded.profilesMap;
+      $("#new-prof-slug").value = "";
+      $("#new-prof-device").value = "";
+      renderDynamicProfileSelectors();
+      renderAllProfilesTab();
+      showToast(`Created profile '${cleanSlug}' in browser storage`);
       return;
     }
     const res = await fetch("/api/profiles", {
@@ -5792,6 +6025,12 @@ function wireEvents() {
   $("#btn-delete-older-builds").addEventListener("click", async () => {
     if (state.builds.length <= 1) return;
     if (!window.confirm(`Delete ${state.builds.length - 1} older build(s) and keep only the newest build?`)) return;
+    if (state.studio.hosted) {
+      const count = await deleteOlderHostedBuilds(1);
+      showToast(`Deleted ${count} older build(s) from browser history`);
+      await refreshBuilds();
+      return;
+    }
     const res = await fetch("/api/builds?keep=1", { method: "DELETE" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) showToast(data.error || "Could not delete older builds", true);
@@ -5804,6 +6043,12 @@ function wireEvents() {
   $("#btn-delete-all-builds").addEventListener("click", async () => {
     if (state.builds.length === 0) return;
     if (!window.confirm(`Delete all ${state.builds.length} build(s) and their generated PDFs?`)) return;
+    if (state.studio.hosted) {
+      const count = await deleteAllHostedBuilds();
+      showToast(`Deleted ${count} build(s) from browser history`);
+      await refreshBuilds();
+      return;
+    }
     const res = await fetch("/api/builds", { method: "DELETE" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) showToast(data.error || "Could not delete builds", true);
@@ -5822,18 +6067,37 @@ function wireEvents() {
     const mode = $("#build-mode").value;
     const btn = $("#btn-run-build");
     const status = $("#build-status");
+    const queueBanner = $("#build-queue-banner");
     btn.disabled = true;
     btn.textContent = "Building PDFs...";
     status.classList.add("hidden");
+    queueBanner?.classList.add("hidden");
 
     try {
+      const reqBody = { mode, profiles, config: state.config };
+      if (state.studio.hosted) {
+        const profilesData = {};
+        for (const pn of profiles) {
+          const meta = (state.profileList || []).find((p) => p.name === pn);
+          if (meta && meta.source !== "builtin" && state.profiles[pn]) {
+            profilesData[pn] = state.profiles[pn];
+          }
+        }
+        if (Object.keys(profilesData).length > 0) reqBody.profilesData = profilesData;
+      }
+
       const res = await fetch("/api/build/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, profiles, config: state.config }),
+        body: JSON.stringify(reqBody),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Build failed");
+
+      if (data.queue && data.queue.position > 0 && queueBanner) {
+        queueBanner.textContent = `Waitlist: Position #${data.queue.position} of ${data.queue.queueLength} · ${data.queue.activeWorkers}/${data.queue.maxWorkers} workers active · Est. ~${data.queue.estimatedWaitSec}s`;
+        queueBanner.classList.remove("hidden");
+      }
 
       streamRunEvents(
         data.runId,
@@ -5845,6 +6109,7 @@ function wireEvents() {
           barEl: $("#build-live-bar"),
           logEl: $("#build-live-log"),
           cancelBtn: $("#btn-cancel-build"),
+          queueBannerEl: queueBanner,
         },
         async (err, payload) => {
           btn.disabled = false;
@@ -5856,16 +6121,30 @@ function wireEvents() {
           }
           const b = payload?.build;
           if (b) {
+            if (state.studio.hosted) {
+              await saveHostedBuild(b);
+              // Cache primary PDF/ZIP blobs in browser IndexedDB in the background so history survives server TTL
+              void Promise.all(
+                (b.artifacts || [])
+                  .filter((a) => a.kind === "pdf" || a.kind === "zip")
+                  .map(async (a) => {
+                    const r = await fetch(a.url).catch(() => null);
+                    if (r?.ok) await saveHostedArtifactBlob(b.id, a.filename, await r.blob());
+                  }),
+              );
+            }
             status.className = "build-status";
             status.textContent = `Build ${b.id} complete: ${b.pageCount} pages in ${(b.durationMs / 1000).toFixed(1)}s (parity OK).`;
           }
           showToast("PDFs ready for download!");
           await refreshBuilds();
         },
+        { token: data.token || null },
       );
     } catch (err) {
       btn.disabled = false;
       btn.textContent = "Create PDFs";
+      queueBanner?.classList.add("hidden");
       status.className = "build-status error";
       status.textContent = String(err.message || err);
     }

@@ -703,6 +703,24 @@ textarea { resize: vertical; }
   color: #8a5600;
 }
 
+body.hosted-mode .local-only {
+  display: none !important;
+}
+
+.queue-banner {
+  border: 1px solid #d7e3fc;
+  background: #eef4ff;
+  color: #1e429f;
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-family: var(--mono);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .req-head, .fb-head, .build-head {
   display: flex;
   justify-content: space-between;

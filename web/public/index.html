@@ -20,19 +20,19 @@
         <button class="tab active" data-tab="pages" role="tab">Pages &amp; Preview</button>
         <button class="tab" data-tab="content" role="tab">Sections &amp; Config</button>
         <button class="tab" data-tab="profiles" role="tab">Device Profiles</button>
-        <button class="tab" data-tab="studio" role="tab">LLM Page Studio</button>
-        <button class="tab" data-tab="feedback" role="tab">Feedback</button>
+        <button class="tab local-only" data-tab="studio" role="tab">LLM Page Studio</button>
+        <button class="tab local-only" data-tab="feedback" role="tab">Feedback</button>
       </nav>
     </div>
     <div class="topbar-right">
-      <div class="inline-meta" title="Active named configuration in user data home">
+      <div class="inline-meta" title="Active named configuration">
         <select id="config-switcher" class="compact-select mono" aria-label="Active configuration"></select>
         <button id="btn-new-config" class="btn secondary small" title="Duplicate active config under a new name">+ Config</button>
       </div>
       <span id="llm-mode-pill" class="pill-muted mono">LLM: Off</span>
       <span id="page-count-pill" class="pill mono">524 pages</span>
       <span id="dirty-badge" class="badge hidden">Unsaved</span>
-      <button id="btn-open-bundle" class="btn secondary small" title="Export or import customized templates, crafted pages, profiles &amp; optional configs">Export / Import</button>
+      <button id="btn-open-bundle" class="btn secondary small local-only" title="Export or import customized templates, crafted pages, profiles &amp; optional configs">Export / Import</button>
       <button id="btn-save-config" class="btn secondary">Save Config</button>
       <button id="btn-open-build" class="btn primary">Build &amp; Download PDFs</button>
     </div>
@@ -221,8 +221,8 @@
             </div>
             <div class="preview-footer">
               <button id="btn-refresh-preview" class="btn secondary small">Re-render</button>
-              <button id="btn-annotate-page" class="btn primary small">Annotate &amp; Adjust</button>
-              <button id="btn-request-this-page" class="btn secondary small">Request LLM Change on This Page</button>
+              <button id="btn-annotate-page" class="btn primary small local-only">Annotate &amp; Adjust</button>
+              <button id="btn-request-this-page" class="btn secondary small local-only">Request LLM Change on This Page</button>
             </div>
           </div>
         </aside>
@@ -300,14 +300,14 @@
         </div>
       </div>
       <div id="profiles-grid" class="two-col"></div>
-      <div class="card" style="margin-top:16px">
+      <div class="card local-only" style="margin-top:16px">
         <div class="card-head">
           <h2>Private Template Overrides</h2>
           <span class="mono muted small">Shadow built-in Typst templates without modifying installed defaults</span>
         </div>
         <div id="template-overrides-list" class="stack-sm"></div>
       </div>
-      <div class="card" style="margin-top:16px">
+      <div class="card local-only" style="margin-top:16px">
         <div class="card-head">
           <h2>Versioned Templates (Vision LLM)</h2>
           <span class="mono muted small">Explicit v1 / v2 / v3 revisions with side-by-side comparison and rollback</span>
@@ -556,6 +556,7 @@
           <button id="btn-run-build" class="btn primary">Create PDFs</button>
         </div>
         <div id="build-status" class="build-status hidden"></div>
+        <div id="build-queue-banner" class="queue-banner hidden" role="status" aria-live="polite"></div>
         <div id="build-live-panel" class="live-panel hidden">
           <div class="card-head" style="margin-bottom:6px">
             <div>
