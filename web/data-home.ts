@@ -318,24 +318,31 @@ export async function resetPrivateTemplateOverride(paths: DataHomePaths, relPath
 export interface TypstOverlayOptions {
   craftedManifestOverride?: CraftedManifest;
   seedCraftedFiles?: Record<string, string>;
+  extraProfiles?: Record<string, string>;
+  immutableSymlink?: boolean;
 }
 
 // Build an ephemeral Typst workspace combining immutable built-ins from appRoot
 // with user overrides from <dataDir>/templates/, <dataDir>/profiles/, and <dataDir>/crafted/.
-// In repo-data mode (appRoot === dataDir) with zero crafted items and no overrides, simply yields appRoot.
+// In hosted mode (`immutableSymlink: true`), symlinks immutable built-in dirs for ultra-fast concurrent compiles.
 export async function withTypstOverlay<T>(
   paths: DataHomePaths,
   fn: (workRoot: string) => Promise<T>,
   extraConfig?: { relPath: string; content: string },
   overlayOpts?: TypstOverlayOptions,
 ): Promise<T> {
-  const craftedManifest = overlayOpts?.craftedManifestOverride ?? (await loadCraftedManifest(paths.craftedDir));
+  const immutable = Boolean(overlayOpts?.immutableSymlink);
+  const craftedManifest = immutable
+    ? { schemaVersion: 1 as const, items: [] }
+    : (overlayOpts?.craftedManifestOverride ?? (await loadCraftedManifest(paths.craftedDir)));
   const hasCrafted =
-    craftedManifest.items.length > 0 ||
-    Boolean(overlayOpts?.craftedManifestOverride) ||
-    Boolean(overlayOpts?.seedCraftedFiles && Object.keys(overlayOpts.seedCraftedFiles).length > 0);
+    !immutable &&
+    (craftedManifest.items.length > 0 ||
+      Boolean(overlayOpts?.craftedManifestOverride) ||
+      Boolean(overlayOpts?.seedCraftedFiles && Object.keys(overlayOpts.seedCraftedFiles).length > 0));
+  const hasExtraProfs = Boolean(overlayOpts?.extraProfiles && Object.keys(overlayOpts.extraProfiles).length > 0);
 
-  if (paths.isRepoDataDir && !extraConfig && !hasCrafted) {
+  if (paths.isRepoDataDir && !extraConfig && !hasCrafted && !hasExtraProfs && !immutable) {
     return fn(paths.appRoot);
   }
 
@@ -344,70 +351,94 @@ export async function withTypstOverlay<T>(
   await mkdir(wsDir, { recursive: true });
 
   try {
-    // Copy built-in Typst sources & profiles into ephemeral workspace (small text files, < 10 ms)
-    for (const dir of ["crafted", "lib", "pages", "profiles"]) {
-      const src = path.join(paths.appRoot, dir);
-      try {
-        await stat(src);
-        await cp(src, path.join(wsDir, dir), { recursive: true });
-      } catch {
-        await mkdir(path.join(wsDir, dir), { recursive: true });
-      }
-    }
-    await copyFile(path.join(paths.appRoot, "planner.typ"), path.join(wsDir, "planner.typ"));
-
-    // Overlay user-crafted Typst items and dynamically generated crafted/registry.typ
-    if (hasCrafted) {
-      await mkdir(path.join(wsDir, "crafted", "items"), { recursive: true });
-      for (const item of craftedManifest.items) {
-        const src = craftedItemFilePath(paths.craftedDir, item.slug);
-        const dst = path.join(wsDir, "crafted", "items", `${item.slug}.typ`);
+    if (immutable) {
+      // Zero-copy fast path for hosted stateless multi-user compiles
+      for (const dir of ["crafted", "lib", "pages", "assets"]) {
+        const src = path.join(paths.appRoot, dir);
         try {
-          await copyFile(src, dst);
+          await stat(src);
+          await symlink(src, path.join(wsDir, dir), "dir");
         } catch {
-          // May be provided via seedCraftedFiles below
+          // optional
         }
       }
-      if (overlayOpts?.seedCraftedFiles) {
-        for (const [slug, content] of Object.entries(overlayOpts.seedCraftedFiles)) {
-          const dst = path.join(wsDir, "crafted", "items", `${slug}.typ`);
-          await writeFile(dst, content, "utf8");
+      await cp(path.join(paths.appRoot, "profiles"), path.join(wsDir, "profiles"), { recursive: true });
+      await copyFile(path.join(paths.appRoot, "planner.typ"), path.join(wsDir, "planner.typ"));
+      await mkdir(path.join(wsDir, "config"), { recursive: true });
+    } else {
+      // Copy built-in Typst sources & profiles into ephemeral workspace (small text files, < 10 ms)
+      for (const dir of ["crafted", "lib", "pages", "profiles"]) {
+        const src = path.join(paths.appRoot, dir);
+        try {
+          await stat(src);
+          await cp(src, path.join(wsDir, dir), { recursive: true });
+        } catch {
+          await mkdir(path.join(wsDir, dir), { recursive: true });
         }
       }
-      await writeFile(path.join(wsDir, "crafted", "registry.typ"), generateCraftedRegistryTyp(craftedManifest), "utf8");
-    }
+      await copyFile(path.join(paths.appRoot, "planner.typ"), path.join(wsDir, "planner.typ"));
 
-    // Symlink assets/ if present (fonts, etc.)
-    const assetsSrc = path.join(paths.appRoot, "assets");
-    try {
-      await stat(assetsSrc);
-      await symlink(assetsSrc, path.join(wsDir, "assets"), "dir");
-    } catch {
-      // optional
-    }
-
-    // Overlay user configs dir so relative config/<name>.yaml resolves cleanly
-    await mkdir(path.join(wsDir, "config"), { recursive: true });
-    const cfgFiles = await readdir(paths.configsDir);
-    for (const f of cfgFiles) {
-      if (f.endsWith(".yaml")) {
-        await copyFile(path.join(paths.configsDir, f), path.join(wsDir, "config", f));
+      // Overlay user-crafted Typst items and dynamically generated crafted/registry.typ
+      if (hasCrafted) {
+        await mkdir(path.join(wsDir, "crafted", "items"), { recursive: true });
+        for (const item of craftedManifest.items) {
+          const src = craftedItemFilePath(paths.craftedDir, item.slug);
+          const dst = path.join(wsDir, "crafted", "items", `${item.slug}.typ`);
+          try {
+            await copyFile(src, dst);
+          } catch {
+            // May be provided via seedCraftedFiles below
+          }
+        }
+        if (overlayOpts?.seedCraftedFiles) {
+          for (const [slug, content] of Object.entries(overlayOpts.seedCraftedFiles)) {
+            const dst = path.join(wsDir, "crafted", "items", `${slug}.typ`);
+            await writeFile(dst, content, "utf8");
+          }
+        }
+        await writeFile(path.join(wsDir, "crafted", "registry.typ"), generateCraftedRegistryTyp(craftedManifest), "utf8");
       }
-    }
 
-    // Overlay user profiles & private templates when separated from appRoot
-    if (!paths.isRepoDataDir) {
-      const userProfs = await readdir(paths.profilesDir);
-      for (const f of userProfs) {
+      // Symlink assets/ if present (fonts, etc.)
+      const assetsSrc = path.join(paths.appRoot, "assets");
+      try {
+        await stat(assetsSrc);
+        await symlink(assetsSrc, path.join(wsDir, "assets"), "dir");
+      } catch {
+        // optional
+      }
+
+      // Overlay user configs dir so relative config/<name>.yaml resolves cleanly
+      await mkdir(path.join(wsDir, "config"), { recursive: true });
+      const cfgFiles = await readdir(paths.configsDir);
+      for (const f of cfgFiles) {
         if (f.endsWith(".yaml")) {
-          await copyFile(path.join(paths.profilesDir, f), path.join(wsDir, "profiles", f));
+          await copyFile(path.join(paths.configsDir, f), path.join(wsDir, "config", f));
         }
       }
-      const userTpls = await listPrivateTemplateOverrides(paths);
-      for (const rel of userTpls) {
-        const dst = path.join(wsDir, rel);
-        await mkdir(path.dirname(dst), { recursive: true });
-        await copyFile(path.join(paths.templatesDir, rel), dst);
+
+      // Overlay user profiles & private templates when separated from appRoot
+      if (!paths.isRepoDataDir) {
+        const userProfs = await readdir(paths.profilesDir);
+        for (const f of userProfs) {
+          if (f.endsWith(".yaml")) {
+            await copyFile(path.join(paths.profilesDir, f), path.join(wsDir, "profiles", f));
+          }
+        }
+        const userTpls = await listPrivateTemplateOverrides(paths);
+        for (const rel of userTpls) {
+          const dst = path.join(wsDir, rel);
+          await mkdir(path.dirname(dst), { recursive: true });
+          await copyFile(path.join(paths.templatesDir, rel), dst);
+        }
+      }
+    }
+
+    if (overlayOpts?.extraProfiles) {
+      await mkdir(path.join(wsDir, "profiles"), { recursive: true });
+      for (const [slug, yamlText] of Object.entries(overlayOpts.extraProfiles)) {
+        if (!isValidSlug(slug)) continue;
+        await writeFile(path.join(wsDir, "profiles", `${slug}.yaml`), yamlText, "utf8");
       }
     }
 

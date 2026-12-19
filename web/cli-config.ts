@@ -16,10 +16,26 @@ export interface LlmRunnerConfig {
   timeoutMs: number;
 }
 
+export interface HostedModeConfig {
+  buildConcurrency: number;
+  previewConcurrency: number;
+  queueMax: number;
+  rateLimitBuilds: number;
+  rateLimitWindowSec: number;
+  rateLimitPreviews: number;
+  buildTtlMin: number;
+  previewCacheMaxMb: number;
+  previewCacheEntries: number;
+  trustProxy: boolean;
+}
+
 export interface StudioCliConfig {
+  host: string;
   port: number;
   dataDir: string;
   inboxDir: string;
+  hosted: boolean;
+  hostedConfig: HostedModeConfig;
   llmEnabled: boolean;
   llm: LlmRunnerConfig;
   cliLlmOverrides: Partial<LlmRunnerConfig>;
@@ -39,16 +55,44 @@ export function expandHome(p: string): string {
   return p;
 }
 
+function parseEnvInt(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (!raw || !raw.trim()) return fallback;
+  const n = Number(raw.trim());
+  if (!Number.isInteger(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function parseEnvBool(raw: string | undefined): boolean {
+  const v = (raw || "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes";
+}
+
 export function defaultStudioCliConfig(env: Record<string, string | undefined> = process.env): StudioCliConfig {
   const envPort = env.PORT ? Number(env.PORT) : 4270;
   const port = Number.isInteger(envPort) && envPort >= 0 && envPort <= 65535 ? envPort : 4270;
+  const hosted = parseEnvBool(env.CF_DIARY_HOSTED);
+  const host = env.HOST?.trim() || (hosted ? "0.0.0.0" : "127.0.0.1");
   const dataRaw = env.CF_DIARY_HOME?.trim() || env.CF_DIARY_DIR?.trim() || DEFAULT_DATA_DIR;
   const dataDir = path.resolve(expandHome(dataRaw));
   const inboxRaw = env.CF_DIARY_DIR?.trim() || dataDir;
   return {
+    host,
     port,
     dataDir,
     inboxDir: path.resolve(expandHome(inboxRaw)),
+    hosted,
+    hostedConfig: {
+      buildConcurrency: parseEnvInt(env.CF_DIARY_BUILD_CONCURRENCY, 2, 1, 16),
+      previewConcurrency: parseEnvInt(env.CF_DIARY_PREVIEW_CONCURRENCY, 4, 1, 32),
+      queueMax: parseEnvInt(env.CF_DIARY_QUEUE_MAX, 50, 1, 500),
+      rateLimitBuilds: parseEnvInt(env.CF_DIARY_RATE_LIMIT_BUILDS, 5, 1, 1000),
+      rateLimitWindowSec: parseEnvInt(env.CF_DIARY_RATE_LIMIT_WINDOW_SEC, 600, 10, 86400),
+      rateLimitPreviews: parseEnvInt(env.CF_DIARY_RATE_LIMIT_PREVIEWS, 60, 5, 5000),
+      buildTtlMin: parseEnvInt(env.CF_DIARY_BUILD_TTL_MIN, 30, 1, 1440),
+      previewCacheMaxMb: parseEnvInt(env.CF_DIARY_PREVIEW_CACHE_MAX_MB, 256, 16, 4096),
+      previewCacheEntries: parseEnvInt(env.CF_DIARY_PREVIEW_CACHE_ENTRIES, 1500, 32, 20000),
+      trustProxy: parseEnvBool(env.CF_DIARY_TRUST_PROXY),
+    },
     llmEnabled: false,
     llm: {
       mode: "pi",
@@ -130,11 +174,18 @@ export function parseStudioCliArgs(
   };
 
   let inboxExplicit = false;
+  let hostExplicit = Boolean(env.HOST?.trim());
   try {
     for (let i = 0; i < argv.length; i++) {
       const arg = argv[i]!;
       if (arg === "-h" || arg === "--help") {
         cfg.help = true;
+      } else if (arg === "--hosted") {
+        cfg.hosted = true;
+        if (!hostExplicit) cfg.host = "0.0.0.0";
+      } else if (arg === "--host") {
+        cfg.host = nextVal(i++, arg).trim();
+        hostExplicit = true;
       } else if (arg === "--enable-llm") {
         cfg.llmEnabled = true;
       } else if (arg === "--disable-llm") {
@@ -143,6 +194,18 @@ export function parseStudioCliArgs(
         const p = Number(nextVal(i++, arg));
         if (!Number.isInteger(p) || p < 0 || p > 65535) throw new Error(`Invalid --port: ${p}`);
         cfg.port = p;
+      } else if (arg === "--build-concurrency") {
+        const n = Number(nextVal(i++, arg));
+        if (!Number.isInteger(n) || n < 1 || n > 16) throw new Error(`Invalid --build-concurrency: ${n} (1..16)`);
+        cfg.hostedConfig.buildConcurrency = n;
+      } else if (arg === "--preview-concurrency") {
+        const n = Number(nextVal(i++, arg));
+        if (!Number.isInteger(n) || n < 1 || n > 32) throw new Error(`Invalid --preview-concurrency: ${n} (1..32)`);
+        cfg.hostedConfig.previewConcurrency = n;
+      } else if (arg === "--queue-max") {
+        const n = Number(nextVal(i++, arg));
+        if (!Number.isInteger(n) || n < 1 || n > 500) throw new Error(`Invalid --queue-max: ${n} (1..500)`);
+        cfg.hostedConfig.queueMax = n;
       } else if (arg === "--data-dir") {
         cfg.dataDir = path.resolve(expandHome(nextVal(i++, arg)));
         if (!inboxExplicit) cfg.inboxDir = cfg.dataDir;
@@ -186,6 +249,10 @@ export function parseStudioCliArgs(
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
+  if (cfg.hosted && cfg.llmEnabled) {
+    return { ok: false, error: "--enable-llm cannot be used together with --hosted (LLM features are disabled in hosted mode)" };
+  }
+
   if (cfg.llmEnabled) {
     const check = validateLlmConfig(cfg.llm);
     if (!check.ok) return { ok: false, error: check.errors.join("; ") };
@@ -201,10 +268,15 @@ Usage:
   bun run web/server.ts [options]
 
 Options:
-  --port <port>              HTTP port on 127.0.0.1 (default: 4270 or PORT env)
+  --host <addr>              Bind address (default: 127.0.0.1, or 0.0.0.0 with --hosted / HOST env)
+  --port <port>              HTTP port (default: 4270 or PORT env)
+  --hosted                   Multi-user stateless hosted mode (browser-only configs/history, build queue, rate limits, preview cache; LLM disabled)
+  --build-concurrency <N>    Max parallel PDF builds in hosted mode (default: 2 or CF_DIARY_BUILD_CONCURRENCY)
+  --preview-concurrency <N>  Max parallel preview renders in hosted mode (default: 4 or CF_DIARY_PREVIEW_CONCURRENCY)
+  --queue-max <N>            Max waiting builds in hosted waitlist (default: 50 or CF_DIARY_QUEUE_MAX)
   --data-dir <dir>           User data home (default: ~/.local/cf-diary or CF_DIARY_HOME; pass '.' for repo dev)
   --inbox-dir <dir>          Offline request inbox dir (default: <data-dir>)
-  --enable-llm               Enable LLM Page Studio execution (OFF by default)
+  --enable-llm               Enable LLM Page Studio execution (OFF by default; forbidden with --hosted)
   --disable-llm              Explicitly disable LLM execution (save requests to inbox only)
   --llm-mode <pi|gateway>    Runner backend (default: pi; requires --enable-llm to run)
   --llm-model <model>        Model ID (e.g. ai-gw-anthropic-1m/anthropic/claude-sonnet-5-5 or openai/gpt-5.4)

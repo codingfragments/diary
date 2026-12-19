@@ -230,14 +230,16 @@ async function cmdStudio(appRoot: string, args: string[]) {
   }
   const app = createApp(appRoot, parsed.config);
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: parsed.config.host,
     port: parsed.config.port,
-    fetch: app.handleRequest,
+    fetch: (req, srv) => app.handleRequest(req, srv),
   });
-  const modeSummary = parsed.config.llmEnabled
-    ? `LLM ENABLED (mode=${parsed.config.llm.mode}, model=${parsed.config.llm.model || "default"}, thinking=${parsed.config.llm.thinking})`
-    : `LLM DISABLED (inbox: ${path.join(parsed.config.inboxDir, "requests")})`;
-  console.log(`cf-diary Studio running at http://127.0.0.1:${server.port} — dataDir=${parsed.config.dataDir} — ${modeSummary}`);
+  const modeSummary = parsed.config.hosted
+    ? `HOSTED MODE (buildConcurrency=${parsed.config.hostedConfig.buildConcurrency}, previewConcurrency=${parsed.config.hostedConfig.previewConcurrency}, queueMax=${parsed.config.hostedConfig.queueMax}, ttl=${parsed.config.hostedConfig.buildTtlMin}m)`
+    : parsed.config.llmEnabled
+      ? `LLM ENABLED (mode=${parsed.config.llm.mode}, model=${parsed.config.llm.model || "default"}, thinking=${parsed.config.llm.thinking})`
+      : `LLM DISABLED (inbox: ${path.join(parsed.config.inboxDir, "requests")})`;
+  console.log(`cf-diary Studio running at http://${parsed.config.host}:${server.port} — dataDir=${parsed.config.dataDir} — ${modeSummary}`);
 }
 
 function parseCliListSel(raw: string | null, defaultVal: "all" | "none"): string[] | "all" | "none" {

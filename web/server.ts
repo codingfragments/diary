@@ -83,6 +83,13 @@ import {
   type ConflictPolicy,
 } from "./bundle.ts";
 import {
+  BoundedBuildQueue,
+  ConcurrencySemaphore,
+  SlidingWindowRateLimiter,
+  extractClientIp,
+} from "./queue.ts";
+import { PreviewCache, computePreviewCacheKey } from "./preview-cache.ts";
+import {
   SAFE_NAME_RE,
   deleteNamedConfig,
   deleteOrResetProfile,
@@ -184,7 +191,7 @@ interface RequestSnapshot {
 }
 
 interface RunEvent {
-  type: "progress" | "log" | "done" | "error";
+  type: "queue" | "progress" | "log" | "done" | "error";
   ts: string;
   pct?: number;
   stage?: string;
@@ -359,6 +366,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
   const cli: StudioCliConfig = {
     ...baseCli,
     ...cliOverride,
+    hostedConfig: {
+      ...baseCli.hostedConfig,
+      ...(cliOverride?.hostedConfig ?? {}),
+    },
     llm: {
       ...baseCli.llm,
       ...(cliOverride?.llm ?? {}),
@@ -367,6 +378,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       ...(cliOverride?.cliLlmOverrides ?? (cliOverride?.llm ? cliOverride.llm : {})),
     },
   };
+  if (cli.hosted) {
+    // Hard invariant: LLM features are strictly disabled in hosted mode
+    cli.llmEnabled = false;
+  }
 
   const dataPaths = resolveDataHomePaths(repoRoot, cli.dataDir);
   const publicDir = path.resolve(repoRoot, "web", "public");
@@ -380,6 +395,56 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
   const inboxRequestsDir = path.join(cli.inboxDir, "requests");
 
   const withStoreLock = createKeyedMutex();
+
+  // Hosted multi-user infrastructure: bounded build queue, preview semaphore, rate limiters,
+  // heavy preview cache (L1 LRU + L2 disk + singleflight), capability tokens, and TTL reaper.
+  const hc = cli.hostedConfig;
+  const buildQueue = new BoundedBuildQueue({
+    maxConcurrency: hc.buildConcurrency,
+    maxQueueLength: hc.queueMax,
+    maxActivePerClient: 1,
+  });
+  const previewSemaphore = new ConcurrencySemaphore(hc.previewConcurrency);
+  const buildRateLimiter = new SlidingWindowRateLimiter(hc.rateLimitBuilds, hc.rateLimitWindowSec * 1000);
+  const previewRateLimiter = new SlidingWindowRateLimiter(hc.rateLimitPreviews, 60_000);
+  const previewCache = new PreviewCache({
+    maxEntries: hc.previewCacheEntries,
+    maxBytes: hc.previewCacheMaxMb * 1024 * 1024,
+    diskDir: cli.hosted ? path.join(tmpDir, "preview-cache") : null,
+  });
+  const cacheVersion = `v0.2.0-${crypto.createHash("sha1").update(repoRoot).digest("hex").slice(0, 8)}`;
+  const runTokens = new Map<string, string>();
+  const buildTokens = new Map<string, { token: string; expiresAt: number }>();
+
+  let reaperTimer: ReturnType<typeof setInterval> | null = null;
+  if (cli.hosted) {
+    reaperTimer = setInterval(async () => {
+      const now = Date.now();
+      for (const [bid, meta] of buildTokens) {
+        if (meta.expiresAt <= now) {
+          buildTokens.delete(bid);
+          await rm(path.join(buildsDir, bid), { recursive: true, force: true }).catch(() => undefined);
+        }
+      }
+      // Also sweep any old build directories left on disk beyond TTL
+      try {
+        const ttlMs = hc.buildTtlMin * 60_000;
+        const dirs = await readdir(buildsDir);
+        for (const d of dirs) {
+          if (!STUDIO_BUILD_ID_RE.test(d)) continue;
+          const full = path.join(buildsDir, d);
+          const st = await stat(full).catch(() => null);
+          if (st && now - st.mtimeMs > ttlMs) {
+            buildTokens.delete(d);
+            await rm(full, { recursive: true, force: true }).catch(() => undefined);
+          }
+        }
+      } catch {
+        // ignore if buildsDir doesn't exist yet
+      }
+    }, 60_000);
+    if (typeof (reaperTimer as any)?.unref === "function") (reaperTimer as any).unref();
+  }
 
   let workspaceBusy = false;
   let activeLlmRequestId: string | null = null;
@@ -733,12 +798,13 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     profile: string,
     pageType: string,
     cfgOverride?: PlannerConfig,
+    extraProfiles?: Record<string, string>,
   ): Promise<{ ok: true; pngBytes: Uint8Array } | { ok: false; error: string }> {
     await ensureStudioDirs();
     const token = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
     const pdfOut = path.join(tmpDir, `prev-${token}.pdf`);
     const pngPrefix = path.join(tmpDir, `prev-${token}`);
-    const activeName = await resolveActiveConfigName();
+    const activeName = cli.hosted ? "2027" : await resolveActiveConfigName();
     const fontFlags = await typstFontFlags();
 
     try {
@@ -770,6 +836,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             60_000,
           ),
         extraCfg,
+        cli.hosted || extraProfiles
+          ? { immutableSymlink: cli.hosted, extraProfiles }
+          : undefined,
       );
       if (comp.exitCode !== 0) {
         return { ok: false, error: comp.stderr || comp.stdout || "Typst compile failed" };
@@ -906,8 +975,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     onProgress?: (pct: number, stage: string, line?: string) => void,
     signal?: AbortSignal,
     onBeginFinalize?: () => void,
+    extraProfiles?: Record<string, string>,
+    downloadToken?: string,
   ): Promise<{ ok: true; build: BuildRecord } | { ok: false; status: number; error: string; log?: string }> {
-    const { manifest: craftedManifest, ctx: craftedCtx } = await getCraftedContext();
+    const { manifest: craftedManifest, ctx: craftedCtx } = cli.hosted
+      ? { manifest: { schemaVersion: 1 as const, items: [] }, ctx: undefined }
+      : await getCraftedContext();
     const isTplExport = mode === "templates" || mode === "templates-all";
     const tplSlugs = mode === "templates-all"
       ? mergedTemplateCatalog(craftedManifest).map((t) => t.slug)
@@ -1185,6 +1258,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         return null;
       },
       { relPath: cfgRel, content: buildCfgYaml },
+      cli.hosted || extraProfiles
+        ? { immutableSymlink: cli.hosted, extraProfiles }
+        : undefined,
     );
     if (buildLoopErr) return buildLoopErr;
 
@@ -1248,6 +1324,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       kind: "json",
     });
 
+    const finalArtifacts = downloadToken
+      ? artifacts.map((a) => ({ ...a, url: `${a.url}?token=${encodeURIComponent(downloadToken)}` }))
+      : artifacts;
+
     const record: BuildRecord = {
       id: buildId,
       createdAt: new Date().toISOString(),
@@ -1257,21 +1337,108 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       parityOk,
       linkCounts,
       durationMs: Date.now() - started,
-      artifacts,
+      artifacts: finalArtifacts,
       log: logs.join("\n"),
     };
     await atomicWrite(path.join(bdir, "meta.json"), JSON.stringify(record, null, 2));
+    if (downloadToken) {
+      buildTokens.set(buildId, { token: downloadToken, expiresAt: Date.now() + hc.buildTtlMin * 60_000 });
+    }
     onProgress?.(100, `Build complete (${record.pageCount} pages, parity OK)`, `Done in ${(record.durationMs / 1000).toFixed(1)}s — ${record.pageCount} pages ready.`);
     return { ok: true, build: record };
   }
 
-  async function handleRequest(req: Request): Promise<Response> {
+  async function loadBuiltinHostedDefaults() {
+    const builtinCfgRaw = await readFile(path.join(dataPaths.appRoot, "config", "2027.yaml"), "utf8");
+    const config = normalizeConfig(Bun.YAML.parse(builtinCfgRaw));
+    const profDir = path.join(dataPaths.appRoot, "profiles");
+    const pFiles = (await readdir(profDir)).filter((f) => f.endsWith(".yaml")).sort();
+    const profileList = [];
+    const profilesMap: Record<string, Record<string, any>> = {};
+    for (const f of pFiles) {
+      const slug = f.replace(/\.yaml$/, "");
+      const prof = Bun.YAML.parse(await readFile(path.join(profDir, f), "utf8")) as Record<string, any>;
+      profilesMap[slug] = prof;
+      profileList.push({ name: slug, device: String(prof.device || slug), color: Boolean(prof.color), source: "builtin" as const, profile: prof });
+    }
+    return { config, profileList, profilesMap };
+  }
+
+  function isHostedBlockedRoute(method: string, pathname: string): boolean {
+    if (!pathname.startsWith("/api/")) return false;
+    if (pathname === "/api/state" && method === "GET") return false;
+    if (pathname === "/api/preview" && method === "POST") return false;
+    if ((pathname === "/api/build" || pathname === "/api/build/start") && method === "POST") return false;
+    if (/^\/api\/runs\/[^/]+\/events$/.test(pathname) && method === "GET") return false;
+    if (/^\/api\/runs\/[^/]+\/cancel$/.test(pathname) && method === "POST") return false;
+    if (/^\/api\/builds\/[^/]+\/[^/]+$/.test(pathname) && method === "GET") return false;
+    // All other /api/* routes (LLM, annotations, crafted, server configs/profiles, feedback, builds list/delete, templates-overrides, bundle) are disabled in hosted mode
+    return true;
+  }
+
+  async function handleRequest(req: Request, serverRef?: { requestIP?: (r: Request) => { address: string } | null }): Promise<Response> {
     const url = new URL(req.url);
     const pathname = url.pathname;
+    const peerIp = serverRef?.requestIP?.(req)?.address || "local";
+    const clientIp = extractClientIp(req, hc.trustProxy, peerIp);
 
     try {
+      // ---------- HEALTHCHECK (DOCKER / K8S) ----------
+      if (req.method === "GET" && pathname === "/healthz") {
+        return jsonRes({
+          ok: true,
+          hosted: cli.hosted,
+          queue: buildQueue.getStats(),
+          previews: previewSemaphore.getStats(),
+          cache: previewCache.getStats(),
+        });
+      }
+
+      if (cli.hosted && isHostedBlockedRoute(req.method, pathname)) {
+        return jsonRes({ error: "This feature is disabled in hosted multi-user mode." }, 403);
+      }
+
       // ---------- API: STATE ----------
       if (req.method === "GET" && pathname === "/api/state") {
+        if (cli.hosted) {
+          const { config, profileList, profilesMap } = await loadBuiltinHostedDefaults();
+          return jsonRes({
+            activeConfig: "2027",
+            configNames: ["2027"],
+            config,
+            profiles: profilesMap,
+            profileList,
+            templateOverrides: [],
+            templateVersions: [],
+            crafted: [],
+            breakdown: computePageBreakdown(config),
+            pageCatalog: PAGE_CATALOG,
+            templateCatalog: TEMPLATE_CATALOG.map((t) => ({ ...t, crafted: false })),
+            builds: [],
+            requests: [],
+            feedback: [],
+            studio: {
+              hosted: true,
+              dataDir: "browser-local",
+              isRepoDataDir: false,
+              llmEnabled: false,
+              inboxDir: "",
+              llmConfig: null,
+              apiKeyPresent: false,
+              queue: buildQueue.getStats(),
+              limits: {
+                buildConcurrency: hc.buildConcurrency,
+                previewConcurrency: hc.previewConcurrency,
+                queueMax: hc.queueMax,
+                rateLimitBuilds: hc.rateLimitBuilds,
+                rateLimitWindowSec: hc.rateLimitWindowSec,
+                buildTtlMin: hc.buildTtlMin,
+              },
+            },
+            locks: { buildBusy: false, llmBusy: false },
+          });
+        }
+
         await ensureStudioDirs();
         const [activeCfg, configNames, profileList, builds, requests, feedback, templateOverrides, tplVersions, craftedRes] = await Promise.all([
           resolveActiveConfigName(),
@@ -2140,6 +2307,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         if (!SAFE_ID_RE.test(runId)) return jsonRes({ error: "Invalid run id" }, 400);
         const run = runs.get(runId);
         if (!run) return jsonRes({ error: "Run not found" }, 404);
+        if (cli.hosted) {
+          const tok = url.searchParams.get("token") || "";
+          if (!tok || runTokens.get(runId) !== tok) return jsonRes({ error: "Forbidden" }, 403);
+        }
 
         const encoder = new TextEncoder();
         let unsub: (() => void) | null = null;
@@ -2192,6 +2363,13 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         if (!SAFE_ID_RE.test(runId)) return jsonRes({ error: "Invalid run id" }, 400);
         const run = runs.get(runId);
         if (!run) return jsonRes({ error: "Run not found" }, 404);
+        if (cli.hosted) {
+          const tok = url.searchParams.get("token") || "";
+          if (!tok || runTokens.get(runId) !== tok) return jsonRes({ error: "Forbidden" }, 403);
+          if (buildQueue.cancel(runId)) {
+            return jsonRes({ ok: true, cancelling: true });
+          }
+        }
         if (run.done || run.finalizing) {
           return jsonRes({ ok: false, cancelling: false, error: "Run is already finalizing or completed" }, 409);
         }
@@ -2346,12 +2524,41 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
       // ---------- API: LIVE SINGLE-PAGE PREVIEW ----------
       if (req.method === "POST" && pathname === "/api/preview") {
-        const body = (await req.json()) as { profile?: string; pageType?: string; config?: unknown };
+        if (cli.hosted) {
+          const rl = previewRateLimiter.check(clientIp);
+          if (!rl.allowed) {
+            return new Response(JSON.stringify({ error: `Too many preview requests. Retry in ${rl.retryAfterSec}s.` }), {
+              status: 429,
+              headers: {
+                "Content-Type": "application/json; charset=utf-8",
+                "Retry-After": String(rl.retryAfterSec),
+              },
+            });
+          }
+        }
+
+        const body = (await req.json()) as {
+          profile?: string;
+          profileData?: Record<string, unknown>;
+          pageType?: string;
+          config?: unknown;
+        };
         const profile = body.profile ?? "rmpro";
         const pageType = body.pageType ?? "day-weekday";
-        if (!(await isKnownProfile(profile))) return jsonRes({ error: "Invalid profile" }, 400);
 
-        const { ctx: craftedCtx } = await getCraftedContext();
+        let extraProfiles: Record<string, string> | undefined;
+        let validatedProfData: Record<string, unknown> | null = null;
+        if (body.profileData && typeof body.profileData === "object") {
+          if (!isValidSlug(profile)) return jsonRes({ error: "Invalid profile slug" }, 400);
+          const pChk = validateProfile(body.profileData);
+          if (!pChk.ok) return jsonRes({ error: "Invalid profileData", errors: pChk.errors }, 400);
+          validatedProfData = pChk.profile;
+          extraProfiles = { [profile]: Bun.YAML.stringify(pChk.profile, null, 2) };
+        } else if (!(await isKnownProfile(profile))) {
+          return jsonRes({ error: "Invalid profile" }, 400);
+        }
+
+        const { ctx: craftedCtx } = cli.hosted ? { ctx: undefined } : await getCraftedContext();
         let cfgToUse: PlannerConfig;
         let cfgOverride: PlannerConfig | undefined;
         if (body.config !== undefined) {
@@ -2359,6 +2566,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           if (!check.ok) return jsonRes({ error: "Invalid config for preview", errors: check.errors }, 400);
           cfgToUse = check.config;
           cfgOverride = check.config;
+        } else if (cli.hosted) {
+          cfgToUse = (await loadBuiltinHostedDefaults()).config;
+          cfgOverride = cfgToUse;
         } else {
           cfgToUse = await loadConfig();
         }
@@ -2367,7 +2577,37 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           return jsonRes({ error: `Invalid pageType: ${pageType}` }, 400);
         }
 
-        const rendered = await renderSinglePagePng(profile, pageType, cfgOverride);
+        if (cli.hosted) {
+          const cacheKey = computePreviewCacheKey({
+            cacheVersion,
+            profileName: profile,
+            profileData: validatedProfData,
+            pageType,
+            config: cfgToUse,
+          });
+          const etag = `"${cacheKey.slice(0, 20)}"`;
+          if (req.headers.get("if-none-match") === etag) {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: etag, "Cache-Control": "private, max-age=3600", "X-Preview-Cache": "HIT-304" },
+            });
+          }
+          const res = await previewCache.getOrRender(cacheKey, () =>
+            previewSemaphore.run(() => renderSinglePagePng(profile, pageType, cfgOverride, extraProfiles)),
+          );
+          if (!res.ok) return jsonRes({ error: res.error }, 500);
+          return new Response(res.pngBytes, {
+            status: 200,
+            headers: {
+              "Content-Type": "image/png",
+              ETag: etag,
+              "Cache-Control": "private, max-age=3600",
+              "X-Preview-Cache": res.cacheStatus,
+            },
+          });
+        }
+
+        const rendered = await renderSinglePagePng(profile, pageType, cfgOverride, extraProfiles);
         if (!rendered.ok) return jsonRes({ error: rendered.error }, 500);
         return new Response(rendered.pngBytes, {
           status: 200,
@@ -2378,13 +2618,147 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         });
       }
 
-      // ---------- API: BUILD (SYNCHRONOUS) & BUILD/START (ASYNC SSE) ----------
+      // ---------- API: BUILD (SYNCHRONOUS) & BUILD/START (ASYNC SSE / HOSTED QUEUE) ----------
       if (req.method === "POST" && (pathname === "/api/build" || pathname === "/api/build/start")) {
+        const isAsync = pathname === "/api/build/start";
+
+        // ---- HOSTED MULTI-USER QUEUED BUILD PATH ----
+        if (cli.hosted) {
+          const rl = buildRateLimiter.check(clientIp);
+          if (!rl.allowed) {
+            return new Response(
+              JSON.stringify({
+                error: `Rate limit reached (max ${hc.rateLimitBuilds} builds per ${Math.round(hc.rateLimitWindowSec / 60)} min). Retry in ${rl.retryAfterSec}s.`,
+              }),
+              {
+                status: 429,
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Retry-After": String(rl.retryAfterSec),
+                },
+              },
+            );
+          }
+
+          const body = (await req.json()) as {
+            mode?: "full" | "sampler" | "templates" | "templates-all";
+            profiles?: string[];
+            profilesData?: Record<string, Record<string, unknown>>;
+            config?: unknown;
+          };
+          const mode: "full" | "sampler" | "templates" | "templates-all" =
+            body.mode === "sampler"
+              ? "sampler"
+              : body.mode === "templates"
+                ? "templates"
+                : body.mode === "templates-all"
+                  ? "templates-all"
+                  : "full";
+          const defaults = await loadBuiltinHostedDefaults();
+          const builtinNames = new Set(defaults.profileList.map((p) => p.name));
+          const extraProfiles: Record<string, string> = {};
+          if (body.profilesData && typeof body.profilesData === "object") {
+            for (const [slug, pdata] of Object.entries(body.profilesData)) {
+              if (!isValidSlug(slug)) continue;
+              const pChk = validateProfile(pdata);
+              if (!pChk.ok) return jsonRes({ error: `Invalid profile '${slug}'`, errors: pChk.errors }, 400);
+              extraProfiles[slug] = Bun.YAML.stringify(pChk.profile, null, 2);
+            }
+          }
+          const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
+          const profiles = [...new Set(requestedProfiles)].filter((p) => builtinNames.has(p) || p in extraProfiles);
+          if (profiles.length === 0) return jsonRes({ error: "Select at least one valid profile" }, 400);
+
+          let cfgToUse: PlannerConfig;
+          if (body.config !== undefined) {
+            const check = validateConfig(body.config);
+            if (!check.ok) return jsonRes({ error: "Invalid config", errors: check.errors }, 400);
+            cfgToUse = check.config;
+          } else {
+            cfgToUse = defaults.config;
+          }
+
+          if (!isAsync) {
+            return jsonRes({ error: "Use POST /api/build/start in hosted mode so waitlist progress can stream" }, 400);
+          }
+
+          const run = createLiveRun("build");
+          const capToken = crypto.randomBytes(32).toString("hex");
+          runTokens.set(run.id, capToken);
+
+          const enq = buildQueue.enqueue({
+            id: run.id,
+            clientKey: clientIp,
+            mode,
+            onQueueUpdate: (upd) => {
+              if (upd.position > 0) {
+                emitRunEvent(run, {
+                  type: "queue",
+                  pct: 0,
+                  stage: `Waiting in queue: position #${upd.position} of ${upd.queueLength} (~${upd.estimatedWaitSec}s)`,
+                  payload: upd,
+                });
+              } else {
+                emitRunEvent(run, {
+                  type: "queue",
+                  pct: 2,
+                  stage: "Starting build worker...",
+                  payload: upd,
+                });
+              }
+            },
+            onCancelQueued: () => {
+              emitRunEvent(run, { type: "error", error: "Removed from build queue" });
+            },
+            onAbortActive: () => {
+              if (!run.finalizing) run.abortController.abort();
+            },
+            execute: async () => {
+              let terminalEvent: Omit<RunEvent, "ts"> = { type: "error", error: "Build ended unexpectedly" };
+              try {
+                const res = await executePdfBuild(
+                  mode,
+                  profiles,
+                  cfgToUse,
+                  (pct, stage, line) => {
+                    emitRunEvent(run, { type: "progress", pct, stage });
+                    if (line) emitRunEvent(run, { type: "log", line });
+                  },
+                  run.abortController.signal,
+                  () => {
+                    run.finalizing = true;
+                  },
+                  Object.keys(extraProfiles).length > 0 ? extraProfiles : undefined,
+                  capToken,
+                );
+                terminalEvent = !res.ok
+                  ? { type: "error", error: res.error, line: res.log }
+                  : {
+                      type: "done",
+                      pct: 100,
+                      stage: "Build complete",
+                      payload: { build: res.build, ttlMin: hc.buildTtlMin },
+                    };
+              } catch (err) {
+                terminalEvent = { type: "error", error: err instanceof Error ? err.message : String(err) };
+              }
+              emitRunEvent(run, terminalEvent);
+            },
+          });
+
+          if (!enq.ok) {
+            runs.delete(run.id);
+            runTokens.delete(run.id);
+            return jsonRes({ error: enq.error, reason: enq.reason }, enq.statusCode);
+          }
+
+          return jsonRes({ ok: true, runId: run.id, token: capToken, queue: enq.status }, 202);
+        }
+
         if (buildBusy || workspaceBusy) {
           return jsonRes({ error: "Another build or workspace edit is already running" }, 409);
         }
         buildBusy = true;
-        const isAsync = pathname === "/api/build/start";
         let handedOff = false;
         try {
           const body = (await req.json()) as {
@@ -2464,6 +2838,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const filename = dlMatch[2]!;
         if (!SAFE_ID_RE.test(buildId) || !SAFE_FILE_RE.test(filename)) {
           return jsonRes({ error: "Invalid artifact identifier" }, 400);
+        }
+        if (cli.hosted) {
+          const tok = url.searchParams.get("token") || "";
+          const meta = buildTokens.get(buildId);
+          if (!meta || meta.token !== tok) return jsonRes({ error: "Forbidden" }, 403);
+          if (meta.expiresAt <= Date.now()) {
+            buildTokens.delete(buildId);
+            return jsonRes({ error: "Build artifact expired" }, 410);
+          }
         }
         const target = path.resolve(buildsDir, buildId, filename);
         if (!target.startsWith(path.resolve(buildsDir, buildId) + path.sep)) {
@@ -3258,7 +3641,14 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     }
   }
 
-  return { handleRequest, cli };
+  function shutdown() {
+    if (reaperTimer) {
+      clearInterval(reaperTimer);
+      reaperTimer = null;
+    }
+  }
+
+  return { handleRequest, cli, shutdown, previewCache, buildQueue };
 }
 
 if (import.meta.main) {
@@ -3275,12 +3665,14 @@ if (import.meta.main) {
   const repoRoot = path.resolve(import.meta.dir, "..");
   const app = createApp(repoRoot, parsed.config);
   const server = Bun.serve({
-    hostname: "127.0.0.1",
+    hostname: parsed.config.host,
     port: parsed.config.port,
-    fetch: app.handleRequest,
+    fetch: (req, srv) => app.handleRequest(req, srv),
   });
-  const modeSummary = parsed.config.llmEnabled
-    ? `LLM ENABLED (mode=${parsed.config.llm.mode}, model=${parsed.config.llm.model || "default"}, thinking=${parsed.config.llm.thinking})`
-    : `LLM DISABLED (requests saved to ${path.join(parsed.config.inboxDir, "requests")})`;
-  console.log(`Diary 2027 Studio running at http://127.0.0.1:${server.port} — ${modeSummary}`);
+  const modeSummary = parsed.config.hosted
+    ? `HOSTED MODE (buildConcurrency=${parsed.config.hostedConfig.buildConcurrency}, queueMax=${parsed.config.hostedConfig.queueMax})`
+    : parsed.config.llmEnabled
+      ? `LLM ENABLED (mode=${parsed.config.llm.mode}, model=${parsed.config.llm.model || "default"}, thinking=${parsed.config.llm.thinking})`
+      : `LLM DISABLED (requests saved to ${path.join(parsed.config.inboxDir, "requests")})`;
+  console.log(`Diary 2027 Studio running at http://${parsed.config.host}:${server.port} — ${modeSummary}`);
 }
