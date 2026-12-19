@@ -83,6 +83,7 @@ cf-diary build --config 2027 --profile manta,rmpro --mode full --out ~/Desktop/d
 | [`docs/TUTORIAL.md`](docs/TUTORIAL.md) | Hands-on step-by-step walkthrough from install to tablet PDF, custom profiles, visual annotations, and LLM crafting |
 | [`docs/MANUAL.md`](docs/MANUAL.md) | Complete user manual: CLI reference, User Data Home layout, every Studio tab and feature, deep URLs, adaptive nav, and troubleshooting |
 | [`docs/LLM_MODE.md`](docs/LLM_MODE.md) | Deep dive into `--enable-llm`: `pi` vs Direct AI Gateway HTTP dependencies, auth, all flags & env vars, precedence, crafting & annotation workflows |
+| [`docs/HOSTING.md`](docs/HOSTING.md) | Hosted multi-user Docker mode: browser-only storage, build waitlist queue, rate limits, heavy preview cache, and container deployment |
 | [`docs/PIPELINE.md`](docs/PIPELINE.md) | Generation pipeline & Typst architecture: why Typst was chosen, ephemeral overlays, module map, parity checks, and safe-zone audits |
 | [`docs/SETUP.md`](docs/SETUP.md) | Technical specification: exact page geometry, safe zones, page templates, label scheme, and device profiles |
 | [`docs/PLAN.md`](docs/PLAN.md) | Project roadmap, phases, and verification checklist |

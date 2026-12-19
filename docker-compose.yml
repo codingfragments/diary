@@ -1,0 +1,32 @@
+services:
+  diary-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cf-diary-hosted:latest
+    ports:
+      - "4270:4270"
+    environment:
+      CF_DIARY_HOSTED: "1"
+      HOST: "0.0.0.0"
+      PORT: "4270"
+      CF_DIARY_BUILD_CONCURRENCY: "2"
+      CF_DIARY_PREVIEW_CONCURRENCY: "4"
+      CF_DIARY_QUEUE_MAX: "50"
+      CF_DIARY_RATE_LIMIT_BUILDS: "5"
+      CF_DIARY_RATE_LIMIT_WINDOW_SEC: "600"
+      CF_DIARY_RATE_LIMIT_PREVIEWS: "60"
+      CF_DIARY_BUILD_TTL_MIN: "30"
+      CF_DIARY_PREVIEW_CACHE_MAX_MB: "256"
+      CF_DIARY_TRUST_PROXY: "0"
+    volumes:
+      - diary_cache:/var/cache/cf-diary
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+
+volumes:
+  diary_cache:

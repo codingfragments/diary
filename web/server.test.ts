@@ -31,6 +31,8 @@ import {
 } from "./crafted.ts";
 import { computeUnifiedDiff, formatDiffStat } from "./diff-utils.ts";
 import { createZipArchive, readZipArchive } from "./bundle.ts";
+import { BoundedBuildQueue, SlidingWindowRateLimiter } from "./queue.ts";
+import { PreviewCache, computePreviewCacheKey } from "./preview-cache.ts";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
 
@@ -2733,6 +2735,276 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
     } finally {
       await rm(homeA, { recursive: true, force: true });
       await rm(homeB, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview cache, lockdown)", () => {
+  test("CLI rejects --hosted + --enable-llm and parses hosted env/flags", () => {
+    const conflict = parseStudioCliArgs(["--hosted", "--enable-llm"]);
+    expect(conflict.ok).toBe(false);
+
+    const parsed = parseStudioCliArgs(["--hosted", "--build-concurrency", "3", "--preview-concurrency", "6", "--queue-max", "25"]);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.config.hosted).toBe(true);
+      expect(parsed.config.host).toBe("0.0.0.0");
+      expect(parsed.config.llmEnabled).toBe(false);
+      expect(parsed.config.hostedConfig.buildConcurrency).toBe(3);
+      expect(parsed.config.hostedConfig.previewConcurrency).toBe(6);
+      expect(parsed.config.hostedConfig.queueMax).toBe(25);
+    }
+  });
+
+  test("BoundedBuildQueue tracks FIFO waitlist positions, live updates on cancel, per-client cap & queue-full 503", async () => {
+    const q = new BoundedBuildQueue({ maxConcurrency: 1, maxQueueLength: 2, maxActivePerClient: 1 });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+    const posUpdates3: number[] = [];
+    let cancelled2 = false;
+
+    const e1 = q.enqueue({
+      id: "j1",
+      clientKey: "1.1.1.1",
+      mode: "sampler",
+      onQueueUpdate: () => {},
+      execute: () => firstGate,
+      onCancelQueued: () => {},
+      onAbortActive: () => {},
+    });
+    expect(e1.ok && e1.status.position === 0).toBe(true);
+
+    // Same IP rejected while active
+    const dup = q.enqueue({
+      id: "j1b",
+      clientKey: "1.1.1.1",
+      mode: "sampler",
+      onQueueUpdate: () => {},
+      execute: async () => {},
+      onCancelQueued: () => {},
+      onAbortActive: () => {},
+    });
+    expect(!dup.ok && dup.statusCode === 429).toBe(true);
+
+    const e2 = q.enqueue({
+      id: "j2",
+      clientKey: "2.2.2.2",
+      mode: "sampler",
+      onQueueUpdate: () => {},
+      execute: async () => {},
+      onCancelQueued: () => { cancelled2 = true; },
+      onAbortActive: () => {},
+    });
+    expect(e2.ok && e2.status.position === 1).toBe(true);
+
+    let done3!: () => void;
+    const p3Done = new Promise<void>((r) => { done3 = r; });
+    const e3 = q.enqueue({
+      id: "j3",
+      clientKey: "3.3.3.3",
+      mode: "sampler",
+      onQueueUpdate: (u) => posUpdates3.push(u.position),
+      execute: async () => { done3(); },
+      onCancelQueued: () => {},
+      onAbortActive: () => {},
+    });
+    expect(e3.ok && e3.status.position === 2).toBe(true);
+
+    // Queue full (maxQueueLength = 2) -> 503
+    const e4 = q.enqueue({
+      id: "j4",
+      clientKey: "4.4.4.4",
+      mode: "sampler",
+      onQueueUpdate: () => {},
+      execute: async () => {},
+      onCancelQueued: () => {},
+      onAbortActive: () => {},
+    });
+    expect(!e4.ok && e4.statusCode === 503).toBe(true);
+
+    // Cancel queued j2 -> j3 immediately shifts to position 1
+    expect(q.cancel("j2")).toBe(true);
+    expect(cancelled2).toBe(true);
+    expect(posUpdates3).toContain(1);
+
+    // Finish j1 -> j3 runs (position 0)
+    releaseFirst();
+    await p3Done;
+    expect(posUpdates3[posUpdates3.length - 1]).toBe(0);
+
+    // Rate limiter
+    const rl = new SlidingWindowRateLimiter(2, 60_000);
+    expect(rl.check("9.9.9.9").allowed).toBe(true);
+    expect(rl.check("9.9.9.9").allowed).toBe(true);
+    const blocked = rl.check("9.9.9.9");
+    expect(blocked.allowed).toBe(false);
+    if (!blocked.allowed) expect(blocked.retryAfterSec).toBeGreaterThanOrEqual(1);
+  });
+
+  test("PreviewCache normalizes relevant config slices and coalesces concurrent identical renders (singleflight)", async () => {
+    const cfg1 = normalizeConfig(Bun.YAML.parse(await readFile(path.join(SRC_REPO, "config", "2027.yaml"), "utf8")));
+    const cfg2 = structuredClone(cfg1);
+    cfg2.fixed_dates.push({ date: "2027-07-04", name: "Personal Birthday" });
+
+    // Headerless template key ignores personal fixed dates -> shared across users!
+    const k1 = computePreviewCacheKey({ cacheVersion: "v1", profileName: "rmpro", pageType: "tpl-bare:kanban", config: cfg1 });
+    const k2 = computePreviewCacheKey({ cacheVersion: "v1", profileName: "rmpro", pageType: "tpl-bare:kanban", config: cfg2 });
+    expect(k1).toBe(k2);
+
+    // Singleflight: 5 simultaneous requests invoke renderFn only ONCE
+    const cache = new PreviewCache({ maxEntries: 64, maxBytes: 16 * 1024 * 1024, diskDir: null });
+    let renderCalls = 0;
+    const pngSample = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        cache.getOrRender(k1, async () => {
+          renderCalls += 1;
+          await Bun.sleep(25);
+          return { ok: true, pngBytes: pngSample };
+        }),
+      ),
+    );
+    expect(renderCalls).toBe(1);
+    expect(results.every((r) => r.ok)).toBe(true);
+    expect(cache.getStats().coalesced).toBe(4);
+    expect(cache.getStats().misses).toBe(1);
+
+    // Next call is instant HIT-MEM
+    const hit = await cache.getOrRender(k1, async () => {
+      renderCalls += 1;
+      return { ok: true, pngBytes: pngSample };
+    });
+    expect(hit.ok && hit.cacheStatus === "HIT-MEM").toBe(true);
+    expect(renderCalls).toBe(1);
+  });
+
+  test("Hosted HTTP server locks down LLM/mutation routes, caches previews, rate-limits, queues multi-user builds & enforces download tokens", async () => {
+    const tmpHosted = await mkdtemp(path.join(os.tmpdir(), "diary-hosted-http-"));
+    const hostedApp = createApp(SRC_REPO, {
+      dataDir: tmpHosted,
+      hosted: true,
+      hostedConfig: {
+        buildConcurrency: 1,
+        previewConcurrency: 2,
+        queueMax: 10,
+        rateLimitBuilds: 5,
+        rateLimitWindowSec: 600,
+        rateLimitPreviews: 4,
+        buildTtlMin: 30,
+        previewCacheMaxMb: 64,
+        previewCacheEntries: 200,
+        trustProxy: true,
+      },
+    });
+    const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, s) => hostedApp.handleRequest(req, s) });
+    const u = `http://127.0.0.1:${srv.port}`;
+
+    try {
+      // 1. /healthz reports hosted mode + stats
+      const hz = await fetch(`${u}/healthz`);
+      expect(hz.status).toBe(200);
+      const hzData = (await hz.json()) as any;
+      expect(hzData.ok).toBe(true);
+      expect(hzData.hosted).toBe(true);
+
+      // 2. All LLM, annotation, crafted, server-config, feedback, bundle & global-builds routes are blocked (403)
+      for (const [method, p] of [
+        ["POST", "/api/requests"],
+        ["POST", "/api/annotations"],
+        ["POST", "/api/crafted/craft"],
+        ["PUT", "/api/config"],
+        ["GET", "/api/builds"],
+        ["POST", "/api/feedback"],
+        ["POST", "/api/bundle/export"],
+      ] as const) {
+        const r = await fetch(`${u}${p}`, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" ? undefined : "{}" });
+        expect(r.status).toBe(403);
+      }
+
+      // 3. Preview caching (MISS -> HIT-MEM -> 304 ETag -> 429 rate limit)
+      const p1 = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.1.0.1" },
+        body: JSON.stringify({ profile: "rmpro", pageType: "tpl-bare:kanban" }),
+      });
+      expect(p1.status).toBe(200);
+      expect(p1.headers.get("x-preview-cache")).toBe("MISS");
+      const etag = p1.headers.get("etag")!;
+      expect(etag).toBeTruthy();
+
+      const p2 = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.1.0.1" },
+        body: JSON.stringify({ profile: "rmpro", pageType: "tpl-bare:kanban" }),
+      });
+      expect(p2.status).toBe(200);
+      expect(p2.headers.get("x-preview-cache")).toBe("HIT-MEM");
+
+      const p3 = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.1.0.1", "If-None-Match": etag },
+        body: JSON.stringify({ profile: "rmpro", pageType: "tpl-bare:kanban" }),
+      });
+      expect(p3.status).toBe(304);
+
+      // 4th allowed, 5th hits rateLimitPreviews=4 -> 429 with Retry-After
+      expect((await fetch(`${u}/api/preview`, { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.1.0.1" }, body: JSON.stringify({ profile: "rmpro", pageType: "tpl-bare:kanban" }) })).status).toBe(200);
+      const p5 = await fetch(`${u}/api/preview`, { method: "POST", headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.1.0.1" }, body: JSON.stringify({ profile: "rmpro", pageType: "tpl-bare:kanban" }) });
+      expect(p5.status).toBe(429);
+      expect(Number(p5.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+      // 4. Two concurrent users queue builds (concurrency=1): User A starts (pos 0), User B waits (pos 1) -> both finish & tokens are isolated!
+      const bA = await fetch(`${u}/api/build/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.2.0.1" },
+        body: JSON.stringify({ mode: "sampler", profiles: ["rmpro"] }),
+      });
+      expect(bA.status).toBe(202);
+      const dataA = (await bA.json()) as any;
+      expect(dataA.queue.position).toBe(0);
+      expect(dataA.token).toBeTruthy();
+
+      const bB = await fetch(`${u}/api/build/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.2.0.2" },
+        body: JSON.stringify({ mode: "sampler", profiles: ["manta"] }),
+      });
+      expect(bB.status).toBe(202);
+      const dataB = (await bB.json()) as any;
+      expect(dataB.queue.position).toBe(1);
+
+      // SSE without token is rejected (403)
+      expect((await fetch(`${u}/api/runs/${dataA.runId}/events`)).status).toBe(403);
+
+      const readDone = async (runId: string, token: string) => {
+        const res = await fetch(`${u}/api/runs/${runId}/events?token=${encodeURIComponent(token)}`);
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        const evs = text.split("\n\n").filter((b) => b.startsWith("data:")).map((b) => JSON.parse(b.replace(/^data:\s*/, "")));
+        const done = evs.find((e) => e.type === "done");
+        expect(done).toBeTruthy();
+        return { evs, build: done.payload.build };
+      };
+
+      const [resA, resB] = await Promise.all([readDone(dataA.runId, dataA.token), readDone(dataB.runId, dataB.token)]);
+      expect(resB.evs.some((e) => e.type === "queue")).toBe(true);
+
+      const pdfArtA = resA.build.artifacts.find((a: any) => a.kind === "pdf");
+      expect(pdfArtA.url).toContain("?token=");
+
+      // User A can download with their token
+      const dlOk = await fetch(`${u}${pdfArtA.url}`);
+      expect(dlOk.status).toBe(200);
+      expect(new TextDecoder("latin1").decode((await dlOk.arrayBuffer()).slice(0, 5))).toBe("%PDF-");
+
+      // Missing token or User B's token cannot download User A's PDF (403!)
+      const bareUrl = pdfArtA.url.split("?")[0];
+      expect((await fetch(`${u}${bareUrl}`)).status).toBe(403);
+      expect((await fetch(`${u}${bareUrl}?token=${encodeURIComponent(dataB.token)}`)).status).toBe(403);
+    } finally {
+      hostedApp.shutdown();
+      srv.stop(true);
+      await rm(tmpHosted, { recursive: true, force: true });
     }
   }, 60_000);
 });

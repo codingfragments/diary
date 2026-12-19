@@ -173,6 +173,22 @@ studio-llm model="" thinking="low" port="4270":
 studio-gateway model="openai/gpt-5.4" url="https://ai-gateway.us1.ddbuild.io/v1" key_env="OPENAI_API_KEY" port="4270":
     bun run web/cli.ts studio --port {{port}} --enable-llm --llm-mode gateway --llm-gateway "{{url}}" --llm-model "{{model}}" --llm-api-key-env "{{key_env}}"
 
+# Start Diary 2027 Studio in stateless Hosted Multi-User mode locally (no Docker; browser-only storage)
+studio-hosted port="4270" concurrency="2":
+    bun run web/cli.ts studio --hosted --port {{port}} --build-concurrency {{concurrency}}
+
+# Build the multi-user Hosted Mode Docker image
+docker-build tag="cf-diary-hosted:latest":
+    docker build -t {{tag}} .
+
+# Run the multi-user Hosted Mode Docker container locally
+docker-run port="4270" concurrency="2" tag="cf-diary-hosted:latest":
+    docker run --rm -p {{port}}:4270 \
+      -e CF_DIARY_BUILD_CONCURRENCY={{concurrency}} \
+      -e CF_DIARY_PREVIEW_CONCURRENCY=4 \
+      -e CF_DIARY_QUEUE_MAX=50 \
+      {{tag}}
+
 # Run cf-diary doctor check (verifies typst, pdftoppm, fonts, pi, and ~/.local/cf-diary)
 doctor:
     bun run web/cli.ts doctor
