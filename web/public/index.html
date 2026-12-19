@@ -485,7 +485,9 @@
           <div class="card-head">
             <h2>Requests &amp; Iterations</h2>
             <div class="inline-meta">
-              <span class="mono muted small">Auto-snapshot on LLM runs</span>
+              <label class="check-inline small muted llm-only hidden" title="Automatically open the Change (.typ diff) popup when an LLM run finishes">
+                <input type="checkbox" id="opt-auto-open-change-diff" checked /> Auto-open Change diff
+              </label>
               <button id="btn-run-all-llm" class="btn primary small hidden">Run All Pending</button>
             </div>
           </div>
@@ -772,6 +774,28 @@
           <div class="progress-track"><div id="craft-live-bar" class="progress-fill" style="width:0%"></div></div>
           <pre id="craft-live-log" class="code-box live-log"></pre>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHANGE (.TYP DIFF) POPUP MODAL -->
+  <div id="diff-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="diff-modal-title">
+    <div class="modal-backdrop" id="diff-backdrop"></div>
+    <div class="modal-box diff-box">
+      <div class="modal-head">
+        <div>
+          <h2 id="diff-modal-title">Change — Typst Diff</h2>
+          <p class="muted small" id="diff-modal-subtitle">Exact unified .typ diff applied by the LLM.</p>
+        </div>
+        <div class="inline-meta">
+          <button id="btn-diff-preview" class="btn secondary small hidden">Before / After</button>
+          <button id="btn-diff-copy" class="btn secondary small">Copy Diff</button>
+          <button id="btn-close-diff" class="btn ghost small">Close</button>
+        </div>
+      </div>
+      <div class="modal-body stack-md">
+        <div id="diff-modal-stat" class="mono muted small"></div>
+        <div id="diff-modal-files" class="stack-md"></div>
       </div>
     </div>
   </div>

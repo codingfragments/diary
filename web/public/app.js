@@ -67,6 +67,8 @@ const state = {
   craftModalOpen: false,
   craftRefiningSlug: null,
   craftBusy: false,
+  diffModalOpen: false,
+  diffCtx: null, // { reqId?, iter?, craftedSlug?, version?, title, subtitle, diffStat, files, beforePreviewUrl, afterPreviewUrl }
   urlReady: false,
   applyingUrlDepth: 0,
   lastSyncedUrl: null,
@@ -449,6 +451,7 @@ function applyBuildProfilesToDom(profilesList) {
 function getCurrentActiveModal() {
   if (LIGHTBOX.open) return "lightbox";
   if (ANN.open) return "annotator";
+  if (state.diffModalOpen) return "diff";
   if (state.craftModalOpen) return "craft";
   if (state.buildModalOpen) return "build";
   return null;
@@ -491,6 +494,10 @@ function getCurrentUiStateForUrl() {
     craftSlot: $("#craft-slot")?.value || "week",
     craftCadence: $("#craft-cadence")?.value || "template",
     craftSlug: state.craftRefiningSlug || null,
+    diffReq: state.diffModalOpen ? state.diffCtx?.reqId || null : null,
+    diffIter: state.diffModalOpen ? state.diffCtx?.iter || null : null,
+    diffCrafted: state.diffModalOpen ? state.diffCtx?.craftedSlug || null : null,
+    diffVer: state.diffModalOpen ? state.diffCtx?.version || null : null,
   };
 }
 
@@ -502,6 +509,8 @@ function updateDocumentTitle() {
     prefix = `Annotate ${resolvePageLabel(state.selectedPage)}`;
   } else if (modal === "lightbox") {
     prefix = LIGHTBOX.title ? `Preview: ${LIGHTBOX.title}` : `Preview: ${resolvePageLabel(state.selectedPage)}`;
+  } else if (modal === "diff") {
+    prefix = state.diffCtx?.title ? `Change: ${state.diffCtx.title}` : "Change — Typst Diff";
   } else if (modal === "craft") {
     prefix = state.craftRefiningSlug ? `Refine ${state.craftRefiningSlug}` : "Craft with LLM";
   } else if (modal === "build") {
@@ -2456,7 +2465,13 @@ async function startLlmForRequest(reqId, title) {
   try {
     const res = await runSingleRequestAndAwait(reqId, "", { prefixLabel: title });
     if (res.error) showToast(res.error, true);
-    else showToast(`LLM run complete (${res.status}) — inspect Before/After in LLM Page Studio`);
+    else {
+      showToast(`LLM run complete (${res.status}) — inspect Change diff or Before/After`);
+      const lastIt = res.request?.iterations?.[res.request.iterations.length - 1];
+      if (shouldAutoOpenChangeDiff() && res.request && lastIt) {
+        openChangeDiffForRequest(res.request.id, lastIt.iter);
+      }
+    }
   } finally {
     state.llmRunActive = false;
     await refreshRequests();
@@ -3436,6 +3451,13 @@ function renderCraftedStudioList() {
       },
     });
 
+    const changeBtn = el("button", {
+      class: "btn secondary small",
+      text: "Change",
+      title: "Open unified .typ diff popup",
+      onclick: () => openChangeDiffForCrafted(it.slug, it.activeVersion),
+    });
+
     const sourceBtn = el("button", {
       class: "btn secondary small",
       text: "View Typst",
@@ -3491,6 +3513,7 @@ function renderCraftedStudioList() {
         el("div", { class: "inline-meta", style: "flex-wrap:wrap" }, [
           ...verButtons,
           previewBtn,
+          changeBtn,
           refineBtn,
           sourceBtn,
           delBtn,
@@ -3634,14 +3657,32 @@ function wireCraftModal() {
             selectPreviewPage(pid, item.title, { immediate: true, historyMode: "push" });
           }
 
-          if (donePayload?.beforePreviewUrl && donePayload?.afterPreviewUrl && item) {
+          if (item && shouldAutoOpenChangeDiff() && Array.isArray(donePayload?.diffFiles) && donePayload.diffFiles.length > 0) {
+            renderChangeDiffModal({
+              craftedSlug: item.slug,
+              version: item.activeVersion,
+              title: `${item.title} (v${item.activeVersion})`,
+              subtitle: isRefine
+                ? `Crafted ${item.kind} diff: v${item.activeVersion - 1} -> v${item.activeVersion}`
+                : `Crafted ${item.kind}: initial v1`,
+              diffStat: donePayload.diffStat || "",
+              files: donePayload.diffFiles,
+              beforePreviewUrl: donePayload.beforePreviewUrl || null,
+              afterPreviewUrl: donePayload.afterPreviewUrl || null,
+            });
+          } else if (donePayload?.beforePreviewUrl && donePayload?.afterPreviewUrl && item) {
             showActionToast(
               `Refined '${item.title}' (v${item.activeVersion})`,
-              "Verified on Manta + Paper Pro. Inspect Before/After comparison or jump to live preview.",
+              "Verified on Manta + Paper Pro. Inspect the .typ Change diff or Before/After comparison.",
               [
                 {
-                  label: "Compare Before / After",
+                  label: "View Change (.typ)",
                   className: "btn primary small",
+                  onClick: () => openChangeDiffForCrafted(item.slug, item.activeVersion),
+                },
+                {
+                  label: "Before / After",
+                  className: "btn secondary small",
                   onClick: () =>
                     openLightbox({
                       title: `${item.title} (v${item.activeVersion})`,
@@ -3665,6 +3706,173 @@ function wireCraftModal() {
       btn.textContent = isRefine ? "Refine with Embedded LLM" : "Design with Embedded LLM";
       showToast(String(err?.message || err), true);
     }
+  });
+}
+
+function shouldAutoOpenChangeDiff() {
+  const cb = $("#opt-auto-open-change-diff");
+  return cb ? cb.checked : true;
+}
+
+function renderChangeDiffModal(ctx, { historyMode = "push" } = {}) {
+  state.diffCtx = ctx;
+  state.diffModalOpen = true;
+  $("#diff-modal-title").textContent = ctx.title ? `Change — ${ctx.title}` : "Change — Typst Diff";
+  $("#diff-modal-subtitle").textContent = ctx.subtitle || "Exact unified .typ diff applied by the LLM.";
+  $("#diff-modal-stat").textContent = ctx.diffStat || "(no file changes)";
+
+  const previewBtn = $("#btn-diff-preview");
+  if (previewBtn) {
+    const hasPreview = Boolean(ctx.beforePreviewUrl || ctx.afterPreviewUrl);
+    previewBtn.classList.toggle("hidden", !hasPreview);
+  }
+
+  const box = $("#diff-modal-files");
+  box.innerHTML = "";
+  const files = Array.isArray(ctx.files) ? ctx.files : [];
+  if (files.length === 0) {
+    box.appendChild(
+      el("div", {
+        class: "muted small",
+        text: "No .typ file changes were recorded for this run. If you expected an edit, check the LLM output log or refine with more explicit instructions.",
+      }),
+    );
+  } else {
+    for (const f of files) {
+      const codeEl = el("pre", { class: "diff-code" });
+      for (const line of String(f.unifiedDiff || "").split("\n")) {
+        let cls = "diff-line";
+        if (line.startsWith("+++") || line.startsWith("---")) cls += " meta";
+        else if (line.startsWith("@@")) cls += " hunk";
+        else if (line.startsWith("+")) cls += " add";
+        else if (line.startsWith("-")) cls += " del";
+        codeEl.appendChild(el("span", { class: cls, text: line }));
+      }
+      box.appendChild(
+        el("div", { class: "diff-file" }, [
+          el("div", { class: "diff-file-head" }, [
+            el("strong", { text: f.path }),
+            el("span", { class: "diff-counts" }, [
+              el("span", { class: "add", text: `+${f.added}` }),
+              el("span", { class: "del", text: `-${f.removed}` }),
+            ]),
+          ]),
+          codeEl,
+        ]),
+      );
+    }
+  }
+
+  $("#diff-modal").classList.remove("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+  $("#btn-close-diff")?.focus();
+}
+
+async function openChangeDiffForRequest(reqId, iter = null, { historyMode = "push" } = {}) {
+  const qs = iter ? `?iter=${encodeURIComponent(String(iter))}` : "";
+  const res = await fetch(`/api/requests/${encodeURIComponent(reqId)}/diff${qs}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.error || "Could not load .typ diff", true);
+    return false;
+  }
+  state.focusedReqId = reqId;
+  renderChangeDiffModal(
+    {
+      reqId,
+      iter: data.iter || iter || null,
+      title: data.title,
+      subtitle: data.subtitle,
+      diffStat: data.diffStat,
+      files: data.files || [],
+      beforePreviewUrl: data.beforePreviewUrl || null,
+      afterPreviewUrl: data.afterPreviewUrl || null,
+    },
+    { historyMode },
+  );
+  return true;
+}
+
+async function openChangeDiffForCrafted(slug, version = null, { historyMode = "push" } = {}) {
+  const qs = version ? `?version=${encodeURIComponent(String(version))}` : "";
+  const res = await fetch(`/api/crafted/${encodeURIComponent(slug)}/diff${qs}`);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    showToast(data.error || "Could not load crafted .typ diff", true);
+    return false;
+  }
+  renderChangeDiffModal(
+    {
+      craftedSlug: slug,
+      version: data.version || version || null,
+      title: data.title,
+      subtitle: data.subtitle,
+      diffStat: data.diffStat,
+      files: data.files || [],
+      beforePreviewUrl: data.beforePreviewUrl || null,
+      afterPreviewUrl: data.afterPreviewUrl || null,
+    },
+    { historyMode },
+  );
+  return true;
+}
+
+function closeChangeDiffModal({ historyMode = "push" } = {}) {
+  if (!state.diffModalOpen && $("#diff-modal")?.classList.contains("hidden")) return;
+  state.diffModalOpen = false;
+  state.diffCtx = null;
+  $("#diff-modal")?.classList.add("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+}
+
+function wireDiffModal() {
+  const autoCb = $("#opt-auto-open-change-diff");
+  if (autoCb) {
+    try {
+      const saved = window.localStorage.getItem("diary-auto-open-change-diff");
+      if (saved === "0") autoCb.checked = false;
+    } catch {
+      // ignore storage errors
+    }
+    autoCb.addEventListener("change", () => {
+      try {
+        window.localStorage.setItem("diary-auto-open-change-diff", autoCb.checked ? "1" : "0");
+      } catch {
+        // ignore
+      }
+    });
+  }
+  $("#btn-close-diff")?.addEventListener("click", () => closeChangeDiffModal());
+  $("#diff-backdrop")?.addEventListener("click", () => closeChangeDiffModal());
+  $("#btn-diff-copy")?.addEventListener("click", async () => {
+    const files = state.diffCtx?.files || [];
+    const txt = files.map((f) => f.unifiedDiff).join("\n\n");
+    if (!txt) {
+      showToast("No diff to copy", true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(txt);
+      showToast("Typst diff copied to clipboard");
+    } catch {
+      showToast("Clipboard unavailable", true);
+    }
+  });
+  $("#btn-diff-preview")?.addEventListener("click", () => {
+    const ctx = state.diffCtx;
+    if (!ctx) return;
+    const ts = Date.now();
+    const items = [];
+    if (ctx.beforePreviewUrl) items.push({ label: "Before", src: `${ctx.beforePreviewUrl}?t=${ts}`, view: "before" });
+    if (ctx.afterPreviewUrl) items.push({ label: "After", src: `${ctx.afterPreviewUrl}?t=${ts}`, view: "after" });
+    if (items.length === 0) return;
+    closeChangeDiffModal({ historyMode: null });
+    openLightbox({
+      title: ctx.title || "Change Preview",
+      items,
+      activeIndex: items.length - 1,
+      reqId: ctx.reqId || null,
+    });
   });
 }
 
@@ -3795,8 +4003,17 @@ function renderRequests() {
       },
     });
 
+    const changeDiffBtn = el("button", {
+      class: "btn secondary small",
+      text: "Change",
+      title: "Open unified .typ diff popup for this request",
+      onclick: () => openChangeDiffForRequest(r.id, lastIter?.iter || null),
+    });
+
     if (!state.studio.llmEnabled) {
-      cardChildren.push(el("div", { class: "inline-meta" }, [copyBtn, deleteBtn]));
+      cardChildren.push(
+        el("div", { class: "inline-meta" }, [copyBtn, ...(r.iterations.length > 0 ? [changeDiffBtn] : []), deleteBtn]),
+      );
     } else {
       const followIn = el("input", { type: "text", placeholder: "Follow-up refinement prompt for next iteration..." });
       const runBtn = el("button", {
@@ -3812,7 +4029,13 @@ function renderRequests() {
               prefixLabel: r.title,
             });
             if (res.error) showToast(res.error, true);
-            else showToast(`Iteration complete (${res.status})`);
+            else {
+              showToast(`Iteration complete (${res.status})`);
+              const lastIt = res.request?.iterations?.[res.request.iterations.length - 1];
+              if (shouldAutoOpenChangeDiff() && res.request && lastIt) {
+                openChangeDiffForRequest(res.request.id, lastIt.iter);
+              }
+            }
           } finally {
             state.llmRunActive = false;
             await refreshRequests();
@@ -3872,7 +4095,7 @@ function renderRequests() {
           followIn,
           runBtn,
           copyBtn,
-          ...(r.iterations.length > 0 ? [acceptBtn, revertBtn] : []),
+          ...(r.iterations.length > 0 ? [changeDiffBtn, acceptBtn, revertBtn] : []),
           deleteBtn,
         ]),
       );
@@ -4175,6 +4398,9 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     if (parsed.modal !== "craft") {
       closeCraftModal({ historyMode: null });
     }
+    if (parsed.modal !== "diff") {
+      closeChangeDiffModal({ historyMode: null });
+    }
     if (parsed.modal !== "annotator" && ANN.open) {
       forceCloseAnnotator({ historyMode: null });
     }
@@ -4204,6 +4430,12 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     // 10. Open / update target modal
     if (parsed.modal === "build") {
       openBuildModal({ historyMode: null });
+    } else if (parsed.modal === "diff") {
+      if (parsed.diffCrafted) {
+        await openChangeDiffForCrafted(parsed.diffCrafted, parsed.diffVer, { historyMode: null });
+      } else if (parsed.req) {
+        await openChangeDiffForRequest(parsed.req, parsed.diffIter, { historyMode: null });
+      }
     } else if (parsed.modal === "craft") {
       openCraftModal({
         kind: parsed.craftKind,
@@ -4826,7 +5058,9 @@ function wireEvents() {
     if (state.buildModalOpen) syncUrlFromState("replace");
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.craftModalOpen && !ANN.open && !LIGHTBOX.open) {
+    if (e.key === "Escape" && state.diffModalOpen && !ANN.open && !LIGHTBOX.open) {
+      closeChangeDiffModal({ historyMode: "push" });
+    } else if (e.key === "Escape" && state.craftModalOpen && !ANN.open && !LIGHTBOX.open) {
       closeCraftModal({ historyMode: "push" });
     } else if (e.key === "Escape" && state.buildModalOpen && !ANN.open && !LIGHTBOX.open) {
       closeBuildModal({ historyMode: "push" });
@@ -4951,6 +5185,7 @@ function wireEvents() {
 wireAnnotator();
 wireLightbox();
 wireCraftModal();
+wireDiffModal();
 wireEvents();
 loadInitialState({ fromUrl: true })
   .then(() => fetchLlmModelsIfEnabled())

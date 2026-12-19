@@ -170,6 +170,7 @@ Every piece of Diary Studio UI state is reflected in clean, bookmarkable History
   - Annotator modal: `?modal=annotator&tool=arrow&color=blue&grid=1&zoom=1.5`
   - Lightbox modal: `?modal=lightbox&zoom=1:1` (live preview) or `?modal=lightbox&req=<id>&view=after&zoom=1.75` (Before/After compare)
   - Craft modal (LLM mode): `?modal=craft&craftKind=alternative&craftSlot=week` or `?modal=craft&craftSlug=<slug>`
+  - Change (`.typ` diff) modal: `?modal=diff&req=<id>&iter=<N>` or `?modal=diff&crafted=<slug>&ver=<N>`
 - **History granularity**: Major navigation steps (tabs, configs, pages, profiles, opening/closing modals, filters, card focus, Before/After toggle) push browser history entries, while fine adjustments (zoom, pen tool/color/grid, build options) update the URL in place so Back stays clean.
 
 ### Tab 1: Pages & Preview
@@ -233,7 +234,7 @@ Operates in two explicit modes:
 - **Live LLM Mode (`--enable-llm`)**:
   - **Runner Configuration**: Choose between bare headless `pi` (with thinking level `off`..`high` and model selector) or Direct AI Gateway HTTP (custom base URL, model, API key env var, timeout).
   - **Crafted Pages & Layout Alternatives Library**: Create, preview, switch versions (`v1`/`v2`/`v3`), refine with LLM (with Before/After Lightbox), inspect Typst source, or delete crafted items.
-  - **Requests & Iterations**: Queue single or batch (`Run All Pending`) LLM refinements with streaming SSE progress bars, live logs, Cancel support, Before/After zoomable comparison, Accept, and Revert Files.
+  - **Requests & Iterations**: Queue single or batch (`Run All Pending`) LLM refinements in default `~/.local/cf-diary/` mode (no `--data-dir .` required) with streaming SSE progress bars, live logs, Cancel support, **`Change`** unified `.typ` diff popup (with **Auto-open Change diff** toggle), Before/After zoomable comparison, Accept, and Revert Files.
 
 ### Tab 5: Project Feedback
 

@@ -154,13 +154,14 @@ Triggered from **Annotate & Adjust** under the Live Typst Preview.
 4. Studio diffs every `.typ` file in `pages/`, `lib/`, and `planner.typ` against the pre-run snapshot and saves only changed files as versioned private templates (`v1`, `v2`, `v3`) under `~/.local/cf-diary/templates/`.
 5. Before/After PNG previews are rendered and displayed in **Tab 4** (click either image for the zoomable Before/After Lightbox). Roll back any file to `Default` or an older `vN` under **Tab 3 -> Versioned Templates**.
 
-### Workflow C: Direct Text Requests and Batch Queue
+### Workflow C: Direct Text Requests, Batch Queue, and the `(Change)` Typst Diff Popup
 
 Created via **Tab 4 -> Request New Page or Change Existing** (or **Request LLM Change on This Page** from Tab 1).
 
-- Supports single-request execution with follow-up refinement prompts or sequential batch execution (`Run All Pending`).
-- Workspace locking prevents concurrent builds or overlapping LLM runs (`409` conflict guard).
-- Every request captures pre-run file hashes; **Revert Files** restores modified files safely and refuses (`409`) if a file was edited externally after the run so manual work is never clobbered.
+- Works identically in separated User Data Home mode (`~/.local/cf-diary/`, default for Homebrew) and repo dev mode (`--data-dir .`) - no `--data-dir` flag required.
+- Runs inside the same ephemeral `withTypstOverlay` sandbox, persists changes to both built-in overrides (`pages/`, `lib/`, `planner.typ`) AND crafted items (`crafted/items/<slug>.typ`) as explicit `v1`/`v2`/`v3` versions, verifies Typst compilation against the overlay, and supports clean **Revert Files** rollback.
+- **Change (`.typ` Diff) Popup**: Every completed LLM run (annotated request, plain-text request, or crafted page craft/refine) stores a unified `.typ` diff (`GET /api/requests/:id/diff`, `GET /api/crafted/:slug/diff`). Click **`Change`** on any request or crafted item card - or keep **Auto-open Change diff** enabled in Tab 4 - to inspect syntax-colored added/removed Typst lines, copy the diff, or jump straight to Before/After visual comparison. Deep-linkable via `?modal=diff&req=<id>&iter=<N>` or `?modal=diff&crafted=<slug>&ver=<N>`.
+- Supports sequential batch execution (`Run All Pending`) with workspace locking (`409` conflict guard).
 
 ---
 

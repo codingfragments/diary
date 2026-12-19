@@ -12,7 +12,7 @@ export const DEFAULT_REQ_KIND = "change";
 export const DEFAULT_ANN_TOOL = "box";
 export const DEFAULT_ANN_COLOR = "#d0021b";
 
-export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft"]);
+export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft", "diff"]);
 export const VALID_CRAFT_KINDS = new Set(["alternative", "page"]);
 export const VALID_CRAFT_SLOTS = new Set(["week", "month", "notes", "workday", "weekend"]);
 export const VALID_CRAFT_CADENCES = new Set(["template", "diary", "yearly", "quarterly", "monthly", "weekly"]);
@@ -153,6 +153,11 @@ export function parseStudioUrl(pathname, search = "") {
   const rawCraftCadence = qs.get("craftCadence");
   const craftCadence = rawCraftCadence && VALID_CRAFT_CADENCES.has(rawCraftCadence) ? rawCraftCadence : "template";
   const craftSlug = sanitizeToken(qs.get("craftSlug"));
+  const diffCrafted = sanitizeToken(qs.get("crafted"));
+  const rawIter = Number.parseInt(qs.get("iter") || "", 10);
+  const diffIter = Number.isInteger(rawIter) && rawIter >= 1 ? rawIter : null;
+  const rawVer = Number.parseInt(qs.get("ver") || "", 10);
+  const diffVer = Number.isInteger(rawVer) && rawVer >= 1 ? rawVer : null;
 
   return {
     tab,
@@ -180,6 +185,9 @@ export function parseStudioUrl(pathname, search = "") {
     craftSlot,
     craftCadence,
     craftSlug,
+    diffCrafted,
+    diffIter,
+    diffVer,
   };
 }
 
@@ -239,8 +247,13 @@ export function buildStudioUrl(ui, opts = {}) {
     if (ui.reqProfile && ui.reqProfile !== defaultProfile) {
       qs.set("reqProfile", ui.reqProfile);
     }
-    // Single unified `req` param (lightboxReq takes precedence if lightbox is showing a request)
-    const activeReq = modal === "lightbox" && ui.lightboxReq ? ui.lightboxReq : ui.req;
+    // Single unified `req` param (lightboxReq / diffReq takes precedence if open on a request)
+    const activeReq =
+      modal === "lightbox" && ui.lightboxReq
+        ? ui.lightboxReq
+        : modal === "diff" && ui.diffReq
+          ? ui.diffReq
+          : ui.req;
     if (activeReq) {
       qs.set("req", activeReq);
     }
@@ -302,6 +315,14 @@ export function buildStudioUrl(ui, opts = {}) {
         } else if (ui.craftSlot && VALID_CRAFT_SLOTS.has(ui.craftSlot)) {
           qs.set("craftSlot", ui.craftSlot);
         }
+      }
+    } else if (modal === "diff") {
+      if (ui.diffCrafted) {
+        qs.set("crafted", ui.diffCrafted);
+        if (ui.diffVer && ui.diffVer >= 1) qs.set("ver", String(ui.diffVer));
+      } else if (ui.diffReq) {
+        if (tab !== "studio") qs.set("req", ui.diffReq);
+        if (ui.diffIter && ui.diffIter >= 1) qs.set("iter", String(ui.diffIter));
       }
     }
   }
