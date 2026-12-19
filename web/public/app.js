@@ -4316,10 +4316,18 @@ function renderBundleImportPreview(data) {
   );
 
   if ((items.configs || []).length > 0) {
+    if (state.dirty) {
+      box.appendChild(
+        el("div", {
+          class: "build-status error",
+          text: `Warning: '${state.activeConfig}.yaml' has unsaved edits. Importing and activating a bundled config will discard those unsaved edits unless you save first.`,
+        }),
+      );
+    }
     box.appendChild(
       el("label", { class: "check-inline small muted" }, [
-        el("input", { type: "checkbox", id: "bundle-imp-activate" }),
-        "Switch active config to imported config after import",
+        el("input", { type: "checkbox", id: "bundle-imp-activate", checked: true }),
+        "Make imported config active after import",
       ]),
     );
   }
@@ -4464,8 +4472,18 @@ function wireBundleModal() {
     }
     const selectedCfgs = getVals("config");
     const activateChecked = Boolean($("#bundle-imp-activate")?.checked);
+    const inspectedCfgs = state.bundleInspectData?.items?.configs || [];
+    const preferredOrig =
+      selectedCfgs.find((name) => inspectedCfgs.some((c) => c.name === name && c.isActiveAtExport)) || selectedCfgs[0];
     const activateTarget =
-      activateChecked && selectedCfgs.length > 0 ? configRename[selectedCfgs[0]] || selectedCfgs[0] : null;
+      activateChecked && preferredOrig ? configRename[preferredOrig] || preferredOrig : null;
+
+    if (activateTarget && state.dirty) {
+      const ok = window.confirm(
+        `You have unsaved edits in '${state.activeConfig}.yaml'.\n\nImport and switch active config to '${activateTarget}.yaml', discarding your unsaved edits?`,
+      );
+      if (!ok) return;
+    }
 
     const btn = $("#btn-bundle-apply");
     btn.disabled = true;
@@ -4482,7 +4500,7 @@ function wireBundleModal() {
           configNames: selectedCfgs,
           conflictPolicy: $("#bundle-import-policy")?.value || "version",
           configRename,
-          activateConfig: activateTarget,
+          activateConfig: activateChecked ? activateTarget : null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -4500,7 +4518,14 @@ function wireBundleModal() {
         for (const p of data.profileList) state.profiles[p.name] = p.profile;
       }
       if (data.configNames) state.configNames = data.configNames;
-      if (data.activeConfig && data.config && !state.dirty) {
+      if (data.summary?.activatedConfig && data.activeConfig && data.config) {
+        state.activeConfig = data.activeConfig;
+        state.config = data.config;
+        state.dirty = false;
+        state.editRev += 1;
+        $("#dirty-badge").classList.add("hidden");
+        clearConfigLocalState();
+      } else if (data.activeConfig && data.config && !state.dirty) {
         state.activeConfig = data.activeConfig;
         state.config = data.config;
       }
@@ -4518,6 +4543,7 @@ function wireBundleModal() {
       if (s.imported?.length) parts.push(`${s.imported.length} imported`);
       if (s.versioned?.length) parts.push(`${s.versioned.length} versioned`);
       if (s.skipped?.length) parts.push(`${s.skipped.length} skipped`);
+      if (s.activatedConfig) parts.push(`active: ${s.activatedConfig}.yaml`);
       showToast(`Bundle import complete: ${parts.join(", ") || "no changes"}`);
     } finally {
       btn.disabled = false;

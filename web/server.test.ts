@@ -2654,7 +2654,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(insp.items.configs[0].conflict).toBe(true);
       expect(insp.items.configs[0].suggestedName).toBe("2027-imported");
 
-      // 5. Import into Home B with conflictPolicy="version" + activate renamed config
+      // 5. Import into Home B with conflictPolicy="version" (omitting activateConfig -> auto-activates imported config!)
       const impRes = await appB.handleRequest(
         new Request("http://127.0.0.1/api/bundle/import", {
           method: "POST",
@@ -2667,12 +2667,12 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
             configNames: ["2027"],
             conflictPolicy: "version",
             configRename: { "2027": "2027-imported" },
-            activateConfig: "2027-imported",
           }),
         }),
       );
       expect(impRes.status).toBe(200);
       const impData = (await impRes.json()) as any;
+      expect(impData.summary.activatedConfig).toBe("2027-imported");
       expect(impData.activeConfig).toBe("2027-imported");
       expect(impData.configNames).toContain("2027");
       expect(impData.configNames).toContain("2027-imported");
@@ -2692,7 +2692,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
         expect([png[0], png[1], png[2], png[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
       }
 
-      // 6. Re-import with conflictPolicy="skip" -> skips everything cleanly
+      // 6. Re-import with conflictPolicy="skip" -> skips everything cleanly and does NOT re-activate skipped config
       const skipRes = await appB.handleRequest(
         new Request("http://127.0.0.1/api/bundle/import", {
           method: "POST",
@@ -2703,6 +2703,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(skipRes.status).toBe(200);
       const skipData = (await skipRes.json()) as any;
       expect(skipData.summary.skipped.length).toBeGreaterThanOrEqual(4);
+      expect(skipData.summary.activatedConfig).toBeNull();
 
       // 7. Re-import with conflictPolicy="version" -> bumps crafted & template to v2 without losing v1!
       const verRes = await appB.handleRequest(

@@ -2057,7 +2057,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             configNames: body.configNames,
             conflictPolicy: policy,
             configRename: body.configRename,
-            activateConfig: body.activateConfig ?? null,
+            activateConfig: body.activateConfig,
           });
           if (summary.activatedConfig) {
             await setActiveConfigName(summary.activatedConfig);
