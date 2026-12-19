@@ -69,10 +69,12 @@
             </div>
             <div id="month-variant-picker" class="variant-grid"></div>
             <div id="crafted-calendar-pages-wrap" class="hidden" style="margin-top:10px">
-              <div class="variant-label mono muted small">CRAFTED CALENDAR PAGES (YEARLY / QUARTERLY / MONTHLY / WEEKLY)</div>
+              <div class="sub-group-head" style="margin-bottom:6px">
+                <span class="variant-label mono muted small" style="margin:0">CRAFTED CALENDAR PAGES (YEARLY / QUARTERLY / MONTHLY / WEEKLY)</span>
+                <button type="button" class="cat-btn inline-view-btn" data-inline-view="hub" data-inline-label="Adaptive Index Hub">View Hub</button>
+              </div>
               <div id="crafted-calendar-pages-list" class="sections-grid"></div>
             </div>
-            <div class="preview-strip" id="group-calendar-previews"></div>
           </div>
 
           <!-- GROUP 2: DAILY WORKDAY (4 ALTERNATIVES + OPTIONAL NOTES PAGE) -->
@@ -87,19 +89,21 @@
             <div id="group-days-toggle" class="stack-sm"></div>
             <div class="variant-label mono muted small">WORKDAY LAYOUT (CLICK TO SWITCH &amp; PREVIEW)</div>
             <div id="workday-variant-picker" class="variant-grid"></div>
-            <label class="toggle-row highlight" style="margin-top:10px;margin-bottom:0">
-              <div>
+            <div class="toggle-row highlight" style="margin-top:10px;margin-bottom:0">
+              <label for="opt-weekday-notes" style="cursor:pointer;flex:1">
                 <strong>Notes page after each weekday</strong>
                 <div class="muted small">Same weekday header + selectable body style (Dotted, Lined, Nude blank, or crafted styles) with reciprocal Day / Notes links (+261p).</div>
+              </label>
+              <div class="section-item-right">
+                <button type="button" class="cat-btn inline-view-btn" data-inline-view="day-notes" data-inline-label="Weekday Notes (Active Style)">View</button>
+                <input type="checkbox" id="opt-weekday-notes" />
               </div>
-              <input type="checkbox" id="opt-weekday-notes" />
-            </label>
+            </div>
             <div class="sub-group-head" style="margin-top:10px">
               <span class="variant-label mono muted small" style="margin:0">DAILY NOTES STYLE (CLICK TO SWITCH &amp; PREVIEW)</span>
               <button class="btn secondary small llm-only hidden" data-craft-open="alt:notes">+ Craft Notes Style</button>
             </div>
             <div id="weekday-notes-style-picker" class="variant-grid three-col"></div>
-            <div class="preview-strip" id="group-workday-previews"></div>
           </div>
 
           <!-- GROUP 3: DAILY WEEKEND (3 ALTERNATIVES) -->
@@ -124,27 +128,35 @@
             <div class="sub-group">
               <div class="sub-group-head">
                 <label class="check-inline"><input type="checkbox" id="inc-projects" /> <strong>Projects</strong></label>
-                <span class="mono muted small" id="projects-pages-badge">37p</span>
+                <div class="section-item-right">
+                  <span class="mono muted small" id="projects-pages-badge">37p</span>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="projects-index" data-inline-label="Projects Index">Index</button>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="project" data-inline-label="Project Overview">Page</button>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="project-note" data-inline-label="Project Notes">Notes</button>
+                </div>
               </div>
               <div class="count-row">
                 <label class="mini-field">Count <input type="number" id="quick-projects-count" min="0" max="20" /></label>
                 <label class="mini-field">Spares <input type="number" id="quick-projects-spares" min="0" max="20" /></label>
                 <label class="mini-field">Notes/ea <input type="number" id="quick-projects-notes" min="0" max="4" /></label>
               </div>
-              <div class="preview-strip" id="group-projects-previews"></div>
             </div>
             <hr class="divider" />
             <div class="sub-group">
               <div class="sub-group-head">
                 <label class="check-inline"><input type="checkbox" id="inc-areas" /> <strong>Areas</strong></label>
-                <span class="mono muted small" id="areas-pages-badge">25p</span>
+                <div class="section-item-right">
+                  <span class="mono muted small" id="areas-pages-badge">25p</span>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="areas-index" data-inline-label="Areas Index">Index</button>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="area" data-inline-label="Area Overview">Page</button>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="area-note" data-inline-label="Area Notes">Notes</button>
+                </div>
               </div>
               <div class="count-row">
                 <label class="mini-field">Count <input type="number" id="quick-areas-count" min="0" max="20" /></label>
                 <label class="mini-field">Spares <input type="number" id="quick-areas-spares" min="0" max="16" /></label>
                 <label class="mini-field">Notes/ea <input type="number" id="quick-areas-notes" min="0" max="4" /></label>
               </div>
-              <div class="preview-strip" id="group-areas-previews"></div>
             </div>
           </div>
 
@@ -161,14 +173,19 @@
             <div class="sub-group">
               <div class="sub-group-head">
                 <label class="check-inline"><input type="checkbox" id="inc-notes-pool" /> <strong>Notes Pool</strong></label>
-                <span class="mono muted small">Max 54 pages</span>
+                <div class="section-item-right">
+                  <span class="mono muted small">Max 54p</span>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-index" data-inline-label="Notes Pool Index">Index</button>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-dotted" data-inline-label="Notes (Dotted)">Dotted</button>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-lined" data-inline-label="Notes (Lined)">Lined</button>
+                  <button type="button" class="cat-btn inline-view-btn" data-inline-view="notes-blank" data-inline-label="Notes (Blank)">Blank</button>
+                </div>
               </div>
               <div class="count-row">
                 <label class="mini-field">Dotted <input type="number" id="quick-pool-dotted" min="0" max="54" /></label>
                 <label class="mini-field">Lined <input type="number" id="quick-pool-lined" min="0" max="54" /></label>
                 <label class="mini-field">Blank <input type="number" id="quick-pool-blank" min="0" max="54" /></label>
               </div>
-              <div class="preview-strip" id="group-notes-previews"></div>
             </div>
             <hr class="divider" />
             <div id="crafted-diary-pages-wrap" class="hidden" style="margin-bottom:10px">
@@ -195,6 +212,7 @@
               <div class="inline-meta">
                 <button class="btn secondary small llm-only hidden" data-craft-open="page:template">+ Craft Template</button>
                 <span class="mono muted small" id="templates-count-badge">0 selected</span>
+                <button type="button" class="cat-btn inline-view-btn" data-inline-view="templates-index" data-inline-label="Templates Index">View Index</button>
                 <button id="btn-tpl-all" class="btn secondary small">All</button>
                 <button id="btn-tpl-none" class="btn secondary small">Clear</button>
               </div>
@@ -209,7 +227,6 @@
             <div id="templates-structured-grid" class="sections-grid"></div>
             <div class="variant-label mono muted small" style="margin-top:10px">SIMPLE NOTES &amp; PAPER TEMPLATES (7)</div>
             <div id="templates-paper-grid" class="sections-grid"></div>
-            <div class="preview-strip" id="group-templates-previews"></div>
           </div>
         </div>
 

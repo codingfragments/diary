@@ -718,12 +718,16 @@ async function renderPreview(reqPageType, reqProfile) {
   }
 }
 
-function makePreviewChip(pageId, label) {
-  // Stateless action button: jumps the live preview directly to `pageId` without sticky active state
+function makeInlineViewBtn(pageId, label, text = "View") {
   return el("button", {
-    class: "cat-btn",
-    text: label,
-    onclick: () => selectPreviewPage(pageId, label),
+    type: "button",
+    class: "cat-btn inline-view-btn",
+    text,
+    onclick: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectPreviewPage(pageId, label);
+    },
   });
 }
 
@@ -736,7 +740,7 @@ function renderCalendarAndDaysToggles(bd) {
     b.classList.toggle("active", b.dataset.weekStart === ws);
   });
 
-  // Group 1: Calendar, Yearly, Quarterly & Monthly Reviews toggles
+  // Group 1: Calendar, Yearly, Quarterly & Monthly Reviews toggles (each with inline View button)
   const calBox = $("#group-calendar-toggles");
   calBox.innerHTML = "";
   const calRows = [
@@ -765,12 +769,15 @@ function renderCalendarAndDaysToggles(bd) {
     calBox.appendChild(
       el("div", { class: "section-item" }, [
         el("label", {}, [cb, el("span", { text: r.label })]),
-        el("span", { class: "mono muted small", text: `${r.count}p` }),
+        el("div", { class: "section-item-right" }, [
+          el("span", { class: "mono muted small", text: `${r.count}p` }),
+          makeInlineViewBtn(r.previewId, r.label),
+        ]),
       ]),
     );
   }
 
-  // Group 2: Days include toggle
+  // Group 2: Days include toggle (with inline View button)
   const daysBox = $("#group-days-toggle");
   daysBox.innerHTML = "";
   const daysCb = el("input", {
@@ -785,7 +792,10 @@ function renderCalendarAndDaysToggles(bd) {
   daysBox.appendChild(
     el("div", { class: "section-item" }, [
       el("label", {}, [daysCb, el("span", { text: "Include Daily Pages (365 days)" })]),
-      el("span", { class: "mono muted small", text: `${bd.days_weekday + bd.days_weekend}p` }),
+      el("div", { class: "section-item-right" }, [
+        el("span", { class: "mono muted small", text: `${bd.days_weekday + bd.days_weekend}p` }),
+        makeInlineViewBtn("day-weekday", "Workday (Active Variant)"),
+      ]),
     ]),
   );
 }
@@ -902,29 +912,6 @@ function renderGroupedSections() {
   const calCrafted = craftedPagesByCadences(["yearly", "quarterly", "monthly", "weekly"]);
   renderCraftedPagesToggleList("#crafted-calendar-pages-list", "#crafted-calendar-pages-wrap", calCrafted);
 
-  // Group 1 preview chips
-  const calPrev = $("#group-calendar-previews");
-  calPrev.innerHTML = "";
-  const calChipList = [
-    ["year", "Year"],
-    ["year-goals", "Goals"],
-    ["reading-log", "Books"],
-    ["tv-log", "TV Log"],
-    ["quarter-1", "Q1"],
-    ["month-jan", "Jan"],
-    ["month-habits", "Habits"],
-    ["month-fitness", "Fitness"],
-    ["month-gratitude", "Gratitude"],
-    ["month-review", "Review"],
-    ["week", "Week"],
-  ];
-  if ((cfg.options.enabled_crafted_pages || []).length > 0) {
-    calChipList.push(["hub", "Index Hub"]);
-  }
-  for (const [id, lbl] of calChipList) {
-    calPrev.appendChild(makePreviewChip(id, lbl));
-  }
-
   // Group 2: Workday variant switcher (4 built-in + LLM-crafted alternatives)
   const wdPicker = $("#workday-variant-picker");
   wdPicker.innerHTML = "";
@@ -975,10 +962,6 @@ function renderGroupedSections() {
       );
     }
   }
-  const wdPrev = $("#group-workday-previews");
-  wdPrev.innerHTML = "";
-  wdPrev.appendChild(makePreviewChip("day-weekday", "Preview Active Workday"));
-  wdPrev.appendChild(makePreviewChip("day-notes", "Preview Weekday Notes Page"));
 
   // Group 3: Weekend variant switcher (3 built-in + LLM-crafted alternatives)
   const wePicker = $("#weekend-variant-picker");
@@ -1006,53 +989,23 @@ function renderGroupedSections() {
     );
   }
 
-  // Group 4: Projects & Areas direct toggles + counts + preview chips
+  // Group 4: Projects & Areas direct toggles + counts
   $("#inc-projects").checked = inc.projects ?? true;
   $("#quick-projects-count").value = cfg.projects.items.length;
   $("#quick-projects-spares").value = cfg.projects.spares;
   $("#quick-projects-notes").value = cfg.projects.notes_per_item;
-
-  const projPrev = $("#group-projects-previews");
-  projPrev.innerHTML = "";
-  for (const [id, lbl] of [
-    ["projects-index", "Projects Index"],
-    ["project", "Project Overview"],
-    ["project-note", "Project Notes"],
-  ]) {
-    projPrev.appendChild(makePreviewChip(id, lbl));
-  }
 
   $("#inc-areas").checked = inc.areas ?? true;
   $("#quick-areas-count").value = cfg.areas.items.length;
   $("#quick-areas-spares").value = cfg.areas.spares;
   $("#quick-areas-notes").value = cfg.areas.notes_per_item;
 
-  const areaPrev = $("#group-areas-previews");
-  areaPrev.innerHTML = "";
-  for (const [id, lbl] of [
-    ["areas-index", "Areas Index"],
-    ["area", "Area Overview"],
-    ["area-note", "Area Notes"],
-  ]) {
-    areaPrev.appendChild(makePreviewChip(id, lbl));
-  }
-
-  // Group 5: Notes Pool direct toggles + counts + preview chips
+  // Group 5: Notes Pool direct toggles + counts
   $("#inc-notes-pool").checked = inc.notes_pool ?? true;
   $("#quick-pool-dotted").value = cfg.notes_pool.dotted;
   $("#quick-pool-lined").value = cfg.notes_pool.lined;
   $("#quick-pool-blank").value = cfg.notes_pool.blank;
 
-  const notesPrev = $("#group-notes-previews");
-  notesPrev.innerHTML = "";
-  for (const [id, lbl] of [
-    ["notes-index", "Notes Index"],
-    ["notes-dotted", "Dotted"],
-    ["notes-lined", "Lined"],
-    ["notes-blank", "Blank"],
-  ]) {
-    notesPrev.appendChild(makePreviewChip(id, lbl));
-  }
   const diaryCrafted = craftedPagesByCadences(["diary"]);
   renderCraftedPagesToggleList("#crafted-diary-pages-list", "#crafted-diary-pages-wrap", diaryCrafted);
 
@@ -1066,13 +1019,6 @@ function renderGroupedSections() {
       newCustomStyleSel.appendChild(el("option", { value: s.id, text: s.crafted ? `${s.title} (Crafted)` : s.title }));
     }
     if (styles.some((s) => s.id === prevVal)) newCustomStyleSel.value = prevVal;
-  }
-
-  for (const cp of (cfg.options.custom_pages || []).filter((c) => c.enabled !== false)) {
-    notesPrev.appendChild(makePreviewChip(`custom:${cp.slug}`, cp.title));
-  }
-  for (const alt of craftedAlternativesFor("notes")) {
-    notesPrev.appendChild(makePreviewChip(`notes-alt:${alt.id}`, alt.title));
   }
 
   // Group 6: Dedicated Templates Section (11 Structured + 7 Simple Paper, all disabled by default)
@@ -1104,12 +1050,7 @@ function renderGroupedSections() {
           markDirty();
         },
       });
-      const prevBtn = el("button", {
-        class: "cat-btn",
-        style: "padding:2px 6px;font-size:11px",
-        text: "View",
-        onclick: () => selectPreviewPage(targetId, `${t.title}${state.tplPreviewBare ? " (No Header)" : ""}`),
-      });
+      const prevBtn = makeInlineViewBtn(targetId, `${t.title}${state.tplPreviewBare ? " (No Header)" : ""}`);
       const row = el("div", { class: "section-item" }, [
         el("label", {}, [
           cb,
@@ -1122,11 +1063,6 @@ function renderGroupedSections() {
       ]);
       if (t.group === "Paper") pGrid.appendChild(row);
       else sGrid.appendChild(row);
-    }
-    const tplPrev = $("#group-templates-previews");
-    if (tplPrev) {
-      tplPrev.innerHTML = "";
-      tplPrev.appendChild(makePreviewChip("templates-index", "Preview Templates Index"));
     }
   }
 
@@ -1345,7 +1281,8 @@ function renderCustomPages() {
         markDirty();
       },
     });
-    container.appendChild(el("div", { class: "item-row" }, [enabledCb, titleInput, styleSel, delBtn]));
+    const viewBtn = makeInlineViewBtn(`custom:${cp.slug}`, cp.title);
+    container.appendChild(el("div", { class: "item-row" }, [enabledCb, titleInput, styleSel, viewBtn, delBtn]));
   });
 }
 
@@ -4562,6 +4499,16 @@ function wireEvents() {
   $$(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       setActiveTab(btn.dataset.tab, { historyMode: "push" });
+    });
+  });
+
+  $$("[data-inline-view]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const pageId = btn.dataset.inlineView;
+      const label = btn.dataset.inlineLabel || resolvePageLabel(pageId);
+      if (pageId) selectPreviewPage(pageId, label);
     });
   });
 
