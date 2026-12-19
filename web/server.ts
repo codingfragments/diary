@@ -619,6 +619,29 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       const slug = altMatch[2]!;
       if (findCrafted(slug)) return craftedItemRelPath(slug);
     }
+    if (targetPage.startsWith("notes-sec:")) {
+      const parts = targetPage.slice(10).split(":");
+      const slug = parts[0] || "";
+      const sec = (cfg.options.note_sections || []).find((s) => s.slug === slug);
+      if (sec) {
+        const idx = Math.max(1, Number(parts[1] || "1"));
+        const flat: string[] = [];
+        for (const p of sec.pages || []) {
+          for (let k = 0; k < Math.max(1, p.copies || 1); k++) flat.push(p.template);
+        }
+        const tpl = flat[idx - 1] || "dotted";
+        if (findCrafted(tpl)) return `note section '${slug}' page ${idx} uses crafted '${tpl}' -> ${craftedItemRelPath(tpl)}`;
+        if (ALLOWED_TEMPLATE_SLUGS.has(tpl)) return `note section '${slug}' page ${idx} embeds template '${tpl}' (pages/templates.typ / pages/notes.typ)`;
+      }
+      return "pages/notes.typ";
+    }
+    if (targetPage.startsWith("custom:")) {
+      const slug = targetPage.slice(7);
+      const cp = (cfg.options.custom_pages || []).find((c) => c.slug === slug);
+      if (cp?.style && findCrafted(cp.style)) return craftedItemRelPath(cp.style);
+      if (cp?.style && ALLOWED_TEMPLATE_SLUGS.has(cp.style)) return `pages/templates.typ (template '${cp.style}') or pages/notes.typ`;
+      return "pages/notes.typ";
+    }
     if (targetPage === "week") return altHint("week", cfg.options.week_variant, "pages/week.typ");
     if (targetPage === "month-jan" || targetPage === "month-may") return altHint("month", cfg.options.month_variant, "pages/month.typ");
     if (targetPage === "day-weekday") return altHint("workday", cfg.options.workday_variant, "pages/day.typ");
@@ -2057,7 +2080,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             configNames: body.configNames,
             conflictPolicy: policy,
             configRename: body.configRename,
-            activateConfig: body.activateConfig ?? null,
+            activateConfig: body.activateConfig,
           });
           if (summary.activatedConfig) {
             await setActiveConfigName(summary.activatedConfig);

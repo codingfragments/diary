@@ -73,6 +73,7 @@ const state = {
   bundleTab: "export", // "export" | "import"
   bundleImportBase64: null,
   bundleInspectData: null,
+  pageChangeModalOpen: false,
   urlReady: false,
   applyingUrlDepth: 0,
   lastSyncedUrl: null,
@@ -503,6 +504,7 @@ function getCurrentActiveModal() {
   if (LIGHTBOX.open) return "lightbox";
   if (ANN.open) return "annotator";
   if (state.diffModalOpen) return "diff";
+  if (state.pageChangeModalOpen) return "request";
   if (state.bundleModalOpen) return "bundle";
   if (state.craftModalOpen) return "craft";
   if (state.buildModalOpen) return "build";
@@ -566,6 +568,8 @@ function updateDocumentTitle() {
     prefix = state.diffCtx?.title ? `Change: ${state.diffCtx.title}` : "Change — Typst Diff";
   } else if (modal === "bundle") {
     prefix = state.bundleTab === "import" ? "Import Customizations" : "Export Customizations";
+  } else if (modal === "request") {
+    prefix = `Request Change: ${resolvePageLabel(state.selectedPage)}`;
   } else if (modal === "craft") {
     prefix = state.craftRefiningSlug ? `Refine ${state.craftRefiningSlug}` : "Craft with LLM";
   } else if (modal === "build") {
@@ -4316,10 +4320,18 @@ function renderBundleImportPreview(data) {
   );
 
   if ((items.configs || []).length > 0) {
+    if (state.dirty) {
+      box.appendChild(
+        el("div", {
+          class: "build-status error",
+          text: `Warning: '${state.activeConfig}.yaml' has unsaved edits. Importing and activating a bundled config will discard those unsaved edits unless you save first.`,
+        }),
+      );
+    }
     box.appendChild(
       el("label", { class: "check-inline small muted" }, [
-        el("input", { type: "checkbox", id: "bundle-imp-activate" }),
-        "Switch active config to imported config after import",
+        el("input", { type: "checkbox", id: "bundle-imp-activate", checked: true }),
+        "Make imported config active after import",
       ]),
     );
   }
@@ -4464,8 +4476,18 @@ function wireBundleModal() {
     }
     const selectedCfgs = getVals("config");
     const activateChecked = Boolean($("#bundle-imp-activate")?.checked);
+    const inspectedCfgs = state.bundleInspectData?.items?.configs || [];
+    const preferredOrig =
+      selectedCfgs.find((name) => inspectedCfgs.some((c) => c.name === name && c.isActiveAtExport)) || selectedCfgs[0];
     const activateTarget =
-      activateChecked && selectedCfgs.length > 0 ? configRename[selectedCfgs[0]] || selectedCfgs[0] : null;
+      activateChecked && preferredOrig ? configRename[preferredOrig] || preferredOrig : null;
+
+    if (activateTarget && state.dirty) {
+      const ok = window.confirm(
+        `You have unsaved edits in '${state.activeConfig}.yaml'.\n\nImport and switch active config to '${activateTarget}.yaml', discarding your unsaved edits?`,
+      );
+      if (!ok) return;
+    }
 
     const btn = $("#btn-bundle-apply");
     btn.disabled = true;
@@ -4482,7 +4504,7 @@ function wireBundleModal() {
           configNames: selectedCfgs,
           conflictPolicy: $("#bundle-import-policy")?.value || "version",
           configRename,
-          activateConfig: activateTarget,
+          activateConfig: activateChecked ? activateTarget : null,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -4500,7 +4522,14 @@ function wireBundleModal() {
         for (const p of data.profileList) state.profiles[p.name] = p.profile;
       }
       if (data.configNames) state.configNames = data.configNames;
-      if (data.activeConfig && data.config && !state.dirty) {
+      if (data.summary?.activatedConfig && data.activeConfig && data.config) {
+        state.activeConfig = data.activeConfig;
+        state.config = data.config;
+        state.dirty = false;
+        state.editRev += 1;
+        $("#dirty-badge").classList.add("hidden");
+        clearConfigLocalState();
+      } else if (data.activeConfig && data.config && !state.dirty) {
         state.activeConfig = data.activeConfig;
         state.config = data.config;
       }
@@ -4518,12 +4547,157 @@ function wireBundleModal() {
       if (s.imported?.length) parts.push(`${s.imported.length} imported`);
       if (s.versioned?.length) parts.push(`${s.versioned.length} versioned`);
       if (s.skipped?.length) parts.push(`${s.skipped.length} skipped`);
+      if (s.activatedConfig) parts.push(`active: ${s.activatedConfig}.yaml`);
       showToast(`Bundle import complete: ${parts.join(", ") || "no changes"}`);
     } finally {
       btn.disabled = false;
       btn.textContent = "Import Selected";
       updateBundleImportSummary();
     }
+  });
+}
+
+function openPageChangeModal({ historyMode = "push" } = {}) {
+  const pageId = state.previewPageType || state.selectedPage || DEFAULT_PAGE;
+  const profileId = state.previewProfileUsed || state.previewProfile || getDefaultProfileName();
+  const profObj = (state.profileList || []).find((p) => p.name === profileId);
+
+  let extraVariant = "";
+  const opts = state.config?.options || {};
+  if (pageId === "week" && opts.week_variant && opts.week_variant !== "classic") {
+    extraVariant = ` · variant: ${opts.week_variant}`;
+  } else if ((pageId === "month-jan" || pageId === "month-may") && opts.month_variant && opts.month_variant !== "classic") {
+    extraVariant = ` · variant: ${opts.month_variant}`;
+  } else if (pageId === "day-weekday" && opts.workday_variant) {
+    extraVariant = ` · variant: ${opts.workday_variant}`;
+  } else if (pageId === "day-weekend" && opts.weekend_variant) {
+    extraVariant = ` · variant: ${opts.weekend_variant}`;
+  } else if (pageId === "day-notes" && opts.weekday_notes_style) {
+    extraVariant = ` · style: ${opts.weekday_notes_style}`;
+  }
+
+  $("#pc-target-id").value = pageId;
+  $("#pc-target-display").value = `${resolvePageLabel(pageId)} (${pageId})${extraVariant}`;
+  $("#pc-profile-id").value = profileId;
+  $("#pc-profile-display").value = profObj ? `${profObj.device} (${profileId})` : profileId;
+  $("#pc-title").value = "";
+  $("#pc-prompt").value = "";
+
+  const saveBtn = $("#btn-pc-save");
+  const saveRunBtn = $("#btn-pc-save-run");
+  const hint = $("#pc-hint");
+  if (state.studio.llmEnabled) {
+    if (saveBtn) {
+      saveBtn.textContent = "Save Request";
+      saveBtn.className = "btn secondary";
+    }
+    if (saveRunBtn) {
+      saveRunBtn.classList.remove("hidden");
+      saveRunBtn.disabled = Boolean(state.llmRunActive || state.craftBusy);
+    }
+    if (hint) hint.textContent = "Click 'Save & Run LLM' to execute immediately in an isolated overlay, or 'Save Request' to queue it in LLM Page Studio.";
+  } else {
+    if (saveBtn) {
+      saveBtn.textContent = "Save Request to Inbox";
+      saveBtn.className = "btn primary";
+    }
+    if (saveRunBtn) saveRunBtn.classList.add("hidden");
+    if (hint) hint.textContent = `Offline mode: saves to ${state.studio.inboxDir || "~/.local/cf-diary/requests"}. Restart with --enable-llm to execute live.`;
+  }
+
+  state.pageChangeModalOpen = true;
+  $("#page-change-modal")?.classList.remove("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+  $("#pc-title")?.focus();
+}
+
+function closePageChangeModal({ historyMode = "push" } = {}) {
+  if (!state.pageChangeModalOpen && $("#page-change-modal")?.classList.contains("hidden")) return;
+  state.pageChangeModalOpen = false;
+  $("#page-change-modal")?.classList.add("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+}
+
+function wirePageChangeModal() {
+  $("#btn-close-page-change")?.addEventListener("click", () => closePageChangeModal({ historyMode: "push" }));
+  $("#page-change-backdrop")?.addEventListener("click", () => closePageChangeModal({ historyMode: "push" }));
+
+  const submitPageChange = async (runNow) => {
+    const targetPage = $("#pc-target-id").value;
+    const profile = $("#pc-profile-id").value;
+    const title = $("#pc-title").value.trim();
+    const prompt = $("#pc-prompt").value.trim();
+    if (!title || !prompt) {
+      showToast("Title and instructions are required", true);
+      return;
+    }
+
+    const saveBtn = $("#btn-pc-save");
+    const runBtn = $("#btn-pc-save-run");
+    if (saveBtn) saveBtn.disabled = true;
+    if (runBtn) runBtn.disabled = true;
+    try {
+      const res = await fetch("/api/requests", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: "change",
+          targetPage,
+          profile,
+          title,
+          prompt,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Could not create request", true);
+        return;
+      }
+      await refreshRequests();
+      closePageChangeModal({ historyMode: null });
+
+      const created = data.request;
+      if (runNow && created?.id && state.studio.llmEnabled) {
+        showToast("Request created — starting LLM run...");
+        startLlmForRequest(created.id, created.title);
+        return;
+      }
+
+      const actions = [];
+      if (state.studio.llmEnabled && created?.id && !state.llmRunActive) {
+        actions.push({
+          label: "Start LLM Now",
+          className: "btn primary small",
+          onClick: () => startLlmForRequest(created.id, created.title),
+        });
+      }
+      actions.push({
+        label: "Open LLM Page Studio",
+        className: "btn secondary small",
+        onClick: () => openStudioTabAndFocusRequests(created?.id || null),
+      });
+      showActionToast(
+        "Change request saved",
+        data.llmEnabled
+          ? `Target: ${resolvePageLabel(targetPage)} (${profile}). Run it anytime from LLM Page Studio.`
+          : `Saved to ${created?.savedPath || "offline inbox"}.`,
+        actions,
+      );
+      syncUrlFromState("push");
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+      if (runBtn) runBtn.disabled = Boolean(state.llmRunActive || state.craftBusy);
+    }
+  };
+
+  $("#form-page-change")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await submitPageChange(false);
+  });
+  $("#btn-pc-save-run")?.addEventListener("click", async () => {
+    const form = $("#form-page-change");
+    if (form && !form.reportValidity()) return;
+    await submitPageChange(true);
   });
 }
 
@@ -5059,6 +5233,9 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     if (parsed.modal !== "bundle") {
       closeBundleModal({ historyMode: null });
     }
+    if (parsed.modal !== "request") {
+      closePageChangeModal({ historyMode: null });
+    }
     if (parsed.modal !== "annotator" && ANN.open) {
       forceCloseAnnotator({ historyMode: null });
     }
@@ -5096,6 +5273,8 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
       }
     } else if (parsed.modal === "bundle") {
       openBundleModal({ tab: parsed.bundleTab || "export", historyMode: null });
+    } else if (parsed.modal === "request") {
+      openPageChangeModal({ historyMode: null });
     } else if (parsed.modal === "craft") {
       openCraftModal({
         kind: parsed.craftKind,
@@ -5249,15 +5428,7 @@ function wireEvents() {
 
   $("#btn-refresh-preview").addEventListener("click", () => renderPreview());
   $("#btn-request-this-page").addEventListener("click", () => {
-    $("#req-kind").value = "change";
-    $("#req-target-wrap").classList.remove("hidden");
-    $("#req-new-slug-wrap").classList.add("hidden");
-    if (Array.from($("#req-target").options).some((o) => o.value === state.selectedPage)) {
-      $("#req-target").value = state.selectedPage;
-    }
-    $("#req-profile").value = state.previewProfile;
-    setActiveTab("studio", { historyMode: "push" });
-    $("#req-title").focus();
+    openPageChangeModal({ historyMode: "push" });
   });
 
   $("#req-kind").addEventListener("change", (e) => {
@@ -5775,6 +5946,8 @@ function wireEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.diffModalOpen && !ANN.open && !LIGHTBOX.open) {
       closeChangeDiffModal({ historyMode: "push" });
+    } else if (e.key === "Escape" && state.pageChangeModalOpen && !ANN.open && !LIGHTBOX.open) {
+      closePageChangeModal({ historyMode: "push" });
     } else if (e.key === "Escape" && state.bundleModalOpen && !ANN.open && !LIGHTBOX.open) {
       closeBundleModal({ historyMode: "push" });
     } else if (e.key === "Escape" && state.craftModalOpen && !ANN.open && !LIGHTBOX.open) {
@@ -5904,6 +6077,7 @@ wireLightbox();
 wireCraftModal();
 wireDiffModal();
 wireBundleModal();
+wirePageChangeModal();
 wireEvents();
 loadInitialState({ fromUrl: true })
   .then(() => fetchLlmModelsIfEnabled())

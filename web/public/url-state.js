@@ -12,7 +12,7 @@ export const DEFAULT_REQ_KIND = "change";
 export const DEFAULT_ANN_TOOL = "box";
 export const DEFAULT_ANN_COLOR = "#d0021b";
 
-export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft", "diff", "bundle"]);
+export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft", "diff", "bundle", "request"]);
 export const VALID_BUNDLE_TABS = new Set(["export", "import"]);
 export const VALID_CRAFT_KINDS = new Set(["alternative", "page"]);
 export const VALID_CRAFT_SLOTS = new Set(["week", "month", "notes", "workday", "weekend"]);
@@ -218,10 +218,11 @@ export function buildStudioUrl(ui, opts = {}) {
     qs.set("config", ui.config);
   }
 
-  // 2. Preview page / profile / bare (when on Pages tab, or annotator/live-preview lightbox is open)
+  // 2. Preview page / profile / bare (when on Pages tab, or annotator/request/live-preview lightbox is open)
   const needsPreviewParams =
     tab === "pages" ||
     modal === "annotator" ||
+    modal === "request" ||
     (modal === "lightbox" && !ui.lightboxReq);
 
   if (needsPreviewParams) {

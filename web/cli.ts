@@ -16,6 +16,7 @@ import {
 } from "./bundle.ts";
 import { CLI_USAGE, defaultStudioCliConfig, expandHome, parseStudioCliArgs } from "./cli-config.ts";
 import {
+  atomicWriteFile,
   ensureDataHomeInitialized,
   listAllProfiles,
   listConfigNames,
@@ -293,6 +294,8 @@ async function cmdImport(appRoot: string, args: string[]) {
   let rest = [...args];
   const dryRun = rest.includes("--dry-run");
   rest = rest.filter((a) => a !== "--dry-run");
+  const noActivate = rest.includes("--no-activate");
+  rest = rest.filter((a) => a !== "--no-activate");
 
   // Collect repeatable --rename-config old=new pairs
   const configRename: Record<string, string> = {};
@@ -350,14 +353,20 @@ async function cmdImport(appRoot: string, args: string[]) {
     configNames: parseCliListSel(fCfg.value, "all"),
     conflictPolicy: rawPolicy as ConflictPolicy,
     configRename,
-    activateConfig: fActivate.value,
+    activateConfig: noActivate ? null : (fActivate.value ?? undefined),
   });
+  if (summary.activatedConfig) {
+    await atomicWriteFile(paths.studioStatePath, JSON.stringify({ activeConfig: summary.activatedConfig }, null, 2));
+  }
   console.log(`Imported from ${zipPath}:`);
   console.log(`  Imported (${summary.imported.length}): ${summary.imported.join(", ") || "(none)"}`);
   if (summary.versioned.length > 0) console.log(`  Versioned (${summary.versioned.length}): ${summary.versioned.join(", ")}`);
   if (summary.skipped.length > 0) console.log(`  Skipped (${summary.skipped.length}): ${summary.skipped.join(", ")}`);
   if (summary.renamedConfigs.length > 0) {
     console.log(`  Renamed configs: ${summary.renamedConfigs.map((r) => `${r.from} -> ${r.to}`).join(", ")}`);
+  }
+  if (summary.activatedConfig) {
+    console.log(`  Active config: ${summary.activatedConfig}.yaml`);
   }
 }
 

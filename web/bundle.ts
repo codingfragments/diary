@@ -831,6 +831,7 @@ export async function applyCustomizationBundle(
   const postCraftedManifest = await loadCraftedManifest(paths.craftedDir);
   const postCraftedCtx = buildCraftedValidationContext(postCraftedManifest);
   const existingCfgSet = new Set(await listConfigNames(paths));
+  const importedConfigs: Array<{ orig: string; target: string; isActiveAtExport: boolean }> = [];
 
   for (const origName of selConfigs) {
     const entry = inspected.items.configs.find((c) => c.name === origName);
@@ -867,6 +868,7 @@ export async function applyCustomizationBundle(
 
     await saveNamedConfig(paths, targetName, check.config);
     existingCfgSet.add(targetName);
+    importedConfigs.push({ orig: origName, target: targetName, isActiveAtExport: Boolean(entry.isActiveAtExport) });
     if (targetName !== origName) {
       summary.renamedConfigs.push({ from: origName, to: targetName });
       summary.imported.push(`config:${origName} -> ${targetName}`);
@@ -875,8 +877,13 @@ export async function applyCustomizationBundle(
     }
   }
 
-  if (opts.activateConfig && SAFE_NAME_RE.test(opts.activateConfig) && existingCfgSet.has(opts.activateConfig)) {
+  // Activate explicitly requested config, or by default (when activateConfig is undefined)
+  // automatically activate the imported config (preferring the one marked active at export).
+  if (typeof opts.activateConfig === "string" && SAFE_NAME_RE.test(opts.activateConfig) && existingCfgSet.has(opts.activateConfig)) {
     summary.activatedConfig = opts.activateConfig;
+  } else if (opts.activateConfig === undefined && importedConfigs.length > 0) {
+    const preferred = importedConfigs.find((c) => c.isActiveAtExport) ?? importedConfigs[0]!;
+    summary.activatedConfig = preferred.target;
   }
 
   return summary;
