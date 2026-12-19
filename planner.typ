@@ -17,6 +17,7 @@
 )
 #import "lib/adaptive.typ": (
   lbl-hub, lbl-templates-index-page, templates-index-page-count,
+  lbl-notes-index-page, lbl-note-section-page, notes-toc-page-count,
   lbl-crafted-page, lbl-crafted-quarter, lbl-crafted-month, lbl-crafted-week,
 )
 #import "pages/year.typ": year-page
@@ -25,7 +26,10 @@
 #import "pages/day.typ": day-page, day-notes-page
 #import "pages/projects.typ": project-slots, projects-index-page, project-page
 #import "pages/areas.typ": area-slots, areas-index-page, area-page
-#import "pages/notes.typ": notes-pool-slots, notes-index-page, notes-page
+#import "pages/notes.typ": (
+  notes-pool-slots, notes-index-page, notes-page,
+  enabled-note-sections, note-section-expanded-pages, note-section-copy-slots,
+)
 #import "pages/extras.typ": (
   year-goals-page, reading-log-page, tv-log-page, quarter-page,
   month-habits-page, month-fitness-page, month-gratitude-page, month-review-page,
@@ -102,10 +106,14 @@
 #let proj-list = project-slots(cfg)
 #let area-list = area-slots(cfg)
 #let pool-list = notes-pool-slots(cfg)
+#let note-sections = enabled-note-sections(cfg)
+#let note-section-copies = note-section-copy-slots(cfg)
+#let eff-pool-count = if inc-notes-pool { pool-list.len() } else { 0 }
 #let all-weeks = year-weeks(year, week-start: week-start)
 #let proj-notes-n = cfg.at("projects", default: (:)).at("notes_per_item", default: 0)
 #let area-notes-n = cfg.at("areas", default: (:)).at("notes_per_item", default: 0)
 #let notes-has-index = cfg.at("notes_pool", default: (:)).at("index", default: true)
+#let notes-index-pages-n = if notes-has-index { notes-toc-page-count(eff-pool-count, note-section-copies.len()) } else { 0 }
 
 // Validate capacities & custom page styles eagerly (protects direct YAML builds as well as web studio)
 #assert(pool-list.len() <= 54, message: "notes_pool exceeds 54-page index capacity (got " + str(pool-list.len()) + ")")
@@ -113,12 +121,24 @@
 #assert(area-list.len() <= 20, message: "Total areas (active + spares) exceeds 20-slot index capacity (got " + str(area-list.len()) + ")")
 #assert(proj-notes-n <= 4, message: "projects.notes_per_item must be <= 4 (got " + str(proj-notes-n) + ")")
 #assert(area-notes-n <= 4, message: "areas.notes_per_item must be <= 4 (got " + str(area-notes-n) + ")")
+#let is-valid-note-pattern(st) = {
+  st in ("dotted", "lined", "blank") or crafted-alt-meta("notes", st) != none or template-meta(st) != none
+}
 #for cp in custom-pages {
   let st = cp.at("style", default: "dotted")
   assert(
-    st in ("dotted", "lined", "blank") or crafted-alt-meta("notes", st) != none,
+    is-valid-note-pattern(st),
     message: "Invalid custom page style '" + str(st) + "' for slug '" + str(cp.slug) + "'",
   )
+}
+#for sec in note-sections {
+  for p in sec.at("pages", default: ()) {
+    let tpl = p.at("template", default: "dotted")
+    assert(
+      is-valid-note-pattern(tpl),
+      message: "Invalid note_sections template '" + str(tpl) + "' in section '" + str(sec.slug) + "'",
+    )
+  }
 }
 
 // Exact dynamically computed full-build label list (preserves page order invariants)
@@ -175,9 +195,16 @@
     }
     if inc-month-review { out.push(lbl-month-review(year, m)) }
   }
+  if notes-index-pages-n > 0 {
+    for p in range(1, notes-index-pages-n + 1) { out.push(lbl-notes-index-page(p)) }
+  }
   if inc-notes-pool and pool-list.len() > 0 {
-    if notes-has-index { out.push(lbl-notes-index()) }
     for item in pool-list { out.push(lbl-notes-pool(item.num)) }
+  }
+  for sc in note-section-copies {
+    for pi in range(1, sc.page_count + 1) {
+      out.push(lbl-note-section-page(sc.slug, sc.copy_num, pi))
+    }
   }
   for cp in custom-pages {
     out.push(lbl-custom(cp.slug))
@@ -330,6 +357,37 @@
       (cp.title, id),
     ),
     right-counter: "Custom",
+    active-nav: "notes",
+    available: available,
+  )
+}
+
+#let emit-note-section-page(sc, page-idx, available) = {
+  let id = lbl-note-section-page(sc.slug, sc.copy_num, page-idx)
+  let tpl = sc.pages.at(page-idx - 1)
+  let prev-l = if page-idx > 1 { lbl-note-section-page(sc.slug, sc.copy_num, page-idx - 1) } else { none }
+  let next-l = if page-idx < sc.page_count { lbl-note-section-page(sc.slug, sc.copy_num, page-idx + 1) } else { none }
+  let copy-suffix = if sc.total_copies > 1 { " · " + pad2(sc.copy_num) } else { "" }
+  let page-title = sc.title + copy-suffix
+  let tpl-m = template-meta(tpl)
+  let tpl-sub = if tpl-m != none { tpl-m.title } else { upper(tpl) }
+  notes-page(
+    prof,
+    cfg,
+    page-id: id,
+    kicker: "Notes Section · " + tpl-sub,
+    title: page-title,
+    style: tpl,
+    owner-label: lbl-notes-index(),
+    owner-title: "Notes",
+    prev-lbl: prev-l,
+    next-lbl: next-l,
+    crumbs: (
+      (str(year), lbl-year(year)),
+      ("Notes", lbl-notes-index()),
+      (page-title, lbl-note-section-page(sc.slug, sc.copy_num, 1)),
+    ),
+    right-counter: str(page-idx) + " / " + str(sc.page_count),
     active-nav: "notes",
     available: available,
   )
@@ -531,7 +589,25 @@
   } else if single-page-type == "area-note" {
     emit-area-note(a1, 1, empty-avail)
   } else if single-page-type == "notes-index" {
-    notes-index-page(prof, cfg, available: empty-avail)
+    if notes-index-pages-n > 1 {
+      notes-index-page(prof, cfg, page-num: 1, total-index-pages: notes-index-pages-n, available: empty-avail)
+    } else {
+      notes-index-page(prof, cfg, available: empty-avail)
+    }
+  } else if single-page-type.starts-with("notes-index-p:") {
+    let pnum = int(single-page-type.slice(14))
+    let tot = calc.max(1, notes-index-pages-n)
+    notes-index-page(prof, cfg, page-num: calc.min(tot, calc.max(1, pnum)), total-index-pages: tot, available: empty-avail)
+  } else if single-page-type.starts-with("notes-sec:") {
+    let rest = single-page-type.slice(10)
+    let parts = rest.split(":")
+    let slug = parts.at(0)
+    let p-idx = if parts.len() > 1 { int(parts.at(1)) } else { 1 }
+    let matched = note-section-copies.filter(s => s.slug == slug and s.copy_num == 1)
+    assert(matched.len() > 0, message: "Unknown or disabled note section slug: " + slug)
+    let sc = matched.at(0)
+    let clamped = calc.min(sc.page_count, calc.max(1, p-idx))
+    emit-note-section-page(sc, clamped, empty-avail)
   } else if single-page-type == "notes-dotted" {
     let hit = pool-list.filter(x => x.style == "dotted")
     let item = if hit.len() > 0 { hit.at(0) } else { (num: 1, style: "dotted", tag: "DOT") }
@@ -647,9 +723,16 @@
     if weekday-notes-on { avail.push(lbl-day-notes(d-fri)) }
     avail.push(lbl-day(d-sat))
   }
+  if notes-index-pages-n > 0 {
+    for p in range(1, notes-index-pages-n + 1) { avail.push(lbl-notes-index-page(p)) }
+  }
   if inc-notes-pool and lined-pool != none {
-    if notes-has-index { avail.push(lbl-notes-index()) }
     avail.push(lbl-notes-pool(lined-pool.num))
+  }
+  for sc in note-section-copies.filter(s => s.copy_num == 1) {
+    for pi in range(1, sc.page_count + 1) {
+      avail.push(lbl-note-section-page(sc.slug, 1, pi))
+    }
   }
   for cp in custom-pages { avail.push(lbl-custom(cp.slug)) }
   for item in crafted-diary { avail.push(lbl-crafted-page(item.slug)) }
@@ -693,9 +776,22 @@
     pages.push(day-page(prof, cfg, d-sat, holidays-by-date: hols, available: avail))
   }
   if inc-month-review { pages.push(month-review-page(prof, cfg, 1, available: avail)) }
+  if notes-index-pages-n > 0 {
+    if notes-index-pages-n > 1 {
+      for p in range(1, notes-index-pages-n + 1) {
+        pages.push(notes-index-page(prof, cfg, page-num: p, total-index-pages: notes-index-pages-n, available: avail))
+      }
+    } else {
+      pages.push(notes-index-page(prof, cfg, available: avail))
+    }
+  }
   if inc-notes-pool and lined-pool != none {
-    if notes-has-index { pages.push(notes-index-page(prof, cfg, available: avail)) }
     pages.push(emit-pool-note(lined-pool, avail))
+  }
+  for sc in note-section-copies.filter(s => s.copy_num == 1) {
+    for pi in range(1, sc.page_count + 1) {
+      pages.push(emit-note-section-page(sc, pi, avail))
+    }
   }
   for cp in custom-pages {
     pages.push(emit-custom-page(cp, avail))
@@ -791,12 +887,23 @@
     }
     if inc-month-review { pages.push(month-review-page(prof, cfg, m, available: link-avail)) }
   }
-  if inc-notes-pool and pool-list.len() > 0 {
-    if notes-has-index {
+  if notes-index-pages-n > 0 {
+    if notes-index-pages-n > 1 {
+      for p in range(1, notes-index-pages-n + 1) {
+        pages.push(notes-index-page(prof, cfg, page-num: p, total-index-pages: notes-index-pages-n, available: link-avail))
+      }
+    } else {
       pages.push(notes-index-page(prof, cfg, available: link-avail))
     }
+  }
+  if inc-notes-pool and pool-list.len() > 0 {
     for item in pool-list {
       pages.push(emit-pool-note(item, link-avail))
+    }
+  }
+  for sc in note-section-copies {
+    for pi in range(1, sc.page_count + 1) {
+      pages.push(emit-note-section-page(sc, pi, link-avail))
     }
   }
   for cp in custom-pages {

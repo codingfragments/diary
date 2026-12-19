@@ -588,11 +588,9 @@
 }
 
 // ---------- DISPATCHER ----------
-#let template-page(prof, cfg, slug, headerless: false, available: none) = {
-  let pid = if headerless { none } else { lbl-template(slug) }
-  let f = tpl-geom(prof, headerless: headerless)
-  tpl-chrome(prof, cfg, pid, headerless: headerless, available: available)
-
+// Reusable body renderer so Custom Pages and Composable Note Sections can embed any
+// built-in or crafted template cleanly inside Notes chrome (`f = (pw, ph, ml, mr, w, top, bot, h)`).
+#let render-template-body(prof, f, slug) = {
   if slug == "meeting-notes" { render-meeting-notes(prof, f) }
   else if slug == "one-on-one" { render-one-on-one(prof, f) }
   else if slug == "future-log" { render-future-log(prof, f) }
@@ -613,4 +611,11 @@
   else if slug == "paper-isometric" { render-paper-isometric(prof, f) }
   else if template-meta(slug) != none { render-crafted-template(slug, prof, f) }
   else { panic("Unknown template slug: " + str(slug)) }
+}
+
+#let template-page(prof, cfg, slug, headerless: false, available: none) = {
+  let pid = if headerless { none } else { lbl-template(slug) }
+  let f = tpl-geom(prof, headerless: headerless)
+  tpl-chrome(prof, cfg, pid, headerless: headerless, available: available)
+  render-template-body(prof, f, slug)
 }

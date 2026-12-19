@@ -9,6 +9,8 @@
 // ---------- ADAPTIVE & CRAFTED SEMANTIC LABELS ----------
 #let lbl-hub() = "hub"
 #let lbl-templates-index-page(n) = if n <= 1 { "templates" } else { "templates-" + str(n) }
+#let lbl-notes-index-page(n) = if n <= 1 { "notes-index" } else { "notes-index-" + str(n) }
+#let lbl-note-section-page(slug, copy-idx, page-idx) = "notes-sec-" + slug + "-" + pad2(copy-idx) + "-p" + pad2(page-idx)
 #let lbl-crafted-page(slug) = "crafted-" + slug
 #let lbl-crafted-quarter(slug, year, q) = "crafted-" + slug + "-" + str(year) + "-Q" + str(q)
 #let lbl-crafted-month(slug, year, month) = "crafted-" + slug + "-" + str(year) + "-" + pad2(month)
@@ -16,6 +18,18 @@
 
 #let templates-index-page-count(total) = {
   if total <= 30 { 1 } else { calc.ceil(total / 24) }
+}
+
+// Notes Index TOC page count:
+// - When zero note_sections exist, stays 1 page (exact legacy Notes Pool layout up to 54 pool pages).
+// - When note_sections exist, renders 26 rows per page (2 cols x 13 rows, >= 22 pt tall) and auto-paginates.
+#let notes-toc-page-count(pool-len, section-copies-len) = {
+  if section-copies-len <= 0 {
+    if pool-len > 0 { 1 } else { 0 }
+  } else {
+    let total = pool-len + section-copies-len
+    calc.max(1, calc.ceil(total / 26))
+  }
 }
 
 // ---------- ADAPTIVE HEADER PILL BAR ----------

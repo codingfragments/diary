@@ -639,6 +639,23 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       if (!isValidSlug(slug)) return false;
       return cfg.options.custom_pages.some((c) => c.slug === slug && c.enabled !== false);
     }
+    if (pageType.startsWith("notes-index-p:")) {
+      const n = Number(pageType.slice(14));
+      return Number.isInteger(n) && n >= 1 && n <= 20;
+    }
+    if (pageType.startsWith("notes-sec:")) {
+      const parts = pageType.slice(10).split(":");
+      const slug = parts[0] || "";
+      if (!isValidSlug(slug)) return false;
+      const sec = (cfg.options.note_sections || []).find((s) => s.slug === slug && s.enabled !== false);
+      if (!sec) return false;
+      if (parts.length > 1) {
+        const idx = Number(parts[1]);
+        const maxP = sec.pages.reduce((a, p) => a + Math.max(0, p.copies || 0), 0);
+        return Number.isInteger(idx) && idx >= 1 && idx <= Math.max(1, maxP);
+      }
+      return true;
+    }
     if (pageType.startsWith("week-alt:")) {
       const id = pageType.slice(9);
       return id === "classic" || (craftedCtx?.alternatives.week || []).includes(id);
@@ -1595,11 +1612,24 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               for (const cp of cfg.options.custom_pages) {
                 if (cp.style === slug) { cp.style = "dotted"; pruned = true; }
               }
+              for (const sec of cfg.options.note_sections || []) {
+                for (const p of sec.pages || []) {
+                  if (p.template === slug) { p.template = "dotted"; pruned = true; }
+                }
+              }
             }
           } else if (removed.cadence === "template") {
             const before = cfg.options.enabled_templates.length;
             cfg.options.enabled_templates = cfg.options.enabled_templates.filter((s) => s !== slug);
             if (cfg.options.enabled_templates.length !== before) pruned = true;
+            for (const cp of cfg.options.custom_pages) {
+              if (cp.style === slug) { cp.style = "dotted"; pruned = true; }
+            }
+            for (const sec of cfg.options.note_sections || []) {
+              for (const p of sec.pages || []) {
+                if (p.template === slug) { p.template = "dotted"; pruned = true; }
+              }
+            }
           } else {
             const before = cfg.options.enabled_crafted_pages.length;
             cfg.options.enabled_crafted_pages = cfg.options.enabled_crafted_pages.filter((s) => s !== slug);

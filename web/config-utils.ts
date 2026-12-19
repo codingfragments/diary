@@ -18,6 +18,19 @@ export interface CustomPageItem {
   enabled?: boolean;
 }
 
+export interface NoteSectionPageItem {
+  template: string;
+  copies: number;
+}
+
+export interface NoteSectionItem {
+  slug: string;
+  title: string;
+  copies: number;
+  enabled?: boolean;
+  pages: NoteSectionPageItem[];
+}
+
 export interface HolidayItem {
   date: string;
   name: string;
@@ -68,6 +81,7 @@ export interface PlannerConfig {
     enabled_templates: string[];
     enabled_crafted_pages: string[];
     custom_pages: CustomPageItem[];
+    note_sections: NoteSectionItem[];
   };
   holidays: HolidayItem[];
   fixed_dates: FixedDateItem[];
@@ -108,6 +122,7 @@ export interface PageBreakdown {
   days_weekend: number;
   weekday_notes: number;
   notes_pool: number;
+  note_sections: number;
   custom_pages: number;
   crafted_pages: number;
   hub: number;
@@ -124,6 +139,13 @@ export interface CraftedConfigContext {
 export function templatesIndexPageCount(enabledCount: number): number {
   if (enabledCount <= 0) return 0;
   return enabledCount <= 30 ? 1 : Math.ceil(enabledCount / 24);
+}
+
+export function notesTocPageCount(poolLen: number, sectionCopiesLen: number): number {
+  if (sectionCopiesLen <= 0) {
+    return poolLen > 0 ? 1 : 0;
+  }
+  return Math.max(1, Math.ceil((poolLen + sectionCopiesLen) / 26));
 }
 
 export const TEMPLATE_CATALOG = [
@@ -239,6 +261,20 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
             enabled: c?.enabled ?? true,
           }))
         : [],
+      note_sections: Array.isArray(opts.note_sections)
+        ? opts.note_sections.map((s: any) => ({
+            slug: s?.slug,
+            title: s?.title,
+            copies: s?.copies ?? 1,
+            enabled: s?.enabled ?? true,
+            pages: Array.isArray(s?.pages)
+              ? s.pages.map((p: any) => ({
+                  template: p?.template ?? "dotted",
+                  copies: p?.copies ?? 1,
+                }))
+              : [],
+          }))
+        : [],
     },
     holidays: Array.isArray(src.holidays) ? src.holidays : [],
     fixed_dates: Array.isArray(src.fixed_dates) ? src.fixed_dates : [],
@@ -330,8 +366,21 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
     Math.max(0, cfg.notes_pool.dotted) +
     Math.max(0, cfg.notes_pool.lined) +
     Math.max(0, cfg.notes_pool.blank);
-  const notesIndex = cfg.notes_pool.index !== false ? 1 : 0;
-  const notesPoolPages = inc.notes_pool && poolCount > 0 ? notesIndex + poolCount : 0;
+  const effPoolCount = inc.notes_pool ? poolCount : 0;
+
+  let sectionCopiesCount = 0;
+  let noteSectionPages = 0;
+  for (const sec of cfg.options.note_sections || []) {
+    if (sec.enabled === false) continue;
+    const copies = Math.max(0, sec.copies || 0);
+    const pagesPerCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(0, p.copies || 0), 0);
+    if (copies > 0 && pagesPerCopy > 0) {
+      sectionCopiesCount += copies;
+      noteSectionPages += copies * pagesPerCopy;
+    }
+  }
+  const notesIndexPages = cfg.notes_pool.index !== false ? notesTocPageCount(effPoolCount, sectionCopiesCount) : 0;
+  const notesPoolPages = notesIndexPages + effPoolCount;
 
   const customPages = cfg.options.custom_pages.filter((c) => c.enabled !== false).length;
   const enabledTplCount = cfg.options.enabled_templates.length;
@@ -367,6 +416,7 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
     daysWeekend +
     weekdayNotes +
     notesPoolPages +
+    noteSectionPages +
     customPages +
     craftedPagesCount +
     templatesSectionPages;
@@ -389,6 +439,7 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
     days_weekend: daysWeekend,
     weekday_notes: weekdayNotes,
     notes_pool: notesPoolPages,
+    note_sections: noteSectionPages,
     custom_pages: customPages,
     crafted_pages: craftedPagesCount,
     hub: hubPages,
@@ -620,7 +671,8 @@ export function validateConfig(
     seenCrafted.add(slug);
   }
 
-  // Validate custom pages
+  // Validate custom pages (accepts simple notes styles OR any built-in/crafted template slug)
+  const validNoteOrTemplate = new Set([...validNotesStyles, ...validTemplateSlugs]);
   const customSlugs = new Set<string>();
   for (const [i, cp] of c.options.custom_pages.entries()) {
     if (!isValidSlug(cp.slug)) errors.push(`options.custom_pages[${i}].slug '${cp.slug}' must match [a-z0-9-]`);
@@ -629,9 +681,45 @@ export function validateConfig(
     if (!cp.title || typeof cp.title !== "string" || !cp.title.trim()) {
       errors.push(`options.custom_pages[${i}].title must be non-empty`);
     }
-    if (!validNotesStyles.has(cp.style)) {
-      errors.push(`options.custom_pages[${i}].style must be dotted, lined, blank, or a crafted notes style`);
+    if (!validNoteOrTemplate.has(cp.style)) {
+      errors.push(`options.custom_pages[${i}].style '${cp.style}' must be a valid note pattern or template slug`);
     }
+  }
+
+  // Validate composable note_sections
+  const secSlugs = new Set<string>();
+  let totalSecPages = 0;
+  for (const [i, sec] of c.options.note_sections.entries()) {
+    if (!isValidSlug(sec.slug)) errors.push(`options.note_sections[${i}].slug '${sec.slug}' must match [a-z0-9-]`);
+    if (secSlugs.has(sec.slug)) errors.push(`Duplicate note section slug: '${sec.slug}'`);
+    secSlugs.add(sec.slug);
+    if (!sec.title || typeof sec.title !== "string" || !sec.title.trim()) {
+      errors.push(`options.note_sections[${i}].title must be non-empty`);
+    }
+    if (!Number.isInteger(sec.copies) || sec.copies < 1 || sec.copies > 30) {
+      errors.push(`options.note_sections[${i}].copies must be an integer 1..30`);
+    }
+    if (!Array.isArray(sec.pages) || sec.pages.length === 0) {
+      errors.push(`options.note_sections[${i}].pages must include at least one template or note pattern`);
+    } else {
+      let pagesPerCopy = 0;
+      for (const [j, p] of sec.pages.entries()) {
+        if (!validNoteOrTemplate.has(p.template)) {
+          errors.push(`options.note_sections[${i}].pages[${j}].template '${p.template}' is not a valid note pattern or template slug`);
+        }
+        if (!Number.isInteger(p.copies) || p.copies < 1 || p.copies > 20) {
+          errors.push(`options.note_sections[${i}].pages[${j}].copies must be an integer 1..20`);
+        } else {
+          pagesPerCopy += p.copies;
+        }
+      }
+      if (sec.enabled !== false && Number.isInteger(sec.copies)) {
+        totalSecPages += sec.copies * pagesPerCopy;
+      }
+    }
+  }
+  if (totalSecPages > 300) {
+    errors.push(`Total enabled note_sections pages (${totalSecPages}) exceeds 300-page safety cap`);
   }
 
   // Validate fixed dates

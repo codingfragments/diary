@@ -601,6 +601,51 @@ textarea { resize: vertical; }
   color: #6b7280;
 }
 
+.nsec-card {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+  background: #fbfcfe;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nsec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nsec-head input[type="text"] {
+  flex: 1;
+  min-width: 130px;
+}
+
+.nsec-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-left: 14px;
+  border-left: 2px solid var(--faint);
+}
+
+.nsec-step-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nsec-step-row select {
+  flex: 1;
+  min-width: 140px;
+}
+
+.nsec-step-row input[type="number"] {
+  width: 52px;
+}
+
 .req-head, .fb-head, .build-head {
   display: flex;
   justify-content: space-between;
