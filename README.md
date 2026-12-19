@@ -1,48 +1,88 @@
-# Diary 2027
+# Diary 2027 (`cf-diary`)
 
-My own planner and diary for 2027, made for e-paper tablets: the Supernote Manta and the reMarkable Paper Pro.
+A hyperlinked 2027 e-paper planner and diary generator with a local **Diary Studio** web app, built for **Supernote Manta**, **reMarkable Paper Pro**, **Supernote Nomad**, and custom e-paper tablets.
 
-It is one long PDF with tappable navigation. From any page you can jump to the year, a month, a week or a day, and to project and area pages. You write on it with the pen like on any PDF.
+One declarative YAML configuration compiles per-device PDFs in Typst with identical page order across devices, 7 mm+ tappable navigation, toolbar safe zones, and an optional embedded LLM design studio.
 
-The pages are generated from code and a few settings files, so the layout can be tuned per device without drawing anything by hand.
+---
 
-## Status
+## Fundamentals
 
-Early. There is a prototype of the day page and week page for 15 January 2027 in two versions:
+- **One config, every device**: Profiles (`manta`, `rmpro`, `nomad`, or custom) tune margins, colors, line weights, and font sizes while preserving exact page count and page order across devices (`manta == rmpro` parity verified on every build).
+- **Semantic hyperlinks**: Every tap target links to a stable Typst label (never a page number). Jump between Year, Quarters, Months, Weeks, Days, Projects, Areas, Notes, Templates, and the Adaptive Index Hub from any page.
+- **E-paper ergonomics**: Tap targets are `>= 7 mm (20 pt)`, toolbar/swipe/corner safe zones stay link-free, and fonts are bundled (`Poppins` and `Noto Sans Mono`).
+- **Separated User Data Home (`~/.local/cf-diary/`)**: Personal configs, custom device profiles, private template overrides, LLM-crafted pages, annotations, and builds live outside the app install so upgrades never overwrite your work.
+- **Offline by default, opt-in LLM studio**: Everything works locally and offline out of the box. Start with `--enable-llm` to unlock Vision annotation edits and embedded LLM crafting of new pages and layout alternatives.
 
-- `samples/planner-2027-sample-manta.pdf`: black and white, for the Supernote Manta
-- `samples/planner-2027-sample-rmpro.pdf`: with a blue accent, for the reMarkable Paper Pro
+---
 
-The PNG files next to them are previews.
+## First Steps
 
-## Try the sample on a device
+### 1. Install (Homebrew)
 
-- Supernote: copy the PDF into the `Document` folder (USB or Supernote Partner app), open it from Documents.
-- reMarkable: drag the PDF into the reMarkable desktop app or use the USB web interface, then open it.
-
-Tap the week strip on the day page or the Friday card on the week page to test the links.
-
-## Regenerate the sample
-
-Needs Python 3 with ReportLab and the Poppins and Noto Sans Mono fonts.
-
-```
-python3 prototype/planner_sample.py samples
+```fish
+brew tap codingfragments/tap
+brew install cf-diary
 ```
 
-Font paths in the script point to a Linux sandbox. On a Mac, change them to where the fonts are installed (for example `~/Library/Fonts`).
+Or run from source (requires `bun`, `typst`, `poppler`, and `python3`):
 
-## Where things are
+```fish
+git clone https://github.com/codingfragments/diary.git
+cd diary
+just studio
+```
 
-| Path | What |
+### 2. Verify Dependencies & Data Home
+
+```fish
+cf-diary init
+cf-diary doctor
+```
+
+### 3. Open Diary Studio
+
+```fish
+cf-diary studio
+```
+
+Visit `http://127.0.0.1:4270` to customize layouts, switch devices in the Live Typst Preview, click **Save Config**, and click **Build & Download PDFs**.
+
+To enable embedded LLM crafting and Vision annotations:
+
+```fish
+cf-diary studio --enable-llm
+```
+
+### 4. Headless CLI Build & Tablet Transfer
+
+```fish
+cf-diary build --config 2027 --profile manta,rmpro --mode full --out ~/Desktop/diary-2027
+```
+
+- **Supernote Manta / Nomad**: Copy `*-manta.pdf` (or `*-nomad.pdf`) into the tablet's `Document` folder.
+- **reMarkable Paper Pro**: Upload `*-rmpro.pdf` via the reMarkable desktop/mobile app or USB web UI.
+
+---
+
+## Key Features
+
+- **Flexible Calendar & Daily Layouts**: Mon/Sun week start, 4 built-in Workday layouts (`Classic`, `Deep Work`, `Cornell`, `Reflection`), 3 Weekend layouts, optional paired Weekday Notes pages (`Dotted`, `Lined`, `Blank`), configurable working-hours exclusion shading, and regional holidays + personal fixed dates.
+- **Projects, Areas, Notes & 18 Opt-In Templates**: Linked Project/Area hubs with spare slots, numbered Notes Pool, custom optional pages, and 18 Structured + Paper templates exportable standalone as headerless PDF + ZIP.
+- **Multi-Config & Custom Device Profiles**: Maintain separate named configs (e.g. `2027`, `work-2027`) and clone/tune device profiles for any e-paper tablet.
+- **Deep URL Navigation & Zoomable Lightbox**: Clean bookmarkable URLs (`/pages`, `/content`, `/profiles`, `/studio`, `/feedback` + full modal/control query params) with Back/Forward history and `Fit` / `1:1` / pan-zoom preview inspection.
+- **Graphical Page Annotator**: Draw boxes, arrows, freehand pen marks, and numbered pins mapped 1:1 to exact Typst pt coordinates on a 10 mm grid.
+- **Embedded LLM Crafting & Adaptive Navigation (`--enable-llm`)**: Design new layout alternatives (Week, Month, Notes, Workday, Weekend) and brand-new pages (Templates, Diary, Yearly, Quarterly, Monthly, Weekly) verified on both Manta and Paper Pro, with adaptive `+N Hub` header pills, an auto-generated Index Hub, and auto-paginating indexes.
+
+---
+
+## Documentation
+
+| Document | What you will find |
 |---|---|
-| `docs/SUMMARY.md` | What was discussed and decided |
-| `docs/PLAN.md` | Steps and dates to a finished planner before 1 January |
-| `docs/SETUP.md` | Page layout, page types, toolbar areas to avoid, navigation |
-| `AGENTS.md` | Instructions for coding agents working on this |
-| `prototype/` | The sample generator |
-| `samples/` | Sample PDFs and previews |
-
-## Next steps
-
-See `docs/PLAN.md`. The next things are: decide what goes on each page, measure the toolbar areas on both devices with a calibration page, then move the generator to Typst.
+| [`docs/TUTORIAL.md`](docs/TUTORIAL.md) | Hands-on step-by-step walkthrough from install to tablet PDF, custom profiles, visual annotations, and LLM crafting |
+| [`docs/MANUAL.md`](docs/MANUAL.md) | Complete user manual: CLI reference, User Data Home layout, every Studio tab and feature, deep URLs, adaptive nav, and troubleshooting |
+| [`docs/SETUP.md`](docs/SETUP.md) | Technical specification: exact page geometry, safe zones, page templates, label scheme, and device profiles |
+| [`docs/PLAN.md`](docs/PLAN.md) | Project roadmap, phases, and verification checklist |
+| [`docs/SUMMARY.md`](docs/SUMMARY.md) | Architectural decisions, device measurements, and design rationale |
+| [`AGENTS.md`](AGENTS.md) | Rules and workflows for coding agents contributing to this repo |
