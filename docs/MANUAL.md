@@ -98,6 +98,10 @@ cf-diary <command> [options]
   Starts the local Diary Studio web app (default `http://127.0.0.1:4270`).
 - `cf-diary build [options]`
   Builds PDFs headlessly from the command line without opening the browser.
+- `cf-diary export [options]`
+  Exports all or selected crafted pages/alternatives, private template overrides, custom device profiles, and optional named YAML configs into a portable `.zip` bundle (`--out <file.zip>`, `--crafted all|slugs|none`, `--templates all|paths|none`, `--profiles all|names|none`, `--config none|current|all|names`, `--include-versions`).
+- `cf-diary import <bundle.zip> [options]`
+  Previews (`--dry-run`) or selectively imports a `.zip` customization bundle into another run/machine (`--conflict version|skip|overwrite`, `--crafted ...`, `--templates ...`, `--profiles ...`, `--config ...`, `--rename-config old=new`, `--activate <name>`).
 
 ### `cf-diary build` Options
 
@@ -155,7 +159,7 @@ Open `http://127.0.0.1:4270` after starting `cf-diary studio`.
 - **Named Config Switcher (`#config-switcher` and `+ Config`)**: Switch between multiple independent configurations (for example `2027` for personal and `work-2027` for work) or duplicate the active config under a new name. Switching guards against losing unsaved edits.
 - **LLM Status Pill**: Shows `LLM: Off (Inbox)` in offline mode or the active runner and model/thinking level when `--enable-llm` is active.
 - **Live Page Count Pill**: Recalculates the exact full-diary page count in real time as you toggle sections, notes, custom pages, templates, and crafted companions.
-- **Unsaved Badge & Save Config**: Persists edits to `<data-dir>/configs/<active>.yaml` after strict schema and capacity validation.
+- **Unsaved Badge, Export / Import & Save Config**: Click **Export / Import** (`?modal=bundle`) to download a portable `.zip` containing all or selected crafted pages, private template overrides, custom device profiles, and (optionally) your current or named YAML configs, or import a bundle into another run with conflict preview (`NEW` vs `CONFLICT`, Save as new version / Rename config, Skip, or Overwrite). Click **Save Config** to persist edits to `<data-dir>/configs/<active>.yaml`.
 - **Build & Download PDFs**: Opens the Build modal with live streaming progress and download history.
 
 ### Deep URL Navigation

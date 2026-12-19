@@ -69,6 +69,10 @@ const state = {
   craftBusy: false,
   diffModalOpen: false,
   diffCtx: null, // { reqId?, iter?, craftedSlug?, version?, title, subtitle, diffStat, files, beforePreviewUrl, afterPreviewUrl }
+  bundleModalOpen: false,
+  bundleTab: "export", // "export" | "import"
+  bundleImportBase64: null,
+  bundleInspectData: null,
   urlReady: false,
   applyingUrlDepth: 0,
   lastSyncedUrl: null,
@@ -499,6 +503,7 @@ function getCurrentActiveModal() {
   if (LIGHTBOX.open) return "lightbox";
   if (ANN.open) return "annotator";
   if (state.diffModalOpen) return "diff";
+  if (state.bundleModalOpen) return "bundle";
   if (state.craftModalOpen) return "craft";
   if (state.buildModalOpen) return "build";
   return null;
@@ -545,6 +550,7 @@ function getCurrentUiStateForUrl() {
     diffIter: state.diffModalOpen ? state.diffCtx?.iter || null : null,
     diffCrafted: state.diffModalOpen ? state.diffCtx?.craftedSlug || null : null,
     diffVer: state.diffModalOpen ? state.diffCtx?.version || null : null,
+    bundleTab: state.bundleModalOpen ? state.bundleTab : "export",
   };
 }
 
@@ -558,6 +564,8 @@ function updateDocumentTitle() {
     prefix = LIGHTBOX.title ? `Preview: ${LIGHTBOX.title}` : `Preview: ${resolvePageLabel(state.selectedPage)}`;
   } else if (modal === "diff") {
     prefix = state.diffCtx?.title ? `Change: ${state.diffCtx.title}` : "Change — Typst Diff";
+  } else if (modal === "bundle") {
+    prefix = state.bundleTab === "import" ? "Import Customizations" : "Export Customizations";
   } else if (modal === "craft") {
     prefix = state.craftRefiningSlug ? `Refine ${state.craftRefiningSlug}` : "Craft with LLM";
   } else if (modal === "build") {
@@ -4080,6 +4088,445 @@ function wireDiffModal() {
   });
 }
 
+function setBundleTab(tabName, { historyMode = "replace" } = {}) {
+  state.bundleTab = tabName === "import" ? "import" : "export";
+  $$("#bundle-tab-switch .seg").forEach((b) => b.classList.toggle("active", b.dataset.bundleTab === state.bundleTab));
+  $("#bundle-pane-export")?.classList.toggle("hidden", state.bundleTab !== "export");
+  $("#bundle-pane-import")?.classList.toggle("hidden", state.bundleTab !== "import");
+  if (state.bundleTab === "export") renderBundleExportLists();
+  if (historyMode && state.bundleModalOpen) syncUrlFromState(historyMode);
+}
+
+function updateBundleExportSummary() {
+  const box = $("#bundle-export-lists");
+  if (!box) return;
+  const cCount = box.querySelectorAll('input[data-bexp="crafted"]:checked').length;
+  const tCount = box.querySelectorAll('input[data-bexp="template"]:checked').length;
+  const pCount = box.querySelectorAll('input[data-bexp="profile"]:checked').length;
+  const cfgCount = box.querySelectorAll('input[data-bexp="config"]:checked').length;
+  const total = cCount + tCount + pCount + cfgCount;
+  const sumEl = $("#bundle-export-summary");
+  if (sumEl) {
+    sumEl.textContent = `${total} selected (${cCount} crafted · ${tCount} overrides · ${pCount} profiles · ${cfgCount} configs)`;
+  }
+  const btn = $("#btn-bundle-download");
+  if (btn) btn.disabled = total === 0;
+}
+
+function renderBundleExportLists() {
+  const box = $("#bundle-export-lists");
+  if (!box) return;
+  box.innerHTML = "";
+
+  const makeGroup = (title, emptyText, rows) => {
+    const grp = el("div", { class: "bundle-group stack-sm" }, [
+      el("div", { class: "sub-group-head" }, [
+        el("strong", { class: "small", text: title }),
+        el("span", { class: "mono muted small", text: `${rows.length} available` }),
+      ]),
+    ]);
+    if (rows.length === 0) {
+      grp.appendChild(el("div", { class: "muted small", text: emptyText }));
+    } else {
+      const list = el("div", {});
+      for (const r of rows) list.appendChild(r);
+      grp.appendChild(list);
+    }
+    return grp;
+  };
+
+  // 1. Crafted pages & alternatives
+  const craftedRows = (state.crafted || []).map((it) => {
+    const cb = el("input", {
+      type: "checkbox",
+      "data-bexp": "crafted",
+      value: it.slug,
+      checked: true,
+      onchange: updateBundleExportSummary,
+    });
+    const badge = it.kind === "alternative" ? `ALT · ${it.slot}` : `PAGE · ${it.cadence}`;
+    return el("div", { class: "bundle-item-row" }, [
+      el("label", { class: "check-inline small" }, [
+        cb,
+        el("strong", { text: it.title }),
+        el("span", { class: "crafted-badge", text: badge }),
+      ]),
+      el("span", { class: "mono muted small", text: `${it.slug} · v${it.activeVersion}` }),
+    ]);
+  });
+  box.appendChild(makeGroup("Crafted Pages & Layout Alternatives", "No crafted pages or alternatives yet.", craftedRows));
+
+  // 2. Private template overrides
+  const tplRows = (state.templateOverrides || []).map((rel) => {
+    const cb = el("input", {
+      type: "checkbox",
+      "data-bexp": "template",
+      value: rel,
+      checked: true,
+      onchange: updateBundleExportSummary,
+    });
+    return el("div", { class: "bundle-item-row" }, [
+      el("label", { class: "check-inline small mono" }, [cb, rel]),
+      el("span", { class: "mono muted small", text: "override" }),
+    ]);
+  });
+  box.appendChild(makeGroup("Private Template Overrides", "No private template overrides (using built-ins).", tplRows));
+
+  // 3. Custom / overridden device profiles
+  const customProfs = (state.profileList || []).filter((p) => p.source !== "builtin");
+  const profRows = customProfs.map((p) => {
+    const cb = el("input", {
+      type: "checkbox",
+      "data-bexp": "profile",
+      value: p.name,
+      checked: true,
+      onchange: updateBundleExportSummary,
+    });
+    return el("div", { class: "bundle-item-row" }, [
+      el("label", { class: "check-inline small" }, [cb, el("strong", { text: p.device }), el("span", { class: "mono muted small", text: `(${p.name})` })]),
+      el("span", { class: "mono muted small", text: p.source }),
+    ]);
+  });
+  box.appendChild(makeGroup("Custom & Overridden Device Profiles", "No custom or overridden profiles.", profRows));
+
+  // 4. Named YAML configurations (opt-in: unchecked by default so export works with or without current config)
+  const cfgRows = (state.configNames || []).map((cname) => {
+    const isActive = cname === state.activeConfig;
+    const cb = el("input", {
+      type: "checkbox",
+      "data-bexp": "config",
+      value: cname,
+      checked: false,
+      onchange: updateBundleExportSummary,
+    });
+    return el("div", { class: "bundle-item-row" }, [
+      el("label", { class: "check-inline small" }, [
+        cb,
+        el("span", { class: "mono", text: `${cname}.yaml` }),
+        isActive ? el("span", { class: "crafted-badge", text: "ACTIVE" }) : null,
+      ]),
+      el("span", { class: "muted small", text: isActive ? "Current config (optional)" : "Named config" }),
+    ]);
+  });
+  box.appendChild(makeGroup("Named YAML Configurations (Optional)", "No saved configs.", cfgRows));
+
+  updateBundleExportSummary();
+}
+
+function updateBundleImportSummary() {
+  const box = $("#bundle-import-preview");
+  if (!box) return;
+  const total = box.querySelectorAll("input[data-bimp]:checked").length;
+  const sumEl = $("#bundle-import-summary");
+  if (sumEl) sumEl.textContent = `${total} item${total === 1 ? "" : "s"} selected to import`;
+  const btn = $("#btn-bundle-apply");
+  if (btn) btn.disabled = total === 0;
+}
+
+function renderBundleImportPreview(data) {
+  const box = $("#bundle-import-preview");
+  const actions = $("#bundle-import-actions");
+  if (!box) return;
+  box.innerHTML = "";
+  const items = data?.items;
+  if (!items) {
+    actions?.classList.add("hidden");
+    return;
+  }
+
+  if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+    box.appendChild(el("div", { class: "build-status error", text: `Warnings: ${data.warnings.join("; ")}` }));
+  }
+
+  const badgeFor = (conflict, detail) =>
+    el("span", {
+      class: conflict ? "bundle-badge-conflict" : "bundle-badge-new",
+      text: conflict ? `CONFLICT${detail ? ` (${detail})` : ""}` : "NEW",
+    });
+
+  const addSection = (title, rows) => {
+    if (rows.length === 0) return;
+    const grp = el("div", { class: "bundle-group stack-sm" }, [
+      el("strong", { class: "small", text: `${title} (${rows.length})` }),
+    ]);
+    const list = el("div", {});
+    for (const r of rows) list.appendChild(r);
+    grp.appendChild(list);
+    box.appendChild(grp);
+  };
+
+  addSection(
+    "Crafted Pages & Alternatives",
+    (items.crafted || []).map((c) => {
+      const cb = el("input", { type: "checkbox", "data-bimp": "crafted", value: c.slug, checked: true, onchange: updateBundleImportSummary });
+      return el("div", { class: "bundle-item-row" }, [
+        el("label", { class: "check-inline small" }, [
+          cb,
+          el("strong", { text: c.title }),
+          el("span", { class: "mono muted small", text: `(${c.slug} · ${c.kind === "alternative" ? c.slot : c.cadence})` }),
+        ]),
+        badgeFor(c.conflict, c.localVersion ? `local v${c.localVersion}` : ""),
+      ]);
+    }),
+  );
+
+  addSection(
+    "Private Template Overrides",
+    (items.templates || []).map((t) => {
+      const cb = el("input", { type: "checkbox", "data-bimp": "template", value: t.relPath, checked: true, onchange: updateBundleImportSummary });
+      return el("div", { class: "bundle-item-row" }, [
+        el("label", { class: "check-inline small mono" }, [cb, t.relPath]),
+        badgeFor(t.conflict, t.localActiveVersion ? `local v${t.localActiveVersion}` : ""),
+      ]);
+    }),
+  );
+
+  addSection(
+    "Custom & Overridden Device Profiles",
+    (items.profiles || []).map((p) => {
+      const cb = el("input", { type: "checkbox", "data-bimp": "profile", value: p.name, checked: true, onchange: updateBundleImportSummary });
+      return el("div", { class: "bundle-item-row" }, [
+        el("label", { class: "check-inline small" }, [cb, el("strong", { text: p.device }), el("span", { class: "mono muted small", text: `(${p.name})` })]),
+        badgeFor(p.conflict, p.localSource || ""),
+      ]);
+    }),
+  );
+
+  addSection(
+    "Named YAML Configurations",
+    (items.configs || []).map((cfg) => {
+      const cb = el("input", { type: "checkbox", "data-bimp": "config", value: cfg.name, checked: true, onchange: updateBundleImportSummary });
+      const renameIn = el("input", {
+        type: "text",
+        class: "mono",
+        style: "width:150px;padding:3px 6px;font-size:11px",
+        "data-bimp-rename": cfg.name,
+        value: cfg.suggestedName || cfg.name,
+        title: "Target config name on import",
+      });
+      return el("div", { class: "bundle-item-row" }, [
+        el("label", { class: "check-inline small" }, [cb, el("span", { class: "mono", text: `${cfg.name}.yaml` })]),
+        el("div", { class: "inline-meta" }, [
+          el("span", { class: "muted small", text: "Import as:" }),
+          renameIn,
+          badgeFor(cfg.conflict, cfg.conflict ? "exists locally" : ""),
+        ]),
+      ]);
+    }),
+  );
+
+  if ((items.configs || []).length > 0) {
+    box.appendChild(
+      el("label", { class: "check-inline small muted" }, [
+        el("input", { type: "checkbox", id: "bundle-imp-activate" }),
+        "Switch active config to imported config after import",
+      ]),
+    );
+  }
+
+  const anyItems =
+    (items.crafted?.length || 0) +
+    (items.templates?.length || 0) +
+    (items.profiles?.length || 0) +
+    (items.configs?.length || 0);
+  if (anyItems === 0) {
+    box.appendChild(el("div", { class: "muted small", text: "This bundle contains no importable items." }));
+    actions?.classList.add("hidden");
+  } else {
+    actions?.classList.remove("hidden");
+    updateBundleImportSummary();
+  }
+}
+
+function openBundleModal({ tab = "export", historyMode = "push" } = {}) {
+  state.bundleModalOpen = true;
+  $("#bundle-modal")?.classList.remove("hidden");
+  setBundleTab(tab, { historyMode: null });
+  if (historyMode) syncUrlFromState(historyMode);
+  $("#btn-close-bundle")?.focus();
+}
+
+function closeBundleModal({ historyMode = "push" } = {}) {
+  if (!state.bundleModalOpen && $("#bundle-modal")?.classList.contains("hidden")) return;
+  state.bundleModalOpen = false;
+  $("#bundle-modal")?.classList.add("hidden");
+  if (historyMode) syncUrlFromState(historyMode);
+}
+
+function wireBundleModal() {
+  $("#btn-open-bundle")?.addEventListener("click", () => openBundleModal({ tab: "export", historyMode: "push" }));
+  $("#btn-close-bundle")?.addEventListener("click", () => closeBundleModal({ historyMode: "push" }));
+  $("#bundle-backdrop")?.addEventListener("click", () => closeBundleModal({ historyMode: "push" }));
+
+  $$("#bundle-tab-switch .seg").forEach((btn) => {
+    btn.addEventListener("click", () => setBundleTab(btn.dataset.bundleTab, { historyMode: "replace" }));
+  });
+
+  $("#btn-bundle-exp-all")?.addEventListener("click", () => {
+    $$("#bundle-export-lists input[data-bexp]").forEach((cb) => {
+      cb.checked = cb.dataset.bexp !== "config";
+    });
+    updateBundleExportSummary();
+  });
+  $("#btn-bundle-exp-none")?.addEventListener("click", () => {
+    $$("#bundle-export-lists input[data-bexp]").forEach((cb) => {
+      cb.checked = false;
+    });
+    updateBundleExportSummary();
+  });
+
+  $("#btn-bundle-download")?.addEventListener("click", async () => {
+    const box = $("#bundle-export-lists");
+    const getVals = (kind) => Array.from(box.querySelectorAll(`input[data-bexp="${kind}"]:checked`)).map((i) => i.value);
+    const payload = {
+      craftedSlugs: getVals("crafted"),
+      templatePaths: getVals("template"),
+      profileNames: getVals("profile"),
+      configNames: getVals("config"),
+      includeVersions: Boolean($("#bundle-exp-versions")?.checked),
+    };
+    const btn = $("#btn-bundle-download");
+    btn.disabled = true;
+    btn.textContent = "Building .zip...";
+    try {
+      const res = await fetch("/api/bundle/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        showToast(d.error || "Export failed", true);
+        return;
+      }
+      const disp = res.headers.get("content-disposition") || "";
+      const fnMatch = disp.match(/filename="([^"]+)"/);
+      const filename = fnMatch ? fnMatch[1] : "cf-diary-bundle.zip";
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(`Exported ${filename}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Download Bundle (.zip)";
+      updateBundleExportSummary();
+    }
+  });
+
+  $("#bundle-import-file")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    const base64 = btoa(bin);
+    state.bundleImportBase64 = base64;
+
+    const previewBox = $("#bundle-import-preview");
+    previewBox.innerHTML = "";
+    previewBox.appendChild(el("div", { class: "muted small", text: "Inspecting bundle..." }));
+
+    const res = await fetch("/api/bundle/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ zipBase64: base64 }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      state.bundleInspectData = null;
+      previewBox.innerHTML = "";
+      previewBox.appendChild(el("div", { class: "build-status error", text: data.error || "Invalid bundle file" }));
+      $("#bundle-import-actions")?.classList.add("hidden");
+      return;
+    }
+    state.bundleInspectData = data;
+    renderBundleImportPreview(data);
+  });
+
+  $("#btn-bundle-apply")?.addEventListener("click", async () => {
+    if (!state.bundleImportBase64) return;
+    const box = $("#bundle-import-preview");
+    const getVals = (kind) => Array.from(box.querySelectorAll(`input[data-bimp="${kind}"]:checked`)).map((i) => i.value);
+    const configRename = {};
+    for (const inp of box.querySelectorAll("input[data-bimp-rename]")) {
+      const orig = inp.dataset.bimpRename;
+      const val = inp.value.trim();
+      if (orig && val) configRename[orig] = val;
+    }
+    const selectedCfgs = getVals("config");
+    const activateChecked = Boolean($("#bundle-imp-activate")?.checked);
+    const activateTarget =
+      activateChecked && selectedCfgs.length > 0 ? configRename[selectedCfgs[0]] || selectedCfgs[0] : null;
+
+    const btn = $("#btn-bundle-apply");
+    btn.disabled = true;
+    btn.textContent = "Importing...";
+    try {
+      const res = await fetch("/api/bundle/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          zipBase64: state.bundleImportBase64,
+          craftedSlugs: getVals("crafted"),
+          templatePaths: getVals("template"),
+          profileNames: getVals("profile"),
+          configNames: selectedCfgs,
+          conflictPolicy: $("#bundle-import-policy")?.value || "version",
+          configRename,
+          activateConfig: activateTarget,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(data.error || "Import failed", true);
+        return;
+      }
+
+      if (data.crafted) state.crafted = data.crafted;
+      if (data.templateCatalog) state.templateCatalog = data.templateCatalog;
+      if (data.templateOverrides) state.templateOverrides = data.templateOverrides;
+      if (data.templateVersions) state.templateVersions = data.templateVersions;
+      if (data.profileList) {
+        state.profileList = data.profileList;
+        for (const p of data.profileList) state.profiles[p.name] = p.profile;
+      }
+      if (data.configNames) state.configNames = data.configNames;
+      if (data.activeConfig && data.config && !state.dirty) {
+        state.activeConfig = data.activeConfig;
+        state.config = data.config;
+      }
+      renderConfigSwitcher();
+      renderDynamicProfileSelectors();
+      renderAllConfigEditors();
+      renderAllProfilesTab();
+      renderTemplateVersions();
+      renderCraftedStudioList();
+      renderPreview();
+      closeBundleModal({ historyMode: "push" });
+
+      const s = data.summary || {};
+      const parts = [];
+      if (s.imported?.length) parts.push(`${s.imported.length} imported`);
+      if (s.versioned?.length) parts.push(`${s.versioned.length} versioned`);
+      if (s.skipped?.length) parts.push(`${s.skipped.length} skipped`);
+      showToast(`Bundle import complete: ${parts.join(", ") || "no changes"}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Import Selected";
+      updateBundleImportSummary();
+    }
+  });
+}
+
 async function refreshBuilds() {
   const res = await fetch("/api/builds");
   if (res.ok) {
@@ -4609,6 +5056,9 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     if (parsed.modal !== "diff") {
       closeChangeDiffModal({ historyMode: null });
     }
+    if (parsed.modal !== "bundle") {
+      closeBundleModal({ historyMode: null });
+    }
     if (parsed.modal !== "annotator" && ANN.open) {
       forceCloseAnnotator({ historyMode: null });
     }
@@ -4644,6 +5094,8 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
       } else if (parsed.req) {
         await openChangeDiffForRequest(parsed.req, parsed.diffIter, { historyMode: null });
       }
+    } else if (parsed.modal === "bundle") {
+      openBundleModal({ tab: parsed.bundleTab || "export", historyMode: null });
     } else if (parsed.modal === "craft") {
       openCraftModal({
         kind: parsed.craftKind,
@@ -5323,6 +5775,8 @@ function wireEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && state.diffModalOpen && !ANN.open && !LIGHTBOX.open) {
       closeChangeDiffModal({ historyMode: "push" });
+    } else if (e.key === "Escape" && state.bundleModalOpen && !ANN.open && !LIGHTBOX.open) {
+      closeBundleModal({ historyMode: "push" });
     } else if (e.key === "Escape" && state.craftModalOpen && !ANN.open && !LIGHTBOX.open) {
       closeCraftModal({ historyMode: "push" });
     } else if (e.key === "Escape" && state.buildModalOpen && !ANN.open && !LIGHTBOX.open) {
@@ -5449,6 +5903,7 @@ wireAnnotator();
 wireLightbox();
 wireCraftModal();
 wireDiffModal();
+wireBundleModal();
 wireEvents();
 loadInitialState({ fromUrl: true })
   .then(() => fetchLlmModelsIfEnabled())
