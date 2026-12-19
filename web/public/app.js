@@ -3648,7 +3648,7 @@ function wireCraftModal() {
 
 function shouldAutoOpenChangeDiff() {
   const cb = $("#opt-auto-open-change-diff");
-  return cb ? cb.checked : true;
+  return Boolean(cb && cb.checked);
 }
 
 function renderChangeDiffModal(ctx, { historyMode = "push" } = {}) {
@@ -3767,7 +3767,7 @@ function wireDiffModal() {
   if (autoCb) {
     try {
       const saved = window.localStorage.getItem("diary-auto-open-change-diff");
-      if (saved === "0") autoCb.checked = false;
+      autoCb.checked = saved === "1";
     } catch {
       // ignore storage errors
     }

@@ -160,7 +160,7 @@ Created via **Tab 4 -> Request New Page or Change Existing** (or **Request LLM C
 
 - Works identically in separated User Data Home mode (`~/.local/cf-diary/`, default for Homebrew) and repo dev mode (`--data-dir .`) - no `--data-dir` flag required.
 - Runs inside the same ephemeral `withTypstOverlay` sandbox, persists changes to both built-in overrides (`pages/`, `lib/`, `planner.typ`) AND crafted items (`crafted/items/<slug>.typ`) as explicit `v1`/`v2`/`v3` versions, verifies Typst compilation against the overlay, and supports clean **Revert Files** rollback.
-- **Change (`.typ` Diff) Popup**: Every completed LLM run (annotated request, plain-text request, or crafted page craft/refine) stores a unified `.typ` diff (`GET /api/requests/:id/diff`, `GET /api/crafted/:slug/diff`). Click **`Change`** on any request or crafted item card - or keep **Auto-open Change diff** enabled in Tab 4 - to inspect syntax-colored added/removed Typst lines, copy the diff, or jump straight to Before/After visual comparison. Deep-linkable via `?modal=diff&req=<id>&iter=<N>` or `?modal=diff&crafted=<slug>&ver=<N>`.
+- **Change (`.typ` Diff) Popup**: Every completed LLM run (annotated request, plain-text request, or crafted page craft/refine) stores a unified `.typ` diff (`GET /api/requests/:id/diff`, `GET /api/crafted/:slug/diff`). Click **`Change`** on any request or crafted item card - or optionally enable **Auto-open Change diff** in Tab 4 - to inspect syntax-colored added/removed Typst lines, copy the diff, or jump straight to Before/After visual comparison. Deep-linkable via `?modal=diff&req=<id>&iter=<N>` or `?modal=diff&crafted=<slug>&ver=<N>`.
 - Supports sequential batch execution (`Run All Pending`) with workspace locking (`409` conflict guard).
 
 ---
