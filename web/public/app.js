@@ -59,6 +59,7 @@ const state = {
   pageCatalog: [],
   templateCatalog: [],
   tplPreviewBare: false,
+  previewDeviceUi: false,
   builds: [],
   requests: [],
   feedback: [],
@@ -521,6 +522,7 @@ function getCurrentUiStateForUrl() {
     page: state.selectedPage,
     profile: state.previewProfile,
     bare: Boolean(state.tplPreviewBare),
+    deviceUi: Boolean(state.previewDeviceUi),
     focusProfile: state.focusedProfile,
     reqKind: reqKindEl?.value || DEFAULT_REQ_KIND,
     reqTarget: reqTargetEl?.value || null,
@@ -714,6 +716,91 @@ function schedulePreview() {
   state.previewTimer = setTimeout(() => renderPreview(pageType, profile), 200);
 }
 
+function renderPreviewDeviceOverlay() {
+  const svg = $("#preview-device-overlay");
+  if (!svg) return;
+  const show = Boolean(state.previewDeviceUi && state.previewLoaded);
+  svg.classList.toggle("hidden", !show);
+  if (!show) {
+    svg.innerHTML = "";
+    return;
+  }
+
+  const profName = state.previewProfileUsed || state.previewProfile || "rmpro";
+  const prof = state.profiles?.[profName];
+  const pw = Number(prof?.page?.width_pt || 460.8);
+  const ph = Number(prof?.page?.height_pt || 614.4);
+  const ml = Number(prof?.margins_pt?.left ?? 40);
+  const mr = Number(prof?.margins_pt?.right ?? 24);
+  const mb = Number(prof?.margins_pt?.bottom ?? 30);
+  const nx1 = Number(prof?.nav_inset_pt?.left ?? ml);
+  const nx2 = Number(prof?.nav_inset_pt?.right ?? mr);
+  svg.setAttribute("viewBox", `0 0 ${pw} ${ph}`);
+  svg.innerHTML = "";
+
+  const add = (tag, attrs = {}, text = null) => {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    if (text !== null) node.textContent = text;
+    svg.appendChild(node);
+    return node;
+  };
+
+  if (profName === "rmpro") {
+    // reMarkable Paper Pro: top-left 15x15mm collapse toggle, 12mm left docked toolbar, top-right 15x15mm close (x) button
+    // Left toolbar bar (0..34pt = 12mm)
+    add("rect", { x: 0, y: 0, width: 34, height: ph, fill: "rgba(30, 41, 59, 0.13)", stroke: "rgba(30, 41, 59, 0.28)", "stroke-width": 0.7 });
+    // Safe-zone boundary at ml (42.5pt)
+    add("line", { x1: ml, y1: 0, x2: ml, y2: ph, stroke: "rgba(37, 99, 235, 0.45)", "stroke-width": 0.8, "stroke-dasharray": "3 3" });
+    // Top-left toolbar collapse circle (15x15mm = 42.5x42.5pt zone)
+    add("rect", { x: 0, y: 0, width: 42.5, height: 42.5, fill: "rgba(37, 99, 235, 0.08)", stroke: "rgba(37, 99, 235, 0.35)", "stroke-width": 0.7, "stroke-dasharray": "2 2" });
+    add("circle", { cx: 17, cy: 20, r: 10, fill: "rgba(255, 255, 255, 0.9)", stroke: "rgba(15, 23, 42, 0.6)", "stroke-width": 1.1 });
+    add("circle", { cx: 17, cy: 20, r: 3.5, fill: "rgba(15, 23, 42, 0.65)" });
+
+    // Toolbar icons along left strip
+    const rmIcons = ["✎", "🖍", "⌫", "⬚", "T", "↶", "↷", "☰"];
+    rmIcons.forEach((glyph, idx) => {
+      const cy = 62 + idx * 34;
+      add("rect", { x: 6, y: cy - 11, width: 22, height: 22, rx: 4, fill: "rgba(255, 255, 255, 0.82)", stroke: "rgba(15, 23, 42, 0.28)", "stroke-width": 0.7 });
+      add("text", { x: 17, y: cy + 3.5, "text-anchor": "middle", fill: "rgba(15, 23, 42, 0.75)", "font-size": 10, "font-family": "sans-serif" }, glyph);
+    });
+
+    // Top-right 15x15mm (42.5x42.5pt) Paper Pro Close (x) button zone
+    add("rect", { x: pw - nx2, y: 0, width: nx2, height: 42.5, fill: "rgba(220, 38, 38, 0.09)", stroke: "rgba(220, 38, 38, 0.48)", "stroke-width": 0.8, "stroke-dasharray": "2.5 2" });
+    add("circle", { cx: pw - 19, cy: 20, r: 10, fill: "rgba(255, 255, 255, 0.92)", stroke: "rgba(15, 23, 42, 0.65)", "stroke-width": 1.1 });
+    add("text", { x: pw - 19, y: 24, "text-anchor": "middle", fill: "rgba(15, 23, 42, 0.85)", "font-size": 13, "font-family": "sans-serif" }, "×");
+    add("text", { x: pw - nx2 / 2, y: 39.5, "text-anchor": "middle", fill: "rgba(185, 28, 28, 0.8)", "font-size": 5.2, "font-family": "monospace" }, "rM Close");
+
+    // Subtle bottom gesture zone
+    add("rect", { x: 0, y: ph - mb, width: pw, height: mb, fill: "rgba(30, 41, 59, 0.06)", stroke: "rgba(30, 41, 59, 0.22)", "stroke-width": 0.6, "stroke-dasharray": "3 3" });
+    add("text", { x: pw / 2, y: ph - 11, "text-anchor": "middle", fill: "rgba(30, 41, 59, 0.55)", "font-size": 6, "font-family": "monospace" }, "Paper Pro bottom safe zone (30 pt)");
+  } else if (profName === "manta" || profName === "nomad") {
+    // Supernote Manta / Nomad: 11mm (31pt) docked left toolbar + 10mm (30pt) bottom page bar; NO top-right close button
+    const label = profName === "nomad" ? "Supernote Nomad" : "Supernote Manta";
+    add("rect", { x: 0, y: 0, width: 31, height: ph - mb, fill: "rgba(30, 41, 59, 0.14)", stroke: "rgba(30, 41, 59, 0.3)", "stroke-width": 0.7 });
+    add("line", { x1: ml, y1: 0, x2: ml, y2: ph - mb, stroke: "rgba(37, 99, 235, 0.45)", "stroke-width": 0.8, "stroke-dasharray": "3 3" });
+    const snIcons = ["✎", "🖋", "🖍", "⌫", "⬚", "★", "↶", "↷", "⋯"];
+    snIcons.forEach((glyph, idx) => {
+      const cy = 26 + idx * 33;
+      add("rect", { x: 5, y: cy - 10, width: 21, height: 21, rx: 3.5, fill: "rgba(255, 255, 255, 0.86)", stroke: "rgba(15, 23, 42, 0.32)", "stroke-width": 0.7 });
+      add("text", { x: 15.5, y: cy + 3.5, "text-anchor": "middle", fill: "rgba(15, 23, 42, 0.78)", "font-size": 10, "font-family": "sans-serif" }, glyph);
+    });
+
+    // Bottom Supernote page bar (y = ph - 30 .. ph)
+    add("rect", { x: 0, y: ph - mb, width: pw, height: mb, fill: "rgba(30, 41, 59, 0.16)", stroke: "rgba(30, 41, 59, 0.38)", "stroke-width": 0.8 });
+    add("text", { x: 16, y: ph - 12, fill: "rgba(15, 23, 42, 0.78)", "font-size": 7, "font-family": "monospace" }, `${label} · Diary-2027.pdf`);
+    add("text", { x: pw / 2 + 24, y: ph - 12, "text-anchor": "middle", fill: "rgba(15, 23, 42, 0.85)", "font-size": 7.5, "font-family": "monospace" }, "‹   15 / 569   ›");
+    add("text", { x: pw - 14, y: ph - 12, "text-anchor": "end", fill: "rgba(15, 23, 42, 0.7)", "font-size": 8, "font-family": "sans-serif" }, "↶  ↷  ☰");
+  } else {
+    // Custom device profile: show configured safe-zone margins & nav insets
+    add("rect", { x: 0, y: 0, width: ml, height: ph, fill: "rgba(37, 99, 235, 0.08)" });
+    add("rect", { x: pw - mr, y: 0, width: mr, height: ph, fill: "rgba(37, 99, 235, 0.08)" });
+    add("rect", { x: 0, y: ph - mb, width: pw, height: mb, fill: "rgba(37, 99, 235, 0.08)" });
+    add("rect", { x: nx1, y: 14, width: pw - nx1 - nx2, height: 20, fill: "none", stroke: "rgba(37, 99, 235, 0.55)", "stroke-width": 0.8, "stroke-dasharray": "3 2" });
+    add("text", { x: pw / 2, y: ph - 11, "text-anchor": "middle", fill: "rgba(37, 99, 235, 0.8)", "font-size": 6.5, "font-family": "monospace" }, `${prof?.device || profName} safe zones (L:${ml} R:${mr} B:${mb} pt)`);
+  }
+}
+
 async function renderPreview(reqPageType, reqProfile) {
   if (!state.config) return;
   // Cancel any pending debounce so an older scheduled render can never supersede this newer one
@@ -758,6 +845,7 @@ async function renderPreview(reqPageType, reqProfile) {
     state.previewLoaded = true;
     img.src = state.previewObjectUrl;
     img.classList.remove("hidden");
+    renderPreviewDeviceOverlay();
   } catch (err) {
     if (err?.name === "AbortError" || seq !== state.previewSeq) return;
     img.classList.add("hidden");
@@ -4984,6 +5072,11 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     const bareCb = $("#tpl-preview-bare");
     if (bareCb) bareCb.checked = targetBare;
 
+    state.previewDeviceUi = Boolean(parsed.deviceUi);
+    const devUiCb = $("#opt-preview-device-ui");
+    if (devUiCb) devUiCb.checked = state.previewDeviceUi;
+    renderPreviewDeviceOverlay();
+
     state.selectedPage = targetPage;
     $("#preview-title").textContent = resolvePageLabel(targetPage);
 
@@ -5254,6 +5347,11 @@ function wireEvents() {
   });
 
   $("#btn-refresh-preview").addEventListener("click", () => renderPreview());
+  $("#opt-preview-device-ui")?.addEventListener("change", (e) => {
+    state.previewDeviceUi = Boolean(e.target.checked);
+    renderPreviewDeviceOverlay();
+    syncUrlFromState("replace");
+  });
   $("#btn-request-this-page").addEventListener("click", () => {
     openPageChangeModal({ historyMode: "push" });
   });

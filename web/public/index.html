@@ -201,14 +201,22 @@
                 <div class="mono muted small">LIVE TYPST PREVIEW</div>
                 <strong id="preview-title">Weekday (Fri 15 Jan)</strong>
               </div>
-              <div class="seg-control" id="preview-profile-seg">
-                <button class="seg active" data-profile="rmpro">Paper Pro</button>
-                <button class="seg" data-profile="manta">Manta</button>
+              <div class="inline-meta">
+                <label class="check-inline small muted" title="Overlay vendor-specific tablet toolbar, close button &amp; bottom bar safe zones on the live preview">
+                  <input type="checkbox" id="opt-preview-device-ui" /> Device UI
+                </label>
+                <div class="seg-control" id="preview-profile-seg">
+                  <button class="seg active" data-profile="rmpro">Paper Pro</button>
+                  <button class="seg" data-profile="manta">Manta</button>
+                </div>
               </div>
             </div>
             <div class="preview-stage">
               <div id="preview-loading" class="preview-loading hidden">Rendering with Typst...</div>
-              <img id="preview-img" alt="Live page preview" />
+              <div class="preview-canvas-wrap">
+                <img id="preview-img" alt="Live page preview" />
+                <svg id="preview-device-overlay" class="preview-device-overlay hidden" viewBox="0 0 460.8 614.4" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"></svg>
+              </div>
               <div id="preview-error" class="preview-error hidden"></div>
             </div>
             <div class="preview-footer">

@@ -1726,13 +1726,14 @@ describe("Deep URL state codec (url-state.js)", () => {
     expect(parsedImp.modal).toBe("bundle");
     expect(parsedImp.bundleTab).toBe("import");
 
-    // 7. Request LLM Change on This Page popup deep URL
-    const reqPopupUrl = buildStudioUrl({ tab: "pages", page: "tpl:kanban", profile: "manta", modal: "request" });
-    expect(reqPopupUrl).toBe("/pages?page=tpl%3Akanban&profile=manta&modal=request");
+    // 7. Request LLM Change on This Page popup deep URL + Device UI preview overlay
+    const reqPopupUrl = buildStudioUrl({ tab: "pages", page: "tpl:kanban", profile: "manta", deviceUi: true, modal: "request" });
+    expect(reqPopupUrl).toBe("/pages?page=tpl%3Akanban&profile=manta&deviceUi=1&modal=request");
     const parsedReqPopup = parseStudioUrl("/pages", reqPopupUrl.split("?")[1]);
     expect(parsedReqPopup.modal).toBe("request");
     expect(parsedReqPopup.page).toBe("tpl:kanban");
     expect(parsedReqPopup.profile).toBe("manta");
+    expect(parsedReqPopup.deviceUi).toBe(true);
   });
 });
 

@@ -124,8 +124,8 @@
     }
   }
 
-  // Faint separator rule below nav bar
-  hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.nav_bottom + 6), color: "faint", width: p-pt(prof.strokes_pt.rule))
+  // Faint separator rule below nav bar (aligned flush with nav_inset_pt on both sides)
+  hrule(prof, nx1, pw - nx2, p-pt(prof.zones_pt.nav_bottom + 6), color: "faint", width: p-pt(prof.strokes_pt.rule))
 }
 
 // ---------- SHARED CHROME: FOOTER BREADCRUMBS ----------
