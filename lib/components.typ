@@ -56,18 +56,18 @@
   let ml = p-pt(prof.margins_pt.left)
   let mr = p-pt(prof.margins_pt.right)
   let nx1 = p-pt(prof.nav_inset_pt.left)
+  let nx2 = p-pt(prof.nav_inset_pt.right)
   let nav-y = p-pt(prof.zones_pt.nav_top)
   let h = p-pt(prof.zones_pt.nav_bottom - prof.zones_pt.nav_top) // 20 pt = 7 mm
 
-  // Tab definitions: calendar zone = 28 + 12*17 + 6 = 238 pt; right section zone <= 137.8 pt (total <= 375.8 pt)
-  let items = (
-    (kind: "tab", text: str(year), w: 28pt, dest: lbl-year(year), on: active == "year", underline: false),
+  // Left-aligned calendar zone: 28 + 12*17 = 232 pt (+ 6 pt min gap = 238 pt)
+  let cal-items = (
+    (text: str(year), w: 28pt, dest: lbl-year(year), on: active == "year", underline: false),
   )
   for m in range(1, 13) {
     let is_on = (active == "month" or active == "day") and active-month == m
     let is_ul = active == "week" and active-month == m
-    items.push((
-      kind: "tab",
+    cal-items.push((
       text: MONTH_LETTERS.at(m - 1),
       w: 17pt,
       dest: lbl-month(year, m),
@@ -75,22 +75,18 @@
       underline: is_ul,
     ))
   }
-  items.push((kind: "gap", w: 6pt))
-  if nav-tabs != none {
-    for nt in nav-tabs {
-      items.push((kind: "tab", text: nt.text, w: nt.w, dest: nt.dest, on: nt.on, underline: false))
-    }
+
+  // Right-aligned section tabs (flush to pw - nx2, staying clear of top-right 15x15 mm safe zone)
+  let sec-items = if nav-tabs != none {
+    nav-tabs.map(nt => (text: nt.text, w: nt.w, dest: nt.dest, on: nt.on, underline: false))
   } else {
-    items.push((kind: "tab", text: "Projects", w: 52pt, dest: lbl-projects(), on: active == "projects", underline: false))
-    items.push((kind: "tab", text: "Areas", w: 42pt, dest: lbl-areas(), on: active == "areas", underline: false))
+    (
+      (text: "Projects", w: 52pt, dest: lbl-projects(), on: active == "projects", underline: false),
+      (text: "Areas", w: 42pt, dest: lbl-areas(), on: active == "areas", underline: false),
+    )
   }
 
-  let x = nx1
-  for it in items {
-    if it.kind == "gap" {
-      x += it.w
-      continue
-    }
+  let draw-tab(it, tx) = {
     let bw = it.w - 1.5pt
     let cell = box(
       width: bw,
@@ -106,11 +102,26 @@
         )[#it.text]
       )
     )
-    place(top + left, dx: x, dy: nav-y, safe-link(it.dest, available, cell))
+    place(top + left, dx: tx, dy: nav-y, safe-link(it.dest, available, cell))
     if it.underline {
-      hrule(prof, x + 3pt, x + bw - 3pt, nav-y + h - 2.5pt, color: "ink", width: 1pt)
+      hrule(prof, tx + 3pt, tx + bw - 3pt, nav-y + h - 2.5pt, color: "ink", width: 1pt)
     }
+  }
+
+  let x = nx1
+  for it in cal-items {
+    draw-tab(it, x)
     x += it.w
+  }
+  x += 6pt
+
+  if sec-items.len() > 0 {
+    let sec-total-w = sec-items.fold(0pt, (acc, it) => acc + it.w)
+    let sx = calc.max(x, pw - nx2 - sec-total-w + 1.5pt)
+    for it in sec-items {
+      draw-tab(it, sx)
+      sx += it.w
+    }
   }
 
   // Faint separator rule below nav bar
