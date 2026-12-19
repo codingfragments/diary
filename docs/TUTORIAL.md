@@ -116,7 +116,7 @@ Diary Studio syncs every view, selection, filter, and modal into clean URLs:
 
 ## Lesson 7 (LLM Mode): Visually Edit a Page with Annotate & Adjust
 
-Requires starting Diary Studio with `--enable-llm`:
+Requires starting Diary Studio with `--enable-llm` (see [`docs/LLM_MODE.md`](LLM_MODE.md) for `pi` vs Direct AI Gateway setup, model access dependencies, and all LLM options):
 
 ```fish
 cf-diary studio --enable-llm

@@ -16,6 +16,8 @@ Core principles:
 - **Separated User Data Home**: Your personal configs, custom device profiles, private template overrides, LLM-crafted pages, annotations, requests, and generated PDFs live in `~/.local/cf-diary/` so upgrading `cf-diary` never overwrites your work.
 - **Offline by default, optional LLM design mode**: Diary Studio runs 100% locally and offline by default. Passing `--enable-llm` unlocks the embedded LLM designer (visual page annotation edits, crafting brand-new pages, and crafting layout alternatives).
 
+For full details on LLM runner backends (`pi` vs Direct AI Gateway HTTP), model access dependencies, API keys, configuration precedence, and troubleshooting, see [`docs/LLM_MODE.md`](LLM_MODE.md). For the underlying Typst compilation pipeline, overlay architecture, and quality gates, see [`docs/PIPELINE.md`](PIPELINE.md).
+
 ---
 
 ## 2. Installation and Upgrades
@@ -256,7 +258,7 @@ Click **Annotate & Adjust** under the Live Typst Preview to draw visual instruct
 
 ## 7. Crafting New Pages & Layout Alternatives (LLM Mode Only)
 
-Available exclusively when Diary Studio is started with `--enable-llm` (hidden in UI and rejected with `403` by the API when LLM mode is off).
+Available exclusively when Diary Studio is started with `--enable-llm` (hidden in UI and rejected with `403` by the API when LLM mode is off). See [`docs/LLM_MODE.md`](LLM_MODE.md) for all model-access dependencies, runner backends (`pi` vs `gateway`), CLI switches, and env vars.
 
 ### What You Can Craft
 
@@ -299,6 +301,8 @@ As you enable extra or crafted pages, navigation adapts automatically without sh
 ## 9. Building, Verifying, and Installing on Tablets
 
 ### Build Modes (Studio Modal or `cf-diary build`)
+
+For a full diagram of the overlay sandbox, Typst compilation stages, manifest parity, and `verify_pdf.py` audit, see [`docs/PIPELINE.md`](PIPELINE.md).
 
 1. **Individual Full Diary (`full`)**: Compiles all configured pages for every selected device profile, verifies exact manifest parity across profiles, and audits links.
 2. **Sampler (`sampler`)**: Fast 1-page-per-active-type preview PDF with working cross-links plus native Typst PNG contact sheets (no ImageMagick required).
