@@ -18,10 +18,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       poppler-utils \
       xz-utils \
     && rm -rf /var/lib/apt/lists/* \
-    && case "${TARGETARCH}" in \
+    && ARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && case "${ARCH}" in \
          amd64) TYPST_ARCH="x86_64-unknown-linux-musl" ;; \
          arm64) TYPST_ARCH="aarch64-unknown-linux-musl" ;; \
-         *) echo "Unsupported TARGETARCH: ${TARGETARCH}" && exit 1 ;; \
+         *) echo "Unsupported arch: ${ARCH}" && exit 1 ;; \
        esac \
     && curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-${TYPST_ARCH}.tar.xz" \
        | tar -xJ --strip-components=1 -C /usr/local/bin "typst-${TYPST_ARCH}/typst" \

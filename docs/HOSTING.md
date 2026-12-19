@@ -16,13 +16,27 @@ Guide for deploying `cf-diary` as a multi-user web service using Docker, with br
 
 ## 2. Quick Start with Docker
 
+### Using `just` Recipes (Recommended)
+
+```fish
+just docker-build                  # builds cf-diary-hosted:latest
+just docker-run                    # runs on http://127.0.0.1:4270 (concurrency=2)
+```
+
+Custom port or worker concurrency:
+
+```fish
+just docker-build cf-diary-hosted:v0.2.1
+just docker-run 8080 4 cf-diary-hosted:v0.2.1
+```
+
 ### Using Docker Compose
 
 ```fish
 docker compose up --build -d
 ```
 
-Open `http://127.0.0.1:4270` and check health at `http://127.0.0.1:4270/healthz`.
+Open `http://127.0.0.1:4270` and check health at `http://127.0.0.1:4270/healthz`. Stop with `docker compose down`.
 
 ### Using `docker build` & `docker run`
 
@@ -33,14 +47,26 @@ docker run -d --name cf-diary \
   -e CF_DIARY_BUILD_CONCURRENCY=2 \
   -e CF_DIARY_PREVIEW_CONCURRENCY=4 \
   -e CF_DIARY_QUEUE_MAX=50 \
+  -e CF_DIARY_RATE_LIMIT_BUILDS=5 \
+  -e CF_DIARY_RATE_LIMIT_WINDOW_SEC=600 \
+  -e CF_DIARY_BUILD_TTL_MIN=30 \
+  -e CF_DIARY_PREVIEW_CACHE_MAX_MB=256 \
   -e CF_DIARY_TRUST_PROXY=1 \
+  -v cf_diary_cache:/var/cache/cf-diary \
   cf-diary-hosted
+```
+
+Inspect logs and health:
+
+```fish
+docker logs -f cf-diary
+curl -s http://127.0.0.1:4270/healthz
 ```
 
 ### Running Hosted Mode Locally Without Docker
 
 ```fish
-bun run web/cli.ts studio --hosted --port 4270 --build-concurrency 2
+just studio-hosted                 # or: bun run web/cli.ts studio --hosted --port 4270 --build-concurrency 2
 ```
 
 ---
