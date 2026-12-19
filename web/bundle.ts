@@ -254,7 +254,7 @@ export function readZipArchive(zipBytes: Uint8Array): Map<string, Uint8Array> {
 export interface BundleCraftedEntry {
   slug: string;
   kind: "alternative" | "page";
-  slot?: "week" | "month" | "notes" | "workday" | "weekend";
+  slot?: "week" | "month" | "notes" | "workday" | "weekend" | "toc";
   cadence?: "template" | "diary" | "yearly" | "quarterly" | "monthly" | "weekly";
   templateGroup?: "Structured" | "Paper";
   title: string;

@@ -1,34 +1,26 @@
-// Pure validation, normalization, and page-count math mirroring planner.typ.
+// Shared configuration schema, validation, and Typst-compatible page-count math
+// for Diary 2027 Studio (unified flexible sections[] architecture).
 
-export interface ProjectItem {
-  slug: string;
-  title: string;
-  area?: string | null;
-}
-
-export interface AreaItem {
-  slug: string;
-  title: string;
-}
-
-export interface CustomPageItem {
-  slug: string;
-  title: string;
-  style: string;
-  enabled?: boolean;
-}
-
-export interface NoteSectionPageItem {
+export interface SectionPageItem {
   template: string;
   copies: number;
 }
 
-export interface NoteSectionItem {
+export interface SectionItem {
   slug: string;
   title: string;
+  short_label: string;
+  show_in_header: boolean;
+  toc_variant: string;
+  enabled: boolean;
   copies: number;
-  enabled?: boolean;
-  pages: NoteSectionPageItem[];
+  titles: string[];
+  pages: SectionPageItem[];
+}
+
+export interface SectionsNavConfig {
+  overflow_label: string;
+  others_toc_variant: string;
 }
 
 export interface HolidayItem {
@@ -67,8 +59,6 @@ export interface PlannerConfig {
       reading_log: boolean;
       tv_log: boolean;
       quarters: boolean;
-      projects: boolean;
-      areas: boolean;
       months: boolean;
       month_habits: boolean;
       month_fitness: boolean;
@@ -76,31 +66,14 @@ export interface PlannerConfig {
       month_review: boolean;
       weeks: boolean;
       days: boolean;
-      notes_pool: boolean;
     };
     enabled_templates: string[];
     enabled_crafted_pages: string[];
-    custom_pages: CustomPageItem[];
-    note_sections: NoteSectionItem[];
   };
   holidays: HolidayItem[];
   fixed_dates: FixedDateItem[];
-  projects: {
-    notes_per_item: number;
-    spares: number;
-    items: ProjectItem[];
-  };
-  areas: {
-    notes_per_item: number;
-    spares: number;
-    items: AreaItem[];
-  };
-  notes_pool: {
-    index: boolean;
-    dotted: number;
-    lined: number;
-    blank: number;
-  };
+  sections_nav: SectionsNavConfig;
+  sections: SectionItem[];
   templates: Record<string, any>;
 }
 
@@ -110,8 +83,6 @@ export interface PageBreakdown {
   reading_log: number;
   tv_log: number;
   quarters: number;
-  projects: number;
-  areas: number;
   months: number;
   month_habits: number;
   month_fitness: number;
@@ -121,9 +92,8 @@ export interface PageBreakdown {
   days_weekday: number;
   days_weekend: number;
   weekday_notes: number;
-  notes_pool: number;
-  note_sections: number;
-  custom_pages: number;
+  others_toc: number;
+  sections: number;
   crafted_pages: number;
   hub: number;
   templates_section: number;
@@ -131,7 +101,7 @@ export interface PageBreakdown {
 }
 
 export interface CraftedConfigContext {
-  alternatives?: Partial<Record<"week" | "month" | "notes" | "workday" | "weekend", string[]>>;
+  alternatives?: Partial<Record<"week" | "month" | "notes" | "workday" | "weekend" | "toc", string[]>>;
   templates?: string[];
   pages?: Array<{ slug: string; cadence: string }>;
 }
@@ -141,14 +111,27 @@ export function templatesIndexPageCount(enabledCount: number): number {
   return enabledCount <= 30 ? 1 : Math.ceil(enabledCount / 24);
 }
 
-export function notesTocPageCount(poolLen: number, sectionCopiesLen: number): number {
-  if (sectionCopiesLen <= 0) {
-    return poolLen > 0 ? 1 : 0;
-  }
-  return Math.max(1, Math.ceil((poolLen + sectionCopiesLen) / 26));
+export function sectionTocPageCount(itemCount: number, variant = "compact-24"): number {
+  const cap = variant === "notes-12" ? 12 : 24;
+  return Math.max(1, Math.ceil(Math.max(1, itemCount) / cap));
+}
+
+export function computeHeaderPartition(sections: SectionItem[]) {
+  const enabled = (sections || []).filter(
+    (s) => s.enabled !== false && (s.copies || 0) > 0 && Array.isArray(s.pages) && s.pages.length > 0,
+  );
+  const pinned = enabled.filter((s) => s.show_in_header !== false);
+  const unpinned = enabled.filter((s) => s.show_in_header === false);
+  const hasOverflow = unpinned.length > 0 || pinned.length > 5;
+  const maxPinned = hasOverflow ? 4 : 5;
+  const shown = pinned.slice(0, maxPinned);
+  const others = [...pinned.slice(maxPinned), ...unpinned];
+  return { enabled, shown, others };
 }
 
 export const TEMPLATE_CATALOG = [
+  { slug: "project-overview", title: "Project Overview", group: "Structured" },
+  { slug: "area-overview", title: "Area Overview", group: "Structured" },
   { slug: "meeting-notes", title: "Meeting Notes", group: "Structured" },
   { slug: "one-on-one", title: "1:1 / Stakeholder Notes", group: "Structured" },
   { slug: "future-log", title: "Future Log (6 Months)", group: "Structured" },
@@ -165,7 +148,9 @@ export const TEMPLATE_CATALOG = [
   { slug: "paper-blank", title: "Blank (Nude)", group: "Paper" },
   { slug: "paper-hexagonal", title: "Hexagonal", group: "Paper" },
   { slug: "paper-storybook", title: "Storybook", group: "Paper" },
+  { slug: "paper-storybook-dotted", title: "Storybook (Dotted)", group: "Paper" },
   { slug: "paper-slides", title: "Slides / Storyboard", group: "Paper" },
+  { slug: "paper-slides-dotted", title: "Slides (Dotted)", group: "Paper" },
   { slug: "paper-isometric", title: "Isometric", group: "Paper" },
 ] as const;
 
@@ -176,8 +161,10 @@ const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_STYLES = new Set(["dotted", "lined", "blank"]);
 const VALID_WEEK_STARTS = new Set(["monday", "sunday"]);
+const VALID_WEEK_VARIANTS = new Set(["classic", "compact-schedule"]);
 const VALID_WORKDAY_VARIANTS = new Set(["classic", "deep-work", "cornell", "reflection"]);
 const VALID_WEEKEND_VARIANTS = new Set(["plans-diary", "open-journal", "same-as-workday"]);
+const VALID_TOC_VARIANTS = new Set(["compact-24", "notes-12"]);
 const HHMM_RE = /^(?:([01]\d|2[0-3]):([0-5]\d)|24:00)$/;
 
 function parseHhmmMinutes(s: unknown): number | null {
@@ -187,8 +174,6 @@ function parseHhmmMinutes(s: unknown): number | null {
   if (s.trim() === "24:00") return 24 * 60;
   return Number(m[1]) * 60 + Number(m[2]);
 }
-
-const FORBIDDEN_FONTS = new Set(["inter", "roboto", "arial"]);
 
 export function isValidSlug(s: unknown): s is string {
   return typeof s === "string" && SLUG_RE.test(s);
@@ -209,12 +194,29 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
   const src = raw && typeof raw === "object" ? (raw as Record<string, any>) : {};
   const opts = src.options && typeof src.options === "object" ? src.options : {};
   const inc = opts.include && typeof opts.include === "object" ? opts.include : {};
-  const projs = src.projects && typeof src.projects === "object" ? src.projects : {};
-  const areas = src.areas && typeof src.areas === "object" ? src.areas : {};
-  const np = src.notes_pool && typeof src.notes_pool === "object" ? src.notes_pool : {};
+  const snav = src.sections_nav && typeof src.sections_nav === "object" ? src.sections_nav : {};
 
   const weekendLighter = opts.weekend_lighter ?? true;
   const weekendVariant = opts.weekend_variant ?? (weekendLighter ? "plans-diary" : "same-as-workday");
+
+  const sections: SectionItem[] = Array.isArray(src.sections)
+    ? src.sections.map((s: any) => ({
+        slug: s?.slug,
+        title: typeof s?.title === "string" ? s.title : "",
+        short_label: typeof s?.short_label === "string" ? s.short_label : "",
+        show_in_header: s?.show_in_header ?? true,
+        toc_variant: typeof s?.toc_variant === "string" ? s.toc_variant : "compact-24",
+        enabled: s?.enabled ?? true,
+        copies: s?.copies ?? 1,
+        titles: Array.isArray(s?.titles) ? s.titles.map((t: unknown) => (typeof t === "string" ? t : String(t ?? ""))) : [],
+        pages: Array.isArray(s?.pages)
+          ? s.pages.map((p: any) => ({
+              template: p?.template ?? "paper-dotted",
+              copies: p?.copies ?? 1,
+            }))
+          : [],
+      }))
+    : [];
 
   return {
     ...src,
@@ -236,8 +238,6 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
         reading_log: inc.reading_log ?? true,
         tv_log: inc.tv_log ?? true,
         quarters: inc.quarters ?? true,
-        projects: inc.projects ?? true,
-        areas: inc.areas ?? true,
         months: inc.months ?? true,
         month_habits: inc.month_habits ?? true,
         month_fitness: inc.month_fitness ?? true,
@@ -245,7 +245,6 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
         month_review: inc.month_review ?? true,
         weeks: inc.weeks ?? true,
         days: inc.days ?? true,
-        notes_pool: inc.notes_pool ?? true,
       },
       enabled_templates: Array.isArray(opts.enabled_templates)
         ? opts.enabled_templates.filter((s: unknown): s is string => typeof s === "string")
@@ -253,52 +252,14 @@ export function normalizeConfig(raw: unknown): PlannerConfig {
       enabled_crafted_pages: Array.isArray(opts.enabled_crafted_pages)
         ? opts.enabled_crafted_pages.filter((s: unknown): s is string => typeof s === "string")
         : [],
-      custom_pages: Array.isArray(opts.custom_pages)
-        ? opts.custom_pages.map((c: any) => ({
-            slug: c?.slug,
-            title: c?.title,
-            style: c?.style ?? "dotted",
-            enabled: c?.enabled ?? true,
-          }))
-        : [],
-      note_sections: Array.isArray(opts.note_sections)
-        ? opts.note_sections.map((s: any) => ({
-            slug: s?.slug,
-            title: s?.title,
-            copies: s?.copies ?? 1,
-            enabled: s?.enabled ?? true,
-            pages: Array.isArray(s?.pages)
-              ? s.pages.map((p: any) => ({
-                  template: p?.template ?? "dotted",
-                  copies: p?.copies ?? 1,
-                }))
-              : [],
-          }))
-        : [],
     },
     holidays: Array.isArray(src.holidays) ? src.holidays : [],
     fixed_dates: Array.isArray(src.fixed_dates) ? src.fixed_dates : [],
-    projects: {
-      notes_per_item: projs.notes_per_item ?? 0,
-      spares: projs.spares ?? 0,
-      items: Array.isArray(projs.items)
-        ? projs.items.map((p: any) => ({
-            ...p,
-            title: typeof p?.title === "string" ? p.title : "",
-          }))
-        : [],
+    sections_nav: {
+      overflow_label: typeof snav.overflow_label === "string" && snav.overflow_label.trim() ? snav.overflow_label.trim() : "...",
+      others_toc_variant: typeof snav.others_toc_variant === "string" ? snav.others_toc_variant : "compact-24",
     },
-    areas: {
-      notes_per_item: areas.notes_per_item ?? 0,
-      spares: areas.spares ?? 0,
-      items: Array.isArray(areas.items) ? areas.items : [],
-    },
-    notes_pool: {
-      index: np.index ?? true,
-      dotted: np.dotted ?? 0,
-      lined: np.lined ?? 0,
-      blank: np.blank ?? 0,
-    },
+    sections,
     templates: src.templates && typeof src.templates === "object" ? src.templates : {},
   } as PlannerConfig;
 }
@@ -340,18 +301,6 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
   const tvLogPages = inc.tv_log ? 1 : 0;
   const quarterPages = inc.quarters ? 4 : 0;
 
-  const projItems = cfg.projects.items.length;
-  const projSpares = Math.max(0, cfg.projects.spares);
-  const projNotes = Math.max(0, cfg.projects.notes_per_item);
-  const projTotalSlots = projItems + projSpares;
-  const projectPages = inc.projects && projTotalSlots > 0 ? 1 + projTotalSlots * (1 + projNotes) : 0;
-
-  const areaItems = cfg.areas.items.length;
-  const areaSpares = Math.max(0, cfg.areas.spares);
-  const areaNotes = Math.max(0, cfg.areas.notes_per_item);
-  const areaTotalSlots = areaItems + areaSpares;
-  const areaPages = inc.areas && areaTotalSlots > 0 ? 1 + areaTotalSlots * (1 + areaNotes) : 0;
-
   const monthPages = inc.months ? 12 : 0;
   const monthHabitsPages = inc.month_habits ? 12 : 0;
   const monthFitnessPages = inc.month_fitness ? 12 : 0;
@@ -362,27 +311,16 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
   const daysWeekend = inc.days ? weekends : 0;
   const weekdayNotes = inc.days && cfg.options.weekday_notes_page ? weekdays : 0;
 
-  const poolCount =
-    Math.max(0, cfg.notes_pool.dotted) +
-    Math.max(0, cfg.notes_pool.lined) +
-    Math.max(0, cfg.notes_pool.blank);
-  const effPoolCount = inc.notes_pool ? poolCount : 0;
-
-  let sectionCopiesCount = 0;
-  let noteSectionPages = 0;
-  for (const sec of cfg.options.note_sections || []) {
-    if (sec.enabled === false) continue;
-    const copies = Math.max(0, sec.copies || 0);
-    const pagesPerCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(0, p.copies || 0), 0);
-    if (copies > 0 && pagesPerCopy > 0) {
-      sectionCopiesCount += copies;
-      noteSectionPages += copies * pagesPerCopy;
-    }
+  const { enabled: enabledSecs, others } = computeHeaderPartition(cfg.sections);
+  const othersTocPages = others.length > 0 ? sectionTocPageCount(others.length, cfg.sections_nav.others_toc_variant) : 0;
+  let sectionsPages = 0;
+  for (const sec of enabledSecs) {
+    const copies = Math.max(1, sec.copies || 1);
+    const perCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(1, p.copies || 1), 0);
+    const tocPages = sectionTocPageCount(copies, sec.toc_variant);
+    sectionsPages += tocPages + copies * perCopy;
   }
-  const notesIndexPages = cfg.notes_pool.index !== false ? notesTocPageCount(effPoolCount, sectionCopiesCount) : 0;
-  const notesPoolPages = notesIndexPages + effPoolCount;
 
-  const customPages = cfg.options.custom_pages.filter((c) => c.enabled !== false).length;
   const enabledTplCount = cfg.options.enabled_templates.length;
   const templatesSectionPages = enabledTplCount > 0 ? templatesIndexPageCount(enabledTplCount) + enabledTplCount : 0;
 
@@ -404,8 +342,6 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
     readingLogPages +
     tvLogPages +
     quarterPages +
-    projectPages +
-    areaPages +
     monthPages +
     monthHabitsPages +
     monthFitnessPages +
@@ -415,9 +351,8 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
     daysWeekday +
     daysWeekend +
     weekdayNotes +
-    notesPoolPages +
-    noteSectionPages +
-    customPages +
+    othersTocPages +
+    sectionsPages +
     craftedPagesCount +
     templatesSectionPages;
 
@@ -427,8 +362,6 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
     reading_log: readingLogPages,
     tv_log: tvLogPages,
     quarters: quarterPages,
-    projects: projectPages,
-    areas: areaPages,
     months: monthPages,
     month_habits: monthHabitsPages,
     month_fitness: monthFitnessPages,
@@ -438,9 +371,8 @@ export function computePageBreakdown(rawCfg: PlannerConfig, craftedCtx?: Crafted
     days_weekday: daysWeekday,
     days_weekend: daysWeekend,
     weekday_notes: weekdayNotes,
-    notes_pool: notesPoolPages,
-    note_sections: noteSectionPages,
-    custom_pages: customPages,
+    others_toc: othersTocPages,
+    sections: sectionsPages,
     crafted_pages: craftedPagesCount,
     hub: hubPages,
     templates_section: templatesSectionPages,
@@ -458,13 +390,15 @@ export function validateConfig(
   }
   const c = normalizeConfig(raw);
 
-  const validWeekVariants = new Set(["classic", ...(craftedCtx?.alternatives?.week || [])]);
+  const validWeekVariants = new Set([...VALID_WEEK_VARIANTS, ...(craftedCtx?.alternatives?.week || [])]);
   const validMonthVariants = new Set(["classic", ...(craftedCtx?.alternatives?.month || [])]);
   const validWorkdayVariants = new Set([...VALID_WORKDAY_VARIANTS, ...(craftedCtx?.alternatives?.workday || [])]);
   const validWeekendVariants = new Set([...VALID_WEEKEND_VARIANTS, ...(craftedCtx?.alternatives?.weekend || [])]);
   const validNotesStyles = new Set([...VALID_STYLES, ...(craftedCtx?.alternatives?.notes || [])]);
+  const validTocVariants = new Set([...VALID_TOC_VARIANTS, ...(craftedCtx?.alternatives?.toc || [])]);
   const validTemplateSlugs = new Set([...ALLOWED_TEMPLATE_SLUGS, ...(craftedCtx?.templates || [])]);
   const validCraftedPages = new Set((craftedCtx?.pages || []).map((p) => p.slug));
+  const validNoteOrTemplate = new Set([...validNotesStyles, ...validTemplateSlugs]);
 
   if (!Number.isInteger(c.year) || c.year < 2020 || c.year > 2100) {
     errors.push("year must be an integer between 2020 and 2100");
@@ -488,7 +422,7 @@ export function validateConfig(
     errors.push("options.weekday_notes_style must be dotted, lined, blank, or a crafted notes style");
   }
 
-  // Validate required templates structure so saved configs always render cleanly in Typst
+  // Validate required templates structure
   const tmpl = c.templates;
   if (!tmpl || typeof tmpl !== "object") {
     errors.push("templates section is required");
@@ -554,100 +488,59 @@ export function validateConfig(
         errors.push("templates.month month_goals.lines must be 1..6");
       }
     }
-    if (!tmpl.project || !Array.isArray(tmpl.project.blocks)) {
-      errors.push("templates.project.blocks must be an array");
+  }
+
+  // Validate sections_nav
+  if (typeof c.sections_nav.overflow_label !== "string" || c.sections_nav.overflow_label.length > 6) {
+    errors.push("sections_nav.overflow_label must be a string up to 6 characters");
+  }
+  if (!validTocVariants.has(c.sections_nav.others_toc_variant)) {
+    errors.push(`sections_nav.others_toc_variant '${c.sections_nav.others_toc_variant}' is not a valid TOC layout`);
+  }
+
+  // Validate unified sections[]
+  const secSlugs = new Set<string>();
+  let totalSecPages = 0;
+  for (const [i, sec] of c.sections.entries()) {
+    if (!isValidSlug(sec.slug)) errors.push(`sections[${i}].slug '${sec.slug}' must match [a-z0-9-]`);
+    if (secSlugs.has(sec.slug)) errors.push(`Duplicate section slug: '${sec.slug}'`);
+    secSlugs.add(sec.slug);
+    if (!sec.title || typeof sec.title !== "string" || !sec.title.trim() || sec.title.length > 64) {
+      errors.push(`sections[${i}].title must be non-empty (max 64 chars)`);
+    }
+    if (typeof sec.short_label !== "string" || sec.short_label.length > 12) {
+      errors.push(`sections[${i}].short_label must be a string (max 12 chars)`);
+    }
+    if (!validTocVariants.has(sec.toc_variant)) {
+      errors.push(`sections[${i}].toc_variant '${sec.toc_variant}' is not a valid TOC layout`);
+    }
+    if (!Number.isInteger(sec.copies) || sec.copies < 1 || sec.copies > 30) {
+      errors.push(`sections[${i}].copies must be an integer 1..30`);
+    }
+    if (!Array.isArray(sec.pages) || sec.pages.length === 0) {
+      errors.push(`sections[${i}].pages must include at least one template or note pattern`);
     } else {
-      for (const [i, blk] of tmpl.project.blocks.entries()) {
-        if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim() || typeof blk.label !== "string" || !blk.label.trim()) {
-          errors.push(`templates.project.blocks[${i}] must define non-empty string type and label`);
+      let pagesPerCopy = 0;
+      for (const [j, p] of sec.pages.entries()) {
+        if (!validNoteOrTemplate.has(p.template)) {
+          errors.push(`sections[${i}].pages[${j}].template '${p.template}' is not a valid note pattern or template slug`);
+        }
+        if (!Number.isInteger(p.copies) || p.copies < 1 || p.copies > 20) {
+          errors.push(`sections[${i}].pages[${j}].copies must be an integer 1..20`);
+        } else {
+          pagesPerCopy += p.copies;
         }
       }
-    }
-    if (!tmpl.area || !Array.isArray(tmpl.area.blocks)) {
-      errors.push("templates.area.blocks must be an array");
-    } else {
-      for (const [i, blk] of tmpl.area.blocks.entries()) {
-        if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim() || typeof blk.label !== "string" || !blk.label.trim()) {
-          errors.push(`templates.area.blocks[${i}] must define non-empty string type and label`);
-        }
-      }
-    }
-    for (const [name, arr] of [
-      ["day_weekday.left", tmpl.day_weekday?.left],
-      ["day_weekday.right", tmpl.day_weekday?.right],
-      ["day_weekend.top", tmpl.day_weekend?.top],
-      ["day_weekend.bottom", tmpl.day_weekend?.bottom],
-      ["week.blocks", tmpl.week?.blocks],
-      ["month.blocks", tmpl.month?.blocks],
-    ] as const) {
-      if (Array.isArray(arr)) {
-        for (const [i, blk] of arr.entries()) {
-          if (!blk || typeof blk !== "object" || typeof blk.type !== "string" || !blk.type.trim()) {
-            errors.push(`templates.${name}[${i}] must be an object with non-empty string type`);
-          }
-        }
+      if (sec.enabled !== false && Number.isInteger(sec.copies)) {
+        totalSecPages += sec.copies * pagesPerCopy;
       }
     }
   }
-
-  // Validate areas
-  const areaSlugs = new Set<string>();
-  for (const [i, a] of c.areas.items.entries()) {
-    if (!isValidSlug(a.slug)) errors.push(`areas.items[${i}].slug '${a.slug}' must match [a-z0-9-]`);
-    if (a.slug?.startsWith("spare-")) errors.push(`areas.items[${i}].slug cannot start with reserved prefix 'spare-'`);
-    if (areaSlugs.has(a.slug)) errors.push(`Duplicate area slug: '${a.slug}'`);
-    areaSlugs.add(a.slug);
-    if (!a.title || typeof a.title !== "string" || !a.title.trim()) {
-      errors.push(`areas.items[${i}].title must be non-empty`);
-    }
-  }
-  if (!Number.isInteger(c.areas.spares) || c.areas.spares < 0 || c.areas.spares > 16) {
-    errors.push("areas.spares must be an integer 0..16");
-  }
-  if (!Number.isInteger(c.areas.notes_per_item) || c.areas.notes_per_item < 0 || c.areas.notes_per_item > 4) {
-    errors.push("areas.notes_per_item must be an integer 0..4");
-  }
-  if (c.areas.items.length + c.areas.spares > 20) {
-    errors.push("Total areas (active + spares) must be <= 20 to preserve 7 mm index tap targets");
+  if (totalSecPages > 400) {
+    errors.push(`Total enabled section pages (${totalSecPages}) exceeds 400-page safety cap`);
   }
 
-  // Validate projects (empty titles are allowed so slots can be hand-titled on the tablet)
-  const projSlugs = new Set<string>();
-  for (const [i, p] of c.projects.items.entries()) {
-    if (!isValidSlug(p.slug)) errors.push(`projects.items[${i}].slug '${p.slug}' must match [a-z0-9-]`);
-    if (p.slug?.startsWith("spare-")) errors.push(`projects.items[${i}].slug cannot start with reserved prefix 'spare-'`);
-    if (projSlugs.has(p.slug)) errors.push(`Duplicate project slug: '${p.slug}'`);
-    projSlugs.add(p.slug);
-    if (typeof p.title !== "string" || p.title.length > 120) {
-      errors.push(`projects.items[${i}].title must be a string (max 120 chars)`);
-    }
-    if (p.area && !areaSlugs.has(p.area)) {
-      errors.push(`projects.items[${i}].area '${p.area}' does not match any active area slug`);
-    }
-  }
-  if (!Number.isInteger(c.projects.spares) || c.projects.spares < 0 || c.projects.spares > 20) {
-    errors.push("projects.spares must be an integer 0..20");
-  }
-  if (!Number.isInteger(c.projects.notes_per_item) || c.projects.notes_per_item < 0 || c.projects.notes_per_item > 4) {
-    errors.push("projects.notes_per_item must be an integer 0..4");
-  }
-  if (c.projects.items.length + c.projects.spares > 20) {
-    errors.push("Total projects (active + spares) must be <= 20 to preserve 7 mm index tap targets");
-  }
-
-  // Validate notes pool
-  for (const [k, v] of [
-    ["notes_pool.dotted", c.notes_pool.dotted],
-    ["notes_pool.lined", c.notes_pool.lined],
-    ["notes_pool.blank", c.notes_pool.blank],
-  ] as const) {
-    if (!Number.isInteger(v) || v < 0 || v > 54) errors.push(`${k} must be an integer 0..54`);
-  }
-  if (c.notes_pool.dotted + c.notes_pool.lined + c.notes_pool.blank > 54) {
-    errors.push("Total notes_pool pages (dotted + lined + blank) must be <= 54 to preserve 7 mm index tap targets");
-  }
-
-  // Validate enabled_templates (built-in + crafted templates)
+  // Validate enabled_templates
   const seenTpls = new Set<string>();
   for (const [i, slug] of c.options.enabled_templates.entries()) {
     if (!validTemplateSlugs.has(slug)) {
@@ -671,148 +564,63 @@ export function validateConfig(
     seenCrafted.add(slug);
   }
 
-  // Validate custom pages (accepts simple notes styles OR any built-in/crafted template slug)
-  const validNoteOrTemplate = new Set([...validNotesStyles, ...validTemplateSlugs]);
-  const customSlugs = new Set<string>();
-  for (const [i, cp] of c.options.custom_pages.entries()) {
-    if (!isValidSlug(cp.slug)) errors.push(`options.custom_pages[${i}].slug '${cp.slug}' must match [a-z0-9-]`);
-    if (customSlugs.has(cp.slug)) errors.push(`Duplicate custom page slug: '${cp.slug}'`);
-    customSlugs.add(cp.slug);
-    if (!cp.title || typeof cp.title !== "string" || !cp.title.trim()) {
-      errors.push(`options.custom_pages[${i}].title must be non-empty`);
-    }
-    if (!validNoteOrTemplate.has(cp.style)) {
-      errors.push(`options.custom_pages[${i}].style '${cp.style}' must be a valid note pattern or template slug`);
-    }
-  }
-
-  // Validate composable note_sections
-  const secSlugs = new Set<string>();
-  let totalSecPages = 0;
-  for (const [i, sec] of c.options.note_sections.entries()) {
-    if (!isValidSlug(sec.slug)) errors.push(`options.note_sections[${i}].slug '${sec.slug}' must match [a-z0-9-]`);
-    if (secSlugs.has(sec.slug)) errors.push(`Duplicate note section slug: '${sec.slug}'`);
-    secSlugs.add(sec.slug);
-    if (!sec.title || typeof sec.title !== "string" || !sec.title.trim()) {
-      errors.push(`options.note_sections[${i}].title must be non-empty`);
-    }
-    if (!Number.isInteger(sec.copies) || sec.copies < 1 || sec.copies > 30) {
-      errors.push(`options.note_sections[${i}].copies must be an integer 1..30`);
-    }
-    if (!Array.isArray(sec.pages) || sec.pages.length === 0) {
-      errors.push(`options.note_sections[${i}].pages must include at least one template or note pattern`);
-    } else {
-      let pagesPerCopy = 0;
-      for (const [j, p] of sec.pages.entries()) {
-        if (!validNoteOrTemplate.has(p.template)) {
-          errors.push(`options.note_sections[${i}].pages[${j}].template '${p.template}' is not a valid note pattern or template slug`);
-        }
-        if (!Number.isInteger(p.copies) || p.copies < 1 || p.copies > 20) {
-          errors.push(`options.note_sections[${i}].pages[${j}].copies must be an integer 1..20`);
-        } else {
-          pagesPerCopy += p.copies;
-        }
-      }
-      if (sec.enabled !== false && Number.isInteger(sec.copies)) {
-        totalSecPages += sec.copies * pagesPerCopy;
-      }
-    }
-  }
-  if (totalSecPages > 300) {
-    errors.push(`Total enabled note_sections pages (${totalSecPages}) exceeds 300-page safety cap`);
-  }
-
   // Validate fixed dates
   for (const [i, fd] of c.fixed_dates.entries()) {
     if (!ISO_DATE_RE.test(fd.date)) errors.push(`fixed_dates[${i}].date must be YYYY-MM-DD`);
-    if (!fd.name || !fd.name.trim()) errors.push(`fixed_dates[${i}].name must be non-empty`);
+    if (!fd.name || typeof fd.name !== "string" || !fd.name.trim()) {
+      errors.push(`fixed_dates[${i}].name must be non-empty`);
+    }
   }
 
-  if (errors.length === 0) {
-    const bd = computePageBreakdown(c);
-    if (bd.total === 0) {
-      errors.push("At least one page section must be enabled (total pages cannot be 0)");
-    }
+  const bd = computePageBreakdown(c, craftedCtx);
+  if (bd.total === 0) {
+    errors.push("At least one page section must be enabled (total pages cannot be 0)");
   }
 
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, config: c };
 }
 
-function isFiniteNum(v: unknown): v is number {
-  return typeof v === "number" && Number.isFinite(v);
-}
-
-export function validateProfile(prof: unknown): { ok: true; profile: Record<string, unknown> } | { ok: false; errors: string[] } {
+export function validateProfile(raw: unknown): { ok: true } | { ok: false; errors: string[] } {
   const errors: string[] = [];
-  if (!prof || typeof prof !== "object" || Array.isArray(prof)) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, errors: ["Profile must be an object"] };
   }
-  const p = prof as Record<string, any>;
-  if (!isValidSlug(p.name)) {
-    errors.push("profile.name must be a valid slug matching [a-z0-9-] (e.g. manta, rmpro, nomad, scribe)");
-  }
-  if (!p.device || typeof p.device !== "string") {
-    errors.push("profile.device must be a non-empty string");
-  }
-  if (!p.page || !isFiniteNum(p.page.width_pt) || !isFiniteNum(p.page.height_pt) || p.page.width_pt <= 0 || p.page.height_pt <= 0) {
-    errors.push("profile.page.width_pt and height_pt must be positive numbers");
-  }
-  if (!p.nav_inset_pt || !isFiniteNum(p.nav_inset_pt.left) || !isFiniteNum(p.nav_inset_pt.right)) {
-    errors.push("profile.nav_inset_pt.left and right are required numbers");
-  }
-  if (!p.zones_pt || typeof p.zones_pt !== "object") {
-    errors.push("profile.zones_pt is required");
-  } else {
-    for (const k of ["nav_top", "nav_bottom", "header_top", "header_bottom", "body_top", "body_bottom", "footer_top", "footer_bottom"]) {
-      if (!isFiniteNum(p.zones_pt[k])) errors.push(`profile.zones_pt.${k} must be a finite number`);
-    }
-  }
-  if (!p.grid || typeof p.grid !== "object") {
-    errors.push("profile.grid is required");
-  } else {
-    for (const k of ["dot_spacing_mm", "min_tap_mm", "tap_gap_mm", "hour_height_mm"]) {
-      if (!isFiniteNum(p.grid[k]) || p.grid[k] <= 0) errors.push(`profile.grid.${k} must be a positive number`);
-    }
-  }
-  if (!p.fonts || typeof p.fonts.sans !== "string" || typeof p.fonts.mono !== "string" || !p.fonts.sans.trim() || !p.fonts.mono.trim()) {
-    errors.push("profile.fonts.sans and mono are required strings");
-  } else {
-    if (FORBIDDEN_FONTS.has(p.fonts.sans.toLowerCase().trim()) || FORBIDDEN_FONTS.has(p.fonts.mono.toLowerCase().trim())) {
-      errors.push("Fonts must not be Inter, Roboto, or Arial (per AGENTS.md)");
-    }
+  const p = raw as Record<string, any>;
+  if (!p.fonts || p.fonts.sans !== "Poppins" || p.fonts.mono !== "Noto Sans Mono") {
+    errors.push("Fonts must remain Poppins and Noto Sans Mono (per AGENTS.md)");
   }
   if (!p.colors || typeof p.colors !== "object") {
-    errors.push("profile.colors is required");
+    errors.push("Profile colors object is required");
   } else {
-    for (const key of ["base", "ink", "mid", "line", "faint", "accent", "dot"]) {
-      if (!HEX_COLOR_RE.test(String(p.colors[key] ?? ""))) {
-        errors.push(`profile.colors.${key} must be a 6-digit hex color like #1e66f5`);
-      }
-    }
-  }
-  if (!p.strokes_pt || typeof p.strokes_pt !== "object") {
-    errors.push("profile.strokes_pt is required");
-  } else {
-    for (const key of ["hairline", "rule", "heavy", "dot_radius"]) {
-      const v = p.strokes_pt[key];
-      if (!isFiniteNum(v) || v <= 0 || v > 5) {
-        errors.push(`profile.strokes_pt.${key} must be a number in (0, 5]`);
+    for (const k of ["base", "ink", "mid", "line", "faint", "accent", "dot"]) {
+      if (!HEX_COLOR_RE.test(p.colors[k])) {
+        errors.push(`colors.${k} must be a 6-digit hex color like #111111`);
       }
     }
   }
   if (!p.margins_pt || typeof p.margins_pt !== "object") {
-    errors.push("profile.margins_pt is required");
+    errors.push("Profile margins_pt object is required");
   } else {
-    for (const key of ["top", "bottom", "left", "right"]) {
-      const v = p.margins_pt[key];
-      if (!isFiniteNum(v) || v < 0 || v > 100) {
-        errors.push(`profile.margins_pt.${key} must be a number in [0, 100]`);
+    for (const k of ["top", "bottom", "left", "right"]) {
+      const v = p.margins_pt[k];
+      if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 80) {
+        errors.push(`margins_pt.${k} must be a number 0..80`);
+      }
+    }
+  }
+  if (!p.strokes_pt || typeof p.strokes_pt !== "object") {
+    errors.push("Profile strokes_pt object is required");
+  } else {
+    for (const k of ["hairline", "rule", "heavy", "dot_radius"]) {
+      const v = p.strokes_pt[k];
+      if (typeof v !== "number" || !Number.isFinite(v) || v <= 0 || v > 5) {
+        errors.push(`strokes_pt.${k} must be a positive number <= 5`);
       }
     }
   }
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, profile: p };
+  return { ok: true };
 }
 
 export const PAGE_CATALOG = [
@@ -840,16 +648,7 @@ export const PAGE_CATALOG = [
   { id: "day-weekend", label: "Weekend (Active Variant)", group: "Daily Weekend", file: "pages/day.typ" },
   { id: "day-weekend-plans-diary", label: "Weekend · Plans & Diary", group: "Daily Weekend", file: "pages/day.typ" },
   { id: "day-weekend-open-journal", label: "Weekend · Open Journal", group: "Daily Weekend", file: "pages/day.typ" },
-  { id: "projects-index", label: "Projects Index", group: "Projects & Areas", file: "pages/projects.typ" },
-  { id: "project", label: "Project Overview", group: "Projects & Areas", file: "pages/projects.typ" },
-  { id: "project-note", label: "Project Notes", group: "Projects & Areas", file: "pages/notes.typ" },
-  { id: "areas-index", label: "Areas Index", group: "Projects & Areas", file: "pages/areas.typ" },
-  { id: "area", label: "Area Overview", group: "Projects & Areas", file: "pages/areas.typ" },
-  { id: "area-note", label: "Area Notes", group: "Projects & Areas", file: "pages/notes.typ" },
-  { id: "notes-index", label: "Notes Pool Index", group: "Notes", file: "pages/notes.typ" },
-  { id: "notes-dotted", label: "Notes (Dotted)", group: "Notes", file: "pages/notes.typ" },
-  { id: "notes-lined", label: "Notes (Lined)", group: "Notes", file: "pages/notes.typ" },
-  { id: "notes-blank", label: "Notes (Blank)", group: "Notes", file: "pages/notes.typ" },
+  { id: "sections-others", label: "Others (<...>) Sections TOC", group: "Sections", file: "pages/sections.typ" },
   { id: "templates-index", label: "Templates Index", group: "Templates", file: "pages/templates.typ" },
 ] as const;
 

@@ -614,33 +614,38 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       if (findCrafted(slug)) return craftedItemRelPath(slug);
       return "pages/templates.typ";
     }
-    const altMatch = targetPage.match(/^(week|month|workday|weekend|notes|day-notes)-alt:(.+)$/);
+    const altMatch = targetPage.match(/^(week|month|workday|weekend|notes|day-notes|toc)-alt:(.+)$/);
     if (altMatch) {
       const slug = altMatch[2]!;
       if (findCrafted(slug)) return craftedItemRelPath(slug);
+      if (altMatch[1] === "toc") return "pages/sections.typ";
     }
-    if (targetPage.startsWith("notes-sec:")) {
-      const parts = targetPage.slice(10).split(":");
+    if (targetPage === "sections-others" || targetPage.startsWith("sections-others:")) {
+      const ov = cfg.sections_nav?.others_toc_variant;
+      if (ov && findCrafted(ov)) return craftedItemRelPath(ov);
+      return "pages/sections.typ";
+    }
+    if (targetPage.startsWith("sec-toc:")) {
+      const slug = targetPage.slice(8).split(":")[0] || "";
+      const sec = (cfg.sections || []).find((s) => s.slug === slug);
+      if (sec?.toc_variant && findCrafted(sec.toc_variant)) return craftedItemRelPath(sec.toc_variant);
+      return "pages/sections.typ";
+    }
+    if (targetPage.startsWith("sec-page:")) {
+      const parts = targetPage.slice(9).split(":");
       const slug = parts[0] || "";
-      const sec = (cfg.options.note_sections || []).find((s) => s.slug === slug);
+      const sec = (cfg.sections || []).find((s) => s.slug === slug);
       if (sec) {
         const idx = Math.max(1, Number(parts[1] || "1"));
         const flat: string[] = [];
         for (const p of sec.pages || []) {
           for (let k = 0; k < Math.max(1, p.copies || 1); k++) flat.push(p.template);
         }
-        const tpl = flat[idx - 1] || "dotted";
-        if (findCrafted(tpl)) return `note section '${slug}' page ${idx} uses crafted '${tpl}' -> ${craftedItemRelPath(tpl)}`;
-        if (ALLOWED_TEMPLATE_SLUGS.has(tpl)) return `note section '${slug}' page ${idx} embeds template '${tpl}' (pages/templates.typ / pages/notes.typ)`;
+        const tpl = flat[idx - 1] || "paper-dotted";
+        if (findCrafted(tpl)) return `section '${slug}' page ${idx} uses crafted '${tpl}' -> ${craftedItemRelPath(tpl)}`;
+        if (ALLOWED_TEMPLATE_SLUGS.has(tpl)) return `section '${slug}' page ${idx} embeds template '${tpl}' (pages/templates.typ / pages/sections.typ)`;
       }
-      return "pages/notes.typ";
-    }
-    if (targetPage.startsWith("custom:")) {
-      const slug = targetPage.slice(7);
-      const cp = (cfg.options.custom_pages || []).find((c) => c.slug === slug);
-      if (cp?.style && findCrafted(cp.style)) return craftedItemRelPath(cp.style);
-      if (cp?.style && ALLOWED_TEMPLATE_SLUGS.has(cp.style)) return `pages/templates.typ (template '${cp.style}') or pages/notes.typ`;
-      return "pages/notes.typ";
+      return "pages/sections.typ";
     }
     if (targetPage === "week") return altHint("week", cfg.options.week_variant, "pages/week.typ");
     if (targetPage === "month-jan" || targetPage === "month-may") return altHint("month", cfg.options.month_variant, "pages/month.typ");
@@ -663,31 +668,43 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       const s = pageType.slice(4);
       return ALLOWED_TEMPLATE_SLUGS.has(s) || extraTemplates.has(s);
     }
-    if (pageType.startsWith("custom:")) {
-      const slug = pageType.slice(7);
-      if (!isValidSlug(slug)) return false;
-      return cfg.options.custom_pages.some((c) => c.slug === slug && c.enabled !== false);
-    }
-    if (pageType.startsWith("notes-index-p:")) {
-      const n = Number(pageType.slice(14));
+    if (pageType === "sections-others") return true;
+    if (pageType.startsWith("sections-others:")) {
+      const n = Number(pageType.slice(16));
       return Number.isInteger(n) && n >= 1 && n <= 20;
     }
-    if (pageType.startsWith("notes-sec:")) {
-      const parts = pageType.slice(10).split(":");
+    if (pageType.startsWith("sec-toc:")) {
+      const parts = pageType.slice(8).split(":");
       const slug = parts[0] || "";
       if (!isValidSlug(slug)) return false;
-      const sec = (cfg.options.note_sections || []).find((s) => s.slug === slug && s.enabled !== false);
+      const sec = (cfg.sections || []).find((s) => s.slug === slug && s.enabled !== false);
+      if (!sec) return false;
+      if (parts.length > 1) {
+        const p = Number(parts[1]);
+        return Number.isInteger(p) && p >= 1 && p <= 20;
+      }
+      return true;
+    }
+    if (pageType.startsWith("sec-page:")) {
+      const parts = pageType.slice(9).split(":");
+      const slug = parts[0] || "";
+      if (!isValidSlug(slug)) return false;
+      const sec = (cfg.sections || []).find((s) => s.slug === slug && s.enabled !== false);
       if (!sec) return false;
       if (parts.length > 1) {
         const idx = Number(parts[1]);
-        const maxP = sec.pages.reduce((a, p) => a + Math.max(0, p.copies || 0), 0);
+        const maxP = (sec.pages || []).reduce((a, p) => a + Math.max(0, p.copies || 0), 0);
         return Number.isInteger(idx) && idx >= 1 && idx <= Math.max(1, maxP);
       }
       return true;
     }
+    if (pageType.startsWith("toc-alt:")) {
+      const id = pageType.slice(8);
+      return ["compact-24", "notes-12"].includes(id) || (craftedCtx?.alternatives.toc || []).includes(id);
+    }
     if (pageType.startsWith("week-alt:")) {
       const id = pageType.slice(9);
-      return id === "classic" || (craftedCtx?.alternatives.week || []).includes(id);
+      return ["classic", "compact-schedule"].includes(id) || (craftedCtx?.alternatives.week || []).includes(id);
     }
     if (pageType.startsWith("month-alt:")) {
       const id = pageType.slice(10);
@@ -1636,14 +1653,17 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             if (removed.slot === "month" && cfg.options.month_variant === slug) { cfg.options.month_variant = "classic"; pruned = true; }
             if (removed.slot === "workday" && cfg.options.workday_variant === slug) { cfg.options.workday_variant = "classic"; pruned = true; }
             if (removed.slot === "weekend" && cfg.options.weekend_variant === slug) { cfg.options.weekend_variant = "plans-diary"; pruned = true; }
+            if (removed.slot === "toc") {
+              if (cfg.sections_nav.others_toc_variant === slug) { cfg.sections_nav.others_toc_variant = "compact-24"; pruned = true; }
+              for (const sec of cfg.sections || []) {
+                if (sec.toc_variant === slug) { sec.toc_variant = "compact-24"; pruned = true; }
+              }
+            }
             if (removed.slot === "notes") {
               if (cfg.options.weekday_notes_style === slug) { cfg.options.weekday_notes_style = "dotted"; pruned = true; }
-              for (const cp of cfg.options.custom_pages) {
-                if (cp.style === slug) { cp.style = "dotted"; pruned = true; }
-              }
-              for (const sec of cfg.options.note_sections || []) {
+              for (const sec of cfg.sections || []) {
                 for (const p of sec.pages || []) {
-                  if (p.template === slug) { p.template = "dotted"; pruned = true; }
+                  if (p.template === slug) { p.template = "paper-dotted"; pruned = true; }
                 }
               }
             }
@@ -1651,12 +1671,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             const before = cfg.options.enabled_templates.length;
             cfg.options.enabled_templates = cfg.options.enabled_templates.filter((s) => s !== slug);
             if (cfg.options.enabled_templates.length !== before) pruned = true;
-            for (const cp of cfg.options.custom_pages) {
-              if (cp.style === slug) { cp.style = "dotted"; pruned = true; }
-            }
-            for (const sec of cfg.options.note_sections || []) {
+            for (const sec of cfg.sections || []) {
               for (const p of sec.pages || []) {
-                if (p.template === slug) { p.template = "dotted"; pruned = true; }
+                if (p.template === slug) { p.template = "paper-dotted"; pruned = true; }
               }
             }
           } else {
@@ -1698,7 +1715,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         let targetSpec: {
           slug: string;
           kind: "alternative" | "page";
-          slot?: "week" | "month" | "notes" | "workday" | "weekend";
+          slot?: "week" | "month" | "notes" | "workday" | "weekend" | "toc";
           cadence?: "template" | "diary" | "yearly" | "quarterly" | "monthly" | "weekly";
           templateGroup?: "Structured" | "Paper";
           title: string;
@@ -1935,6 +1952,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 else if (savedItem.slot === "workday") cfg.options.workday_variant = savedItem.slug;
                 else if (savedItem.slot === "weekend") cfg.options.weekend_variant = savedItem.slug;
                 else if (savedItem.slot === "notes") cfg.options.weekday_notes_style = savedItem.slug;
+                else if (savedItem.slot === "toc" && cfg.sections.length > 0) cfg.sections[0]!.toc_variant = savedItem.slug;
               } else if (savedItem.cadence === "template") {
                 if (!cfg.options.enabled_templates.includes(savedItem.slug)) {
                   cfg.options.enabled_templates.push(savedItem.slug);
