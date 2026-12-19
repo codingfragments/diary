@@ -12,7 +12,8 @@ export const DEFAULT_REQ_KIND = "change";
 export const DEFAULT_ANN_TOOL = "box";
 export const DEFAULT_ANN_COLOR = "#d0021b";
 
-export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft", "diff"]);
+export const VALID_MODALS = new Set(["build", "annotator", "lightbox", "craft", "diff", "bundle"]);
+export const VALID_BUNDLE_TABS = new Set(["export", "import"]);
 export const VALID_CRAFT_KINDS = new Set(["alternative", "page"]);
 export const VALID_CRAFT_SLOTS = new Set(["week", "month", "notes", "workday", "weekend"]);
 export const VALID_CRAFT_CADENCES = new Set(["template", "diary", "yearly", "quarterly", "monthly", "weekly"]);
@@ -158,6 +159,8 @@ export function parseStudioUrl(pathname, search = "") {
   const diffIter = Number.isInteger(rawIter) && rawIter >= 1 ? rawIter : null;
   const rawVer = Number.parseInt(qs.get("ver") || "", 10);
   const diffVer = Number.isInteger(rawVer) && rawVer >= 1 ? rawVer : null;
+  const rawBundleTab = qs.get("bundleTab");
+  const bundleTab = rawBundleTab && VALID_BUNDLE_TABS.has(rawBundleTab) ? rawBundleTab : "export";
 
   return {
     tab,
@@ -188,6 +191,7 @@ export function parseStudioUrl(pathname, search = "") {
     diffCrafted,
     diffIter,
     diffVer,
+    bundleTab,
   };
 }
 
@@ -323,6 +327,10 @@ export function buildStudioUrl(ui, opts = {}) {
       } else if (ui.diffReq) {
         if (tab !== "studio") qs.set("req", ui.diffReq);
         if (ui.diffIter && ui.diffIter >= 1) qs.set("iter", String(ui.diffIter));
+      }
+    } else if (modal === "bundle") {
+      if (ui.bundleTab && ui.bundleTab !== "export" && VALID_BUNDLE_TABS.has(ui.bundleTab)) {
+        qs.set("bundleTab", ui.bundleTab);
       }
     }
   }

@@ -32,6 +32,7 @@
       <span id="llm-mode-pill" class="pill-muted mono">LLM: Off</span>
       <span id="page-count-pill" class="pill mono">524 pages</span>
       <span id="dirty-badge" class="badge hidden">Unsaved</span>
+      <button id="btn-open-bundle" class="btn secondary small" title="Export or import customized templates, crafted pages, profiles &amp; optional configs">Export / Import</button>
       <button id="btn-save-config" class="btn secondary">Save Config</button>
       <button id="btn-open-build" class="btn primary">Build &amp; Download PDFs</button>
     </div>
@@ -806,6 +807,67 @@
           </div>
           <div class="progress-track"><div id="craft-live-bar" class="progress-fill" style="width:0%"></div></div>
           <pre id="craft-live-log" class="code-box live-log"></pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PORTABLE CUSTOMIZATION EXPORT / IMPORT MODAL -->
+  <div id="bundle-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="bundle-modal-title">
+    <div class="modal-backdrop" id="bundle-backdrop"></div>
+    <div class="modal-box diff-box">
+      <div class="modal-head">
+        <div>
+          <h2 id="bundle-modal-title">Export &amp; Import Customizations</h2>
+          <p class="muted small">Transfer all or selected crafted pages, private template overrides, device profiles, and optional configs between runs as a portable <code>.zip</code> bundle.</p>
+        </div>
+        <div class="inline-meta">
+          <div class="seg-control" id="bundle-tab-switch">
+            <button type="button" class="seg active" data-bundle-tab="export">Export</button>
+            <button type="button" class="seg" data-bundle-tab="import">Import</button>
+          </div>
+          <button id="btn-close-bundle" class="btn ghost small">Close</button>
+        </div>
+      </div>
+      <div class="modal-body stack-md">
+        <!-- EXPORT PANE -->
+        <div id="bundle-pane-export" class="stack-md">
+          <div class="sub-group-head">
+            <span class="mono muted small">SELECT ITEMS TO EXPORT</span>
+            <div class="inline-meta">
+              <button type="button" id="btn-bundle-exp-all" class="btn secondary small">All Customizations</button>
+              <button type="button" id="btn-bundle-exp-none" class="btn secondary small">Clear</button>
+            </div>
+          </div>
+          <div id="bundle-export-lists" class="stack-md"></div>
+          <div class="holiday-toggles">
+            <label class="check-chip"><input type="checkbox" id="bundle-exp-versions" /> Include full version history (v1..vN)</label>
+          </div>
+          <div class="build-action-row">
+            <span class="mono muted small" id="bundle-export-summary">0 items selected</span>
+            <button type="button" id="btn-bundle-download" class="btn primary">Download Bundle (.zip)</button>
+          </div>
+        </div>
+
+        <!-- IMPORT PANE -->
+        <div id="bundle-pane-import" class="stack-md hidden">
+          <div class="inline-form" style="margin-top:0">
+            <input type="file" id="bundle-import-file" accept=".zip,application/zip" />
+            <label class="mini-field">On conflict
+              <select id="bundle-import-policy" class="compact-select">
+                <option value="version" selected>Save as new version / Rename config</option>
+                <option value="skip">Skip existing items</option>
+                <option value="overwrite">Overwrite existing items</option>
+              </select>
+            </label>
+          </div>
+          <div id="bundle-import-preview" class="stack-md">
+            <div class="muted small">Choose a <code>cf-diary-bundle-*.zip</code> file to preview its contents and check for conflicts before importing.</div>
+          </div>
+          <div class="build-action-row hidden" id="bundle-import-actions">
+            <span class="mono muted small" id="bundle-import-summary">0 items selected</span>
+            <button type="button" id="btn-bundle-apply" class="btn primary">Import Selected</button>
+          </div>
         </div>
       </div>
     </div>

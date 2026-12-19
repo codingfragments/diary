@@ -77,6 +77,12 @@ import {
 } from "./crafted.ts";
 import { computeUnifiedDiff, formatDiffStat, type FileDiffRecord } from "./diff-utils.ts";
 import {
+  applyCustomizationBundle,
+  exportCustomizationBundle,
+  inspectCustomizationBundle,
+  type ConflictPolicy,
+} from "./bundle.ts";
+import {
   SAFE_NAME_RE,
   deleteNamedConfig,
   deleteOrResetProfile,
@@ -1965,6 +1971,125 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         })();
 
         return jsonRes({ runId: run.id, slug: targetSpec.slug, previewPageId }, 202);
+      }
+
+      // ---------- API: PORTABLE CUSTOMIZATION BUNDLE EXPORT / INSPECT / IMPORT ----------
+      if (req.method === "POST" && pathname === "/api/bundle/export") {
+        try {
+          const body = (await req.json().catch(() => ({}))) as {
+            craftedSlugs?: string[] | "all" | "none";
+            templatePaths?: string[] | "all" | "none";
+            profileNames?: string[] | "all" | "none";
+            configNames?: string[] | "current" | "all" | "none";
+            includeVersions?: boolean;
+          };
+          const activeCfg = await resolveActiveConfigName();
+          const { zipBytes, filename } = await exportCustomizationBundle(dataPaths, {
+            craftedSlugs: body.craftedSlugs,
+            templatePaths: body.templatePaths,
+            profileNames: body.profileNames,
+            configNames: body.configNames,
+            activeConfigName: activeCfg,
+            includeVersions: Boolean(body.includeVersions),
+          });
+          return new Response(zipBytes, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/zip",
+              "Content-Disposition": `attachment; filename="${filename}"`,
+              "Cache-Control": "no-store",
+            },
+          });
+        } catch (err) {
+          return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+
+      if (req.method === "POST" && pathname === "/api/bundle/inspect") {
+        try {
+          const ct = req.headers.get("content-type") || "";
+          let zipBytes: Uint8Array;
+          if (ct.includes("application/zip") || ct.includes("application/octet-stream")) {
+            zipBytes = new Uint8Array(await req.arrayBuffer());
+          } else {
+            const body = (await req.json()) as { zipBase64?: string };
+            if (!body?.zipBase64 || typeof body.zipBase64 !== "string") {
+              return jsonRes({ error: "zipBase64 is required" }, 400);
+            }
+            const clean = body.zipBase64.replace(/^data:[^;]+;base64,/, "");
+            zipBytes = new Uint8Array(Buffer.from(clean, "base64"));
+          }
+          const inspected = await inspectCustomizationBundle(dataPaths, zipBytes);
+          return jsonRes({ ok: true, ...inspected });
+        } catch (err) {
+          return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
+        }
+      }
+
+      if (req.method === "POST" && pathname === "/api/bundle/import") {
+        if (workspaceBusy || buildBusy) return jsonRes({ error: "Workspace or build is busy" }, 409);
+        workspaceBusy = true;
+        try {
+          const body = (await req.json()) as {
+            zipBase64?: string;
+            craftedSlugs?: string[] | "all" | "none";
+            templatePaths?: string[] | "all" | "none";
+            profileNames?: string[] | "all" | "none";
+            configNames?: string[] | "all" | "none";
+            conflictPolicy?: ConflictPolicy;
+            configRename?: Record<string, string>;
+            activateConfig?: string | null;
+          };
+          if (!body?.zipBase64 || typeof body.zipBase64 !== "string") {
+            return jsonRes({ error: "zipBase64 is required" }, 400);
+          }
+          const policy: ConflictPolicy =
+            body.conflictPolicy === "skip" || body.conflictPolicy === "overwrite" || body.conflictPolicy === "version"
+              ? body.conflictPolicy
+              : "version";
+          const clean = body.zipBase64.replace(/^data:[^;]+;base64,/, "");
+          const zipBytes = new Uint8Array(Buffer.from(clean, "base64"));
+
+          const summary = await applyCustomizationBundle(dataPaths, zipBytes, {
+            craftedSlugs: body.craftedSlugs,
+            templatePaths: body.templatePaths,
+            profileNames: body.profileNames,
+            configNames: body.configNames,
+            conflictPolicy: policy,
+            configRename: body.configRename,
+            activateConfig: body.activateConfig ?? null,
+          });
+          if (summary.activatedConfig) {
+            await setActiveConfigName(summary.activatedConfig);
+          }
+
+          const [activeCfg, configNames, profileList, templateOverrides, tplVersions, craftedRes] = await Promise.all([
+            resolveActiveConfigName(),
+            listConfigNames(dataPaths),
+            listAllProfiles(dataPaths),
+            listPrivateTemplateOverrides(dataPaths),
+            listVersionedTemplates(dataPaths),
+            getCraftedContext(),
+          ]);
+          const config = await loadNamedConfig(dataPaths, activeCfg);
+          return jsonRes({
+            ok: true,
+            summary,
+            activeConfig: activeCfg,
+            configNames,
+            config,
+            profileList,
+            templateOverrides,
+            templateVersions: tplVersions,
+            crafted: craftedRes.manifest.items,
+            templateCatalog: mergedTemplateCatalog(craftedRes.manifest),
+            breakdown: computePageBreakdown(config, craftedRes.ctx),
+          });
+        } catch (err) {
+          return jsonRes({ error: err instanceof Error ? err.message : String(err) }, 400);
+        } finally {
+          workspaceBusy = false;
+        }
       }
 
       // ---------- API: LIVE RUN SSE EVENTS & CANCEL ----------

@@ -6,8 +6,14 @@
 //   cf-diary doctor [options]   Verify typst, pdftoppm, fonts, pi, and data home health
 
 import { existsSync } from "node:fs";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  applyCustomizationBundle,
+  exportCustomizationBundle,
+  inspectCustomizationBundle,
+  type ConflictPolicy,
+} from "./bundle.ts";
 import { CLI_USAGE, defaultStudioCliConfig, expandHome, parseStudioCliArgs } from "./cli-config.ts";
 import {
   ensureDataHomeInitialized,
@@ -28,6 +34,8 @@ Usage:
 Commands:
   studio   Start the local Diary Studio web app (default: ~/.local/cf-diary)
   build    Build PDFs headlessly (--config 2027 --profile manta,rmpro --mode full|sampler|templates|templates-all --out out)
+  export   Export customized crafted pages, template overrides, profiles & optional configs to a portable .zip bundle
+  import   Import a customization .zip bundle (--dry-run, --conflict version|skip|overwrite, --config ..., --rename-config old=new)
   init     Initialize user data home (~/.local/cf-diary) with starter 2027 config
   doctor   Verify Typst, pdftoppm, Poppins/Noto Sans Mono fonts, pi CLI, and data home
   help     Show this help
@@ -231,6 +239,128 @@ async function cmdStudio(appRoot: string, args: string[]) {
   console.log(`cf-diary Studio running at http://127.0.0.1:${server.port} — dataDir=${parsed.config.dataDir} — ${modeSummary}`);
 }
 
+function parseCliListSel(raw: string | null, defaultVal: "all" | "none"): string[] | "all" | "none" {
+  if (raw === null) return defaultVal;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "none") return "none";
+  if (trimmed === "all") return "all";
+  return trimmed.split(",").map((s) => s.trim()).filter(Boolean);
+}
+
+async function cmdExport(appRoot: string, args: string[]) {
+  const def = defaultStudioCliConfig();
+  let rest = args;
+  const includeVersions = rest.includes("--include-versions");
+  rest = rest.filter((a) => a !== "--include-versions");
+  const fData = extractFlag(rest, "--data-dir"); rest = fData.rest;
+  const fOut = extractFlag(rest, "--out"); rest = fOut.rest;
+  const fCrafted = extractFlag(rest, "--crafted"); rest = fCrafted.rest;
+  const fTpls = extractFlag(rest, "--templates"); rest = fTpls.rest;
+  const fProfs = extractFlag(rest, "--profiles"); rest = fProfs.rest;
+  const fCfg = extractFlag(rest, "--config"); rest = fCfg.rest;
+  if (rest.length > 0) throw new Error(`Unknown export flags: ${rest.join(" ")}`);
+
+  const dataDir = fData.value ? path.resolve(expandHome(fData.value)) : def.dataDir;
+  const paths = resolveDataHomePaths(appRoot, dataDir);
+  await ensureDataHomeInitialized(paths);
+
+  let configSel: string[] | "current" | "all" | "none" = "none";
+  if (fCfg.value !== null) {
+    const v = fCfg.value.trim();
+    if (v === "current" || v === "all" || v === "none") configSel = v;
+    else configSel = v.split(",").map((s) => s.trim()).filter(Boolean);
+  }
+
+  const { zipBytes, filename, manifest } = await exportCustomizationBundle(paths, {
+    craftedSlugs: parseCliListSel(fCrafted.value, "all"),
+    templatePaths: parseCliListSel(fTpls.value, "all"),
+    profileNames: parseCliListSel(fProfs.value, "all"),
+    configNames: configSel,
+    includeVersions,
+  });
+
+  const outPath = path.resolve(fOut.value ? expandHome(fOut.value) : filename);
+  await mkdir(path.dirname(outPath), { recursive: true });
+  await writeFile(outPath, zipBytes);
+  console.log(`Exported ${outPath} (${zipBytes.length} bytes)`);
+  console.log(
+    `  Crafted: ${manifest.crafted.length} · Templates: ${manifest.templates.length} · Profiles: ${manifest.profiles.length} · Configs: ${manifest.configs.length}`,
+  );
+}
+
+async function cmdImport(appRoot: string, args: string[]) {
+  const def = defaultStudioCliConfig();
+  let rest = [...args];
+  const dryRun = rest.includes("--dry-run");
+  rest = rest.filter((a) => a !== "--dry-run");
+
+  // Collect repeatable --rename-config old=new pairs
+  const configRename: Record<string, string> = {};
+  {
+    const nextRest: string[] = [];
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--rename-config") {
+        if (i + 1 >= rest.length) throw new Error("Missing value for --rename-config (expected old=new)");
+        const pair = rest[++i]!;
+        const eq = pair.indexOf("=");
+        if (eq <= 0 || eq === pair.length - 1) throw new Error(`Invalid --rename-config '${pair}' (expected old=new)`);
+        configRename[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+      } else {
+        nextRest.push(rest[i]!);
+      }
+    }
+    rest = nextRest;
+  }
+
+  const fData = extractFlag(rest, "--data-dir"); rest = fData.rest;
+  const fConflict = extractFlag(rest, "--conflict"); rest = fConflict.rest;
+  const fCrafted = extractFlag(rest, "--crafted"); rest = fCrafted.rest;
+  const fTpls = extractFlag(rest, "--templates"); rest = fTpls.rest;
+  const fProfs = extractFlag(rest, "--profiles"); rest = fProfs.rest;
+  const fCfg = extractFlag(rest, "--config"); rest = fCfg.rest;
+  const fActivate = extractFlag(rest, "--activate"); rest = fActivate.rest;
+
+  if (rest.length !== 1 || rest[0]!.startsWith("--")) {
+    throw new Error("Usage: cf-diary import <bundle.zip> [--dry-run] [--conflict version|skip|overwrite] [--config all|none|names] [--rename-config old=new]");
+  }
+  const zipPath = path.resolve(expandHome(rest[0]!));
+  const zipBytes = new Uint8Array(await readFile(zipPath));
+  const dataDir = fData.value ? path.resolve(expandHome(fData.value)) : def.dataDir;
+  const paths = resolveDataHomePaths(appRoot, dataDir);
+
+  if (dryRun) {
+    const info = await inspectCustomizationBundle(paths, zipBytes);
+    console.log(`Bundle preview (${zipPath}):`);
+    console.log(`  Crafted (${info.items.crafted.length}): ${info.items.crafted.map((c) => `${c.slug}${c.conflict ? " [CONFLICT]" : ""}`).join(", ") || "(none)"}`);
+    console.log(`  Templates (${info.items.templates.length}): ${info.items.templates.map((t) => `${t.relPath}${t.conflict ? " [CONFLICT]" : ""}`).join(", ") || "(none)"}`);
+    console.log(`  Profiles (${info.items.profiles.length}): ${info.items.profiles.map((p) => `${p.name}${p.conflict ? " [CONFLICT]" : ""}`).join(", ") || "(none)"}`);
+    console.log(`  Configs (${info.items.configs.length}): ${info.items.configs.map((c) => `${c.name}${c.conflict ? ` [CONFLICT -> ${c.suggestedName}]` : ""}`).join(", ") || "(none)"}`);
+    if (info.warnings.length > 0) console.log(`  Warnings: ${info.warnings.join("; ")}`);
+    return;
+  }
+
+  const rawPolicy = (fConflict.value || "version").trim();
+  if (!["version", "skip", "overwrite"].includes(rawPolicy)) {
+    throw new Error(`Invalid --conflict '${rawPolicy}' (expected version|skip|overwrite)`);
+  }
+  const summary = await applyCustomizationBundle(paths, zipBytes, {
+    craftedSlugs: parseCliListSel(fCrafted.value, "all"),
+    templatePaths: parseCliListSel(fTpls.value, "all"),
+    profileNames: parseCliListSel(fProfs.value, "all"),
+    configNames: parseCliListSel(fCfg.value, "all"),
+    conflictPolicy: rawPolicy as ConflictPolicy,
+    configRename,
+    activateConfig: fActivate.value,
+  });
+  console.log(`Imported from ${zipPath}:`);
+  console.log(`  Imported (${summary.imported.length}): ${summary.imported.join(", ") || "(none)"}`);
+  if (summary.versioned.length > 0) console.log(`  Versioned (${summary.versioned.length}): ${summary.versioned.join(", ")}`);
+  if (summary.skipped.length > 0) console.log(`  Skipped (${summary.skipped.length}): ${summary.skipped.join(", ")}`);
+  if (summary.renamedConfigs.length > 0) {
+    console.log(`  Renamed configs: ${summary.renamedConfigs.map((r) => `${r.from} -> ${r.to}`).join(", ")}`);
+  }
+}
+
 export async function runCli(argv: string[]) {
   const appRoot = resolveAppRoot();
   const cmd = argv[0];
@@ -240,6 +370,8 @@ export async function runCli(argv: string[]) {
   }
   if (cmd === "studio") return cmdStudio(appRoot, argv.slice(1));
   if (cmd === "build") return cmdBuild(appRoot, argv.slice(1));
+  if (cmd === "export") return cmdExport(appRoot, argv.slice(1));
+  if (cmd === "import") return cmdImport(appRoot, argv.slice(1));
   if (cmd === "init") return cmdInit(appRoot, argv.slice(1));
   if (cmd === "doctor") return cmdDoctor(appRoot, argv.slice(1));
   if (cmd.startsWith("--")) return cmdStudio(appRoot, argv);

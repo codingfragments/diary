@@ -646,6 +646,47 @@ textarea { resize: vertical; }
   width: 52px;
 }
 
+.bundle-group {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: #fbfcfe;
+}
+
+.bundle-item-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid var(--faint);
+}
+
+.bundle-item-row:first-child {
+  border-top: none;
+}
+
+.bundle-badge-new {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: #e9f9ee;
+  color: #0b5d27;
+}
+
+.bundle-badge-conflict {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: #fff3d6;
+  color: #8a5600;
+}
+
 .req-head, .fb-head, .build-head {
   display: flex;
   justify-content: space-between;

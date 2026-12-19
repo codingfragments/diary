@@ -29,6 +29,7 @@ import {
   validateNewCraftSpec,
 } from "./crafted.ts";
 import { computeUnifiedDiff, formatDiffStat } from "./diff-utils.ts";
+import { createZipArchive, readZipArchive } from "./bundle.ts";
 
 const SRC_REPO = path.resolve(import.meta.dir, "..");
 
@@ -1715,6 +1716,14 @@ describe("Deep URL state codec (url-state.js)", () => {
     expect(parsedDiffCraft.modal).toBe("diff");
     expect(parsedDiffCraft.diffCrafted).toBe("compactschedule");
     expect(parsedDiffCraft.diffVer).toBe(2);
+
+    // 6. Export/Import bundle modal deep URLs
+    expect(buildStudioUrl({ tab: "pages", modal: "bundle", bundleTab: "export" })).toBe("/pages?modal=bundle");
+    const impUrl = buildStudioUrl({ tab: "profiles", modal: "bundle", bundleTab: "import" });
+    expect(impUrl).toBe("/profiles?modal=bundle&bundleTab=import");
+    const parsedImp = parseStudioUrl("/profiles", impUrl.split("?")[1]);
+    expect(parsedImp.modal).toBe("bundle");
+    expect(parsedImp.bundleTab).toBe("import");
   });
 });
 
@@ -2527,6 +2536,203 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(vProc.exitCode).toBe(0);
     } finally {
       await rm(userHome, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test("portable ZIP customization export & import: selective export with/without config, conflict policies, cross-home Typst preview, and CLI", async () => {
+    // 1. Pure ZIP round-trip & zip-slip guard
+    const rawZip = createZipArchive([
+      { name: "a.txt", data: "hello diary" },
+      { name: "nested/b.typ", data: "// typst content\n".repeat(40) },
+    ]);
+    const unpacked = readZipArchive(rawZip);
+    expect(new TextDecoder().decode(unpacked.get("a.txt")!)).toBe("hello diary");
+    expect(new TextDecoder().decode(unpacked.get("nested/b.typ")!)).toContain("// typst content");
+    expect(() => createZipArchive([{ name: "../escape.txt", data: "bad" }])).toThrow();
+
+    const homeA = await mkdtemp(path.join(os.tmpdir(), "diary-exp-src-"));
+    const homeB = await mkdtemp(path.join(os.tmpdir(), "diary-exp-dst-"));
+    const appA = createApp(SRC_REPO, { dataDir: homeA, llmEnabled: false });
+    const appB = createApp(SRC_REPO, { dataDir: homeB, llmEnabled: false });
+
+    try {
+      // Seed Home A with 2 crafted items, 1 template override, 1 custom profile, and active config referencing them
+      const craftedDirA = path.join(homeA, "crafted");
+      const wkSrc = '#import "../../lib/components.typ": dot-notes-block\n#let render(prof, cfg, ctx) = { dot-notes-block(prof, ctx.ml, ctx.body_top, ctx.body_w, ctx.body_h, label-text: "Exported Week") }\n';
+      const tplSrc = '#import "../../lib/components.typ": dot-notes-block\n#let render(prof, f) = { dot-notes-block(prof, f.ml, f.top, f.w, f.h, label-text: "Exported Retro") }\n';
+      await upsertCraftedItemVersion(
+        craftedDirA,
+        { slug: "compact-wk", kind: "alternative", slot: "week", title: "Compact Week", pillLabel: "CompWk", description: "Compact exported week" },
+        wkSrc,
+        "p",
+        "v1",
+      );
+      await upsertCraftedItemVersion(
+        craftedDirA,
+        { slug: "retro-tpl", kind: "page", cadence: "template", templateGroup: "Structured", title: "Retro Board", pillLabel: "Retro", description: "Retro template" },
+        tplSrc,
+        "p",
+        "v1",
+      );
+
+      // Private template override in Home A
+      const { saveTemplateVersion, switchTemplateVersion } = await import("./template-versions.ts");
+      const pathsA = resolveDataHomePaths(SRC_REPO, homeA);
+      const origMonth = await readFile(path.join(SRC_REPO, "pages", "month.typ"), "utf8");
+      await saveTemplateVersion(pathsA, "pages/month.typ", `// exported-override\n${origMonth}`, "req-exp", null, "Custom month tweak");
+      await switchTemplateVersion(pathsA, "pages/month.typ", 1);
+
+      // Custom profile in Home A
+      const profRes = await appA.handleRequest(
+        new Request("http://127.0.0.1/api/profiles", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "boox-air", device: "Boox Note Air", fromProfile: "manta" }),
+        }),
+      );
+      expect(profRes.status).toBe(201);
+
+      // Update Home A active config to use compact-wk + retro-tpl
+      const stA = (await (await appA.handleRequest(new Request("http://127.0.0.1/api/state"))).json()) as any;
+      stA.config.options.week_variant = "compact-wk";
+      stA.config.options.enabled_templates = ["retro-tpl"];
+      expect((await appA.handleRequest(new Request("http://127.0.0.1/api/config", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(stA.config) }))).status).toBe(200);
+
+      // 2. Export WITHOUT config, selecting only 1 crafted item
+      const expNoCfgRes = await appA.handleRequest(
+        new Request("http://127.0.0.1/api/bundle/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            craftedSlugs: ["compact-wk"],
+            templatePaths: [],
+            profileNames: [],
+            configNames: "none",
+          }),
+        }),
+      );
+      expect(expNoCfgRes.status).toBe(200);
+      const noCfgBytes = new Uint8Array(await expNoCfgRes.arrayBuffer());
+      const noCfgFiles = readZipArchive(noCfgBytes);
+      expect(noCfgFiles.has("crafted/items/compact-wk.typ")).toBe(true);
+      expect(noCfgFiles.has("crafted/items/retro-tpl.typ")).toBe(false);
+      expect(noCfgFiles.has("configs/2027.yaml")).toBe(false);
+
+      // 3. Export ALL customizations WITH current config + version history
+      const expFullRes = await appA.handleRequest(
+        new Request("http://127.0.0.1/api/bundle/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            craftedSlugs: "all",
+            templatePaths: "all",
+            profileNames: "all",
+            configNames: "current",
+            includeVersions: true,
+          }),
+        }),
+      );
+      expect(expFullRes.status).toBe(200);
+      const fullBytes = new Uint8Array(await expFullRes.arrayBuffer());
+      const fullB64 = Buffer.from(fullBytes).toString("base64");
+
+      // 4. Inspect bundle against fresh Home B
+      const inspRes = await appB.handleRequest(
+        new Request("http://127.0.0.1/api/bundle/inspect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ zipBase64: fullB64 }),
+        }),
+      );
+      expect(inspRes.status).toBe(200);
+      const insp = (await inspRes.json()) as any;
+      expect(insp.items.crafted).toHaveLength(2);
+      expect(insp.items.crafted[0].conflict).toBe(false);
+      expect(insp.items.templates).toHaveLength(1);
+      expect(insp.items.profiles).toHaveLength(1);
+      expect(insp.items.configs).toHaveLength(1);
+      expect(insp.items.configs[0].conflict).toBe(true);
+      expect(insp.items.configs[0].suggestedName).toBe("2027-imported");
+
+      // 5. Import into Home B with conflictPolicy="version" + activate renamed config
+      const impRes = await appB.handleRequest(
+        new Request("http://127.0.0.1/api/bundle/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            zipBase64: fullB64,
+            craftedSlugs: "all",
+            templatePaths: "all",
+            profileNames: "all",
+            configNames: ["2027"],
+            conflictPolicy: "version",
+            configRename: { "2027": "2027-imported" },
+            activateConfig: "2027-imported",
+          }),
+        }),
+      );
+      expect(impRes.status).toBe(200);
+      const impData = (await impRes.json()) as any;
+      expect(impData.activeConfig).toBe("2027-imported");
+      expect(impData.configNames).toContain("2027");
+      expect(impData.configNames).toContain("2027-imported");
+      expect(impData.config.options.week_variant).toBe("compact-wk");
+
+      // Render real Typst previews on Home B using the imported crafted items + imported custom profile!
+      for (const pageType of ["week", "tpl:retro-tpl"]) {
+        const pRes = await appB.handleRequest(
+          new Request("http://127.0.0.1/api/preview", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: "boox-air", pageType }),
+          }),
+        );
+        expect(pRes.status).toBe(200);
+        const png = new Uint8Array(await pRes.arrayBuffer());
+        expect([png[0], png[1], png[2], png[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      }
+
+      // 6. Re-import with conflictPolicy="skip" -> skips everything cleanly
+      const skipRes = await appB.handleRequest(
+        new Request("http://127.0.0.1/api/bundle/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ zipBase64: fullB64, conflictPolicy: "skip" }),
+        }),
+      );
+      expect(skipRes.status).toBe(200);
+      const skipData = (await skipRes.json()) as any;
+      expect(skipData.summary.skipped.length).toBeGreaterThanOrEqual(4);
+
+      // 7. Re-import with conflictPolicy="version" -> bumps crafted & template to v2 without losing v1!
+      const verRes = await appB.handleRequest(
+        new Request("http://127.0.0.1/api/bundle/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ zipBase64: fullB64, configNames: "none", conflictPolicy: "version" }),
+        }),
+      );
+      expect(verRes.status).toBe(200);
+      const verData = (await verRes.json()) as any;
+      expect(verData.summary.versioned.some((s: string) => s.includes("compact-wk (v2)"))).toBe(true);
+      expect(verData.summary.versioned.some((s: string) => s.includes("pages/month.typ (v2)"))).toBe(true);
+
+      // 8. CLI export + import --dry-run round-trip
+      const cliZip = path.join(homeA, "cli-out.zip");
+      const cliExp = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "export", "--data-dir", homeA, "--config", "current", "--out", cliZip], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(cliExp.exitCode).toBe(0);
+      const cliDry = Bun.spawnSync(["bun", "run", path.join(SRC_REPO, "web", "cli.ts"), "import", cliZip, "--data-dir", homeB, "--dry-run"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(cliDry.exitCode).toBe(0);
+      expect(new TextDecoder().decode(cliDry.stdout)).toContain("compact-wk [CONFLICT]");
+    } finally {
+      await rm(homeA, { recursive: true, force: true });
+      await rm(homeB, { recursive: true, force: true });
     }
   }, 60_000);
 });
