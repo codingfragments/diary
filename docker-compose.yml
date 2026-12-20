@@ -1,9 +1,10 @@
 services:
   diary-studio:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: cf-diary-hosted:latest
+    image: ghcr.io/codingfragments/diary:latest
+    # Uncomment below to build locally from source instead of pulling from GHCR:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
     ports:
       - "4270:4270"
     environment:
