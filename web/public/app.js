@@ -634,6 +634,7 @@ function openBuildModal({ historyMode = "push" } = {}) {
   if (state.buildMode && $("#build-mode")) {
     $("#build-mode").value = state.buildMode;
   }
+  updateBuildEstimate();
   if (Array.isArray(state.buildProfiles)) {
     applyBuildProfilesToDom(state.buildProfiles);
   }
@@ -731,11 +732,42 @@ function markDirty() {
   schedulePreview();
 }
 
+function updateBuildEstimate() {
+  if (!state.config) return;
+  const bd = computeClientBreakdown(state.config);
+  const mode = $("#build-mode")?.value || state.buildMode || DEFAULT_BUILD_MODE;
+  const tplTotal = (state.templateCatalog || []).length || 22;
+  const enabledTpl = bd.enabled_tpl_count || 0;
+  const est = $("#build-estimate");
+  const btn = $("#btn-run-build");
+  if (est) {
+    if (mode === "all") {
+      est.textContent = `Complete Kit: ${bd.total} diary pages + ${tplTotal} templates (combined PDF, individual PDF & native PNG ZIPs + Complete Bundle ZIP)`;
+    } else if (mode === "templates-all") {
+      est.textContent = `All ${tplTotal} templates: combined headerless PDF + individual PDFs ZIP + native-resolution PNGs ZIP`;
+    } else if (mode === "templates") {
+      est.textContent = `${enabledTpl} enabled template(s): combined headerless PDF + individual PDFs ZIP + native-resolution PNGs ZIP`;
+    } else if (mode === "sampler") {
+      est.textContent = `Sampler: 1 page per active type + contact sheets`;
+    } else {
+      est.textContent = `Full build: ${bd.total} pages (${state.config.week_start} start · weekday notes: ${state.config.options?.weekday_notes_page ? "ON" : "OFF"})`;
+    }
+  }
+  if (btn && !btn.disabled) {
+    btn.textContent =
+      mode === "all"
+        ? "Create Complete Kit"
+        : mode === "templates" || mode === "templates-all"
+          ? "Create Templates (PDF + ZIPs)"
+          : "Create PDFs";
+  }
+}
+
 function updatePageCountBadges() {
   if (!state.config) return;
   const bd = computeClientBreakdown(state.config);
   $("#page-count-pill").textContent = `${bd.total} pages`;
-  $("#build-estimate").textContent = `Full build: ${bd.total} pages (${state.config.week_start} start · weekday notes: ${state.config.options?.weekday_notes_page ? "ON" : "OFF"})`;
+  updateBuildEstimate();
   $("#workday-count-badge").textContent = bd.weekday_notes ? `${bd.days_weekday}p + ${bd.weekday_notes}p notes` : `${bd.days_weekday}p`;
   $("#weekend-count-badge").textContent = `${bd.days_weekend}p`;
   const secBadge = $("#sections-count-badge");
@@ -5022,12 +5054,34 @@ function renderBuildsHistory() {
     const linksSummary = Object.entries(b.linkCounts || {})
       .map(([k, v]) => `${k}: ${v} links`)
       .join(" · ");
+    const hasPrebuiltBundle = (b.artifacts || []).some((a) => a.filename.endsWith("-complete-bundle.zip"));
+    const tokenQuery = (() => {
+      const firstUrl = b.artifacts?.[0]?.url || "";
+      const qIdx = firstUrl.indexOf("?token=");
+      return qIdx >= 0 ? firstUrl.slice(qIdx) : "";
+    })();
+
+    const triggerBlobDownload = (blob, filename) => {
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+    };
+
     const dlLinks = b.artifacts.map((a) => {
+      const isBundle = a.filename.endsWith("-complete-bundle.zip");
+      const btnText = isBundle
+        ? `Download All (.zip) · ${formatBytes(a.sizeBytes)}`
+        : `${a.label} (${formatBytes(a.sizeBytes)})`;
       if (state.studio.hosted) {
         return el("button", {
           type: "button",
           class: a.kind === "pdf" || a.kind === "zip" ? "btn primary small" : "btn secondary small",
-          text: `${a.label} (${formatBytes(a.sizeBytes)})`,
+          text: btnText,
           onclick: async () => {
             try {
               let blob = await getHostedArtifactBlob(b.id, a.filename);
@@ -5040,14 +5094,7 @@ function renderBuildsHistory() {
                 blob = await res.blob();
                 await saveHostedArtifactBlob(b.id, a.filename, blob);
               }
-              const objUrl = URL.createObjectURL(blob);
-              const link = document.createElement("a");
-              link.href = objUrl;
-              link.download = a.filename;
-              document.body.appendChild(link);
-              link.click();
-              link.remove();
-              setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+              triggerBlobDownload(blob, a.filename);
             } catch (err) {
               showToast(`Download error: ${err}`, true);
             }
@@ -5057,9 +5104,48 @@ function renderBuildsHistory() {
       return el("a", {
         href: a.url,
         class: a.kind === "pdf" || a.kind === "zip" ? "btn primary small" : "btn secondary small",
-        text: `${a.label} (${formatBytes(a.sizeBytes)})`,
+        text: btnText,
       });
     });
+
+    if (!hasPrebuiltBundle && (b.artifacts || []).length > 0) {
+      const bundleUrl = `/api/builds/${b.id}/bundle.zip${tokenQuery}`;
+      const bundleFilename = `${b.id}-all.zip`;
+      if (state.studio.hosted) {
+        dlLinks.unshift(
+          el("button", {
+            type: "button",
+            class: "btn primary small",
+            text: "Download All (.zip)",
+            onclick: async () => {
+              try {
+                let blob = await getHostedArtifactBlob(b.id, bundleFilename);
+                if (!blob) {
+                  const res = await fetch(bundleUrl);
+                  if (!res.ok) {
+                    showToast(res.status === 410 ? "Build expired on server — run a fresh build" : "Download All ZIP failed", true);
+                    return;
+                  }
+                  blob = await res.blob();
+                  await saveHostedArtifactBlob(b.id, bundleFilename, blob);
+                }
+                triggerBlobDownload(blob, bundleFilename);
+              } catch (err) {
+                showToast(`Download error: ${err}`, true);
+              }
+            },
+          }),
+        );
+      } else {
+        dlLinks.unshift(
+          el("a", {
+            href: bundleUrl,
+            class: "btn primary small",
+            text: "Download All (.zip)",
+          }),
+        );
+      }
+    }
     const delBtn = el("button", {
       class: "btn danger small",
       text: "Delete",
@@ -5292,6 +5378,7 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     // 7. Build modal options
     state.buildMode = parsed.buildMode || DEFAULT_BUILD_MODE;
     if ($("#build-mode")) $("#build-mode").value = state.buildMode;
+    updateBuildEstimate();
     if (Array.isArray(parsed.buildProfiles)) {
       const validNames = new Set((state.profileList || []).map((p) => p.name));
       state.buildProfiles = parsed.buildProfiles.filter((n) => validNames.has(n));
@@ -5979,6 +6066,7 @@ function wireEvents() {
   $("#build-backdrop").addEventListener("click", () => closeBuildModal({ historyMode: "push" }));
   $("#build-mode").addEventListener("change", (e) => {
     state.buildMode = e.target.value;
+    updateBuildEstimate();
     if (state.buildModalOpen) syncUrlFromState("replace");
   });
   document.addEventListener("keydown", (e) => {
@@ -6118,7 +6206,7 @@ function wireEvents() {
         },
         async (err, payload) => {
           btn.disabled = false;
-          btn.textContent = "Create PDFs";
+          updateBuildEstimate();
           if (err) {
             status.className = "build-status error";
             status.textContent = String(err.message || err);

@@ -665,3 +665,17 @@ export const PAGE_CATALOG = [
 ] as const;
 
 export const ALLOWED_PAGE_IDS = new Set<string>(PAGE_CATALOG.map((p) => p.id));
+
+/**
+ * Native device PPI for crisp 1:1 standalone PNG template export (e.g. Supernote MyStyle / reMarkable).
+ * All built-in profiles share the 460.8 x 614.4 pt (6.4 x 8.533 in) 3:4 canvas:
+ *   - manta : 300 PPI     -> 1920 x 2560 px (exact Supernote Manta MyStyle)
+ *   - nomad : 219.375 PPI -> 1404 x 1872 px (exact Supernote Nomad MyStyle)
+ *   - rmpro : 253.125 PPI -> 1620 x 2160 px (exact reMarkable Paper Pro)
+ */
+export function nativeTemplatePpi(profileName: string): number {
+  if (profileName === "nomad") return 219.375;
+  if (profileName === "rmpro") return 253.125;
+  return 300;
+}
+
