@@ -45,6 +45,10 @@ watch-sampler profile="rmpro":
     @mkdir -p {{out_dir}}
     typst watch {{font_flags}} --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
 
+# Build Complete Kit (Full Diary + Combined Headerless Templates + Individual Templates ZIPs + Complete Bundle ZIP)
+build-all config="2027" profiles="manta,rmpro":
+    bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode all --out {{out_dir}}
+
 # Build full 2027 planner for both profiles with strict link checks, manifest parity, geometry/safe-zone verification, and freeze guard
 build config="config/2027.yaml":
     @mkdir -p {{out_dir}}

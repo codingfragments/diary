@@ -12,7 +12,7 @@ export interface QueueUpdate {
 export interface BuildQueueJob {
   id: string;
   clientKey: string;
-  mode: "full" | "sampler" | "templates" | "templates-all";
+  mode: "all" | "full" | "sampler" | "templates" | "templates-all";
   onQueueUpdate: (upd: QueueUpdate) => void;
   execute: () => Promise<void>;
   onCancelQueued: () => void;
@@ -27,6 +27,7 @@ export class BoundedBuildQueue {
   private active = new Map<string, BuildQueueJob>();
   private waiting: BuildQueueJob[] = [];
   private avgDurationMs: Record<string, number> = {
+    all: 14000,
     full: 9000,
     sampler: 2500,
     templates: 3000,

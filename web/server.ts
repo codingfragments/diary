@@ -78,6 +78,7 @@ import {
 import { computeUnifiedDiff, formatDiffStat, type FileDiffRecord } from "./diff-utils.ts";
 import {
   applyCustomizationBundle,
+  createZipArchive,
   exportCustomizationBundle,
   inspectCustomizationBundle,
   type ConflictPolicy,
@@ -173,7 +174,7 @@ export interface BuildArtifact {
 export interface BuildRecord {
   id: string;
   createdAt: string;
-  mode: "full" | "sampler" | "templates" | "templates-all";
+  mode: "all" | "full" | "sampler" | "templates" | "templates-all";
   profiles: string[];
   pageCount: number;
   parityOk: boolean;
@@ -969,7 +970,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
   // Shared PDF build execution used by synchronous POST /api/build and streaming POST /api/build/start
   async function executePdfBuild(
-    mode: "full" | "sampler" | "templates" | "templates-all",
+    mode: "all" | "full" | "sampler" | "templates" | "templates-all",
     profiles: string[],
     cfgToUse: PlannerConfig,
     onProgress?: (pct: number, stage: string, line?: string) => void,
@@ -981,15 +982,19 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     const { manifest: craftedManifest, ctx: craftedCtx } = cli.hosted
       ? { manifest: { schemaVersion: 1 as const, items: [] }, ctx: undefined }
       : await getCraftedContext();
+    const isAllKit = mode === "all";
     const isTplExport = mode === "templates" || mode === "templates-all";
-    const tplSlugs = mode === "templates-all"
-      ? mergedTemplateCatalog(craftedManifest).map((t) => t.slug)
-      : cfgToUse.options.enabled_templates;
+    const primaryTypstMode = isAllKit ? "full" : mode;
+    const includeTemplatesExport = isTplExport || isAllKit;
+    const tplSlugs =
+      mode === "templates-all" || isAllKit
+        ? mergedTemplateCatalog(craftedManifest).map((t) => t.slug)
+        : cfgToUse.options.enabled_templates;
     if (mode === "templates" && tplSlugs.length === 0) {
       return {
         ok: false,
         status: 400,
-        error: "Select at least one template in the Templates section, or choose 'All 18 Templates (No Header)'.",
+        error: "Select at least one template in the Templates section, or choose 'All Templates (No Header)'.",
       };
     }
     const started = Date.now();
@@ -1025,10 +1030,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           const basePct = 10 + Math.round(idx * perProfWeight);
           const pdfName = isTplExport
             ? `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-no-header.pdf`
-            : `diary-${cfgToUse.year}-${mode}-${prof}.pdf`;
+            : `diary-${cfgToUse.year}-${primaryTypstMode}-${prof}.pdf`;
           const pdfPath = path.join(bdir, pdfName);
 
-          onProgress?.(basePct, `Compiling ${prof} (${mode})...`, `typst compile --input profile=${prof} --input mode=${mode} planner.typ`);
+          onProgress?.(basePct, `Compiling ${prof} (${primaryTypstMode})...`, `typst compile --input profile=${prof} --input mode=${primaryTypstMode} planner.typ`);
           const comp = await runCmd(
             [
               "typst",
@@ -1039,7 +1044,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               "--input",
               `config=${cfgRel}`,
               "--input",
-              `mode=${mode}`,
+              `mode=${primaryTypstMode}`,
               "planner.typ",
               pdfPath,
             ],
@@ -1047,7 +1052,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             180_000,
             signal,
           );
-          logs.push(`[typst compile ${prof}/${mode}] exit=${comp.exitCode}`);
+          logs.push(`[typst compile ${prof}/${primaryTypstMode}] exit=${comp.exitCode}`);
           if (comp.stderr.trim()) logs.push(comp.stderr.trim());
           if (comp.aborted) {
             return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
@@ -1064,7 +1069,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             }));
           } else {
             onProgress?.(
-              basePct + Math.round(perProfWeight * 0.55),
+              basePct + Math.round(perProfWeight * 0.4),
               `Extracting ${prof} manifest & counting links...`,
               `Compiled ${pdfName} cleanly; extracting manifest...`,
             );
@@ -1081,7 +1086,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 "--input",
                 `config=${cfgRel}`,
                 "--input",
-                `mode=${mode}`,
+                `mode=${primaryTypstMode}`,
               ],
               workRoot,
               60_000,
@@ -1109,15 +1114,61 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             filename: pdfName,
             label: isTplExport
               ? `${profLabel(prof)} Combined Templates PDF (No Header)`
-              : `${profLabel(prof)} PDF (${mode})`,
+              : isAllKit
+                ? `${profLabel(prof)} Full Diary PDF`
+                : `${profLabel(prof)} PDF (${mode})`,
             sizeBytes: st.size,
             url: `/api/builds/${buildId}/${pdfName}`,
             kind: "pdf",
           });
 
-          if (isTplExport) {
+          // For `all` mode, ALSO compile the combined headerless templates PDF for this device
+          if (isAllKit) {
+            const tplPdfName = `templates-${cfgToUse.year}-all-${prof}-no-header.pdf`;
+            const tplPdfPath = path.join(bdir, tplPdfName);
             onProgress?.(
-              basePct + Math.round(perProfWeight * 0.85),
+              basePct + Math.round(perProfWeight * 0.62),
+              `Compiling ${prof} combined headerless templates...`,
+              `Compiling ${tplPdfName} (${tplSlugs.length} templates)...`,
+            );
+            const tplComp = await runCmd(
+              [
+                "typst",
+                "compile",
+                ...fontFlags,
+                "--input",
+                `profile=${prof}`,
+                "--input",
+                `config=${cfgRel}`,
+                "--input",
+                "mode=templates-all",
+                "planner.typ",
+                tplPdfPath,
+              ],
+              workRoot,
+              120_000,
+              signal,
+            );
+            if (tplComp.aborted || signal?.aborted) {
+              return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            }
+            if (tplComp.exitCode !== 0) {
+              logs.push(tplComp.stderr.trim());
+              return { ok: false as const, status: 500, error: `Templates compile failed for ${prof}`, log: logs.join("\n") };
+            }
+            const tStat = await stat(tplPdfPath);
+            artifacts.push({
+              filename: tplPdfName,
+              label: `${profLabel(prof)} Combined Templates PDF (No Header)`,
+              sizeBytes: tStat.size,
+              url: `/api/builds/${buildId}/${tplPdfName}`,
+              kind: "pdf",
+            });
+          }
+
+          if (includeTemplatesExport) {
+            onProgress?.(
+              basePct + Math.round(perProfWeight * 0.8),
               `Packaging individual ${prof} template PDFs into ZIP...`,
               `Compiling ${tplSlugs.length} individual headerless PDFs for ${prof}...`,
             );
@@ -1156,7 +1207,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   return { ok: false as const, status: 500, error: `Failed compiling individual template ${slug} (${prof})`, log: sc.stderr };
                 }
               }
-              const zipName = `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-individual.zip`;
+              const zipName = `templates-${cfgToUse.year}-${mode === "templates-all" || isAllKit ? "all" : "enabled"}-${prof}-individual.zip`;
               const zipPath = path.join(bdir, zipName);
               // Bundle ZIP creation via pure-Bun ZIP writer (no python3 runtime dependency)
               try {
@@ -1282,7 +1333,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     if (!firstManifest.every((x, i) => x.page === i + 1)) {
       return { ok: false, status: 500, error: "Page numbering gap or overflow detected in manifest", log: logs.join("\n") };
     }
-    if (mode === "full") {
+    if (mode === "full" || isAllKit) {
       const expectedTotal = computePageBreakdown(cfgToUse, craftedCtx).total;
       if (firstManifest.length !== expectedTotal) {
         return {
@@ -1323,6 +1374,27 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       url: `/api/builds/${buildId}/${manifestName}`,
       kind: "json",
     });
+
+    // For `all` mode, package every generated artifact into one convenience Complete Kit ZIP
+    if (isAllKit) {
+      onProgress?.(95, "Packaging Complete Kit bundle (.zip)...", "Bundling diary PDFs, combined templates, individual template ZIPs & manifest...");
+      const bundleEntries: Array<{ name: string; data: Uint8Array }> = [];
+      for (const art of artifacts) {
+        const bytes = new Uint8Array(await readFile(path.join(bdir, art.filename)));
+        bundleEntries.push({ name: art.filename, data: bytes });
+      }
+      const kitZipName = `diary-${cfgToUse.year}-complete-bundle.zip`;
+      const kitZipPath = path.join(bdir, kitZipName);
+      const kitBytes = createZipArchive(bundleEntries);
+      await writeFile(kitZipPath, kitBytes);
+      artifacts.unshift({
+        filename: kitZipName,
+        label: "Complete Kit Bundle (All PDFs + ZIPs)",
+        sizeBytes: kitBytes.length,
+        url: `/api/builds/${buildId}/${kitZipName}`,
+        kind: "zip",
+      });
+    }
 
     const finalArtifacts = downloadToken
       ? artifacts.map((a) => ({ ...a, url: `${a.url}?token=${encodeURIComponent(downloadToken)}` }))
@@ -2641,19 +2713,21 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           }
 
           const body = (await req.json()) as {
-            mode?: "full" | "sampler" | "templates" | "templates-all";
+            mode?: "all" | "full" | "sampler" | "templates" | "templates-all";
             profiles?: string[];
             profilesData?: Record<string, Record<string, unknown>>;
             config?: unknown;
           };
-          const mode: "full" | "sampler" | "templates" | "templates-all" =
-            body.mode === "sampler"
-              ? "sampler"
-              : body.mode === "templates"
-                ? "templates"
-                : body.mode === "templates-all"
-                  ? "templates-all"
-                  : "full";
+          const mode: "all" | "full" | "sampler" | "templates" | "templates-all" =
+            body.mode === "all"
+              ? "all"
+              : body.mode === "sampler"
+                ? "sampler"
+                : body.mode === "templates"
+                  ? "templates"
+                  : body.mode === "templates-all"
+                    ? "templates-all"
+                    : "full";
           const defaults = await loadBuiltinHostedDefaults();
           const builtinNames = new Set(defaults.profileList.map((p) => p.name));
           const extraProfiles: Record<string, string> = {};
@@ -2762,18 +2836,20 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         let handedOff = false;
         try {
           const body = (await req.json()) as {
-            mode?: "full" | "sampler" | "templates" | "templates-all";
+            mode?: "all" | "full" | "sampler" | "templates" | "templates-all";
             profiles?: string[];
             config?: unknown;
           };
-          const mode: "full" | "sampler" | "templates" | "templates-all" =
-            body.mode === "sampler"
-              ? "sampler"
-              : body.mode === "templates"
-                ? "templates"
-                : body.mode === "templates-all"
-                  ? "templates-all"
-                  : "full";
+          const mode: "all" | "full" | "sampler" | "templates" | "templates-all" =
+            body.mode === "all"
+              ? "all"
+              : body.mode === "sampler"
+                ? "sampler"
+                : body.mode === "templates"
+                  ? "templates"
+                  : body.mode === "templates-all"
+                    ? "templates-all"
+                    : "full";
           const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
           const knownProfs = new Set((await listAllProfiles(dataPaths)).map((p) => p.name));
           const profiles = [...new Set(requestedProfiles)].filter((p) => knownProfs.has(p));
