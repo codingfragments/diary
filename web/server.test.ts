@@ -3091,6 +3091,16 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
     const rmDv = new DataView(firstRmproPng.buffer, firstRmproPng.byteOffset, firstRmproPng.byteLength);
     expect(rmDv.getUint32(16, false)).toBe(1620);
     expect(rmDv.getUint32(20, false)).toBe(2160);
+
+    // Every finished build job also supports on-demand GET /api/builds/:id/bundle.zip ("Download All as one ZIP")
+    const tplAllZipRes = await fetch(`${baseUrl}/api/builds/${tplBody.build.id}/bundle.zip`);
+    expect(tplAllZipRes.status).toBe(200);
+    expect(tplAllZipRes.headers.get("content-type")).toBe("application/zip");
+    const tplAllFiles = readZipArchive(new Uint8Array(await tplAllZipRes.arrayBuffer()));
+    expect(tplAllFiles.has("templates-2027-all-rmpro-no-header.pdf")).toBe(true);
+    expect(tplAllFiles.has("templates-2027-all-rmpro-individual.zip")).toBe(true);
+    expect(tplAllFiles.has("templates-2027-all-rmpro-individual-png.zip")).toBe(true);
+    expect(tplAllFiles.has("manifest.json")).toBe(true);
   }, 150_000);
 
   test("Hosted mode supports Complete Kit (`all`) build end-to-end with capability-token protected PNG & Bundle ZIPs", async () => {
@@ -3152,6 +3162,14 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
       const kitMap = readZipArchive(new Uint8Array(await dlKit.arrayBuffer()));
       expect(kitMap.has("templates-2027-all-manta-individual-png.zip")).toBe(true);
       expect(kitMap.has("diary-2027-full-manta.pdf")).toBe(true);
+
+      // Hosted /api/builds/:id/bundle.zip works with capability token and rejects missing token (403)
+      expect((await fetch(`${u}/api/builds/${build.id}/bundle.zip`)).status).toBe(403);
+      const dlBundleEndpoint = await fetch(`${u}/api/builds/${build.id}/bundle.zip?token=${encodeURIComponent(token)}`);
+      expect(dlBundleEndpoint.status).toBe(200);
+      const endpointMap = readZipArchive(new Uint8Array(await dlBundleEndpoint.arrayBuffer()));
+      expect(endpointMap.has("diary-2027-full-manta.pdf")).toBe(true);
+      expect(endpointMap.has("templates-2027-all-manta-individual-png.zip")).toBe(true);
     } finally {
       hostedApp.shutdown();
       srv.stop(true);

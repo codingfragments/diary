@@ -5054,12 +5054,34 @@ function renderBuildsHistory() {
     const linksSummary = Object.entries(b.linkCounts || {})
       .map(([k, v]) => `${k}: ${v} links`)
       .join(" · ");
+    const hasPrebuiltBundle = (b.artifacts || []).some((a) => a.filename.endsWith("-complete-bundle.zip"));
+    const tokenQuery = (() => {
+      const firstUrl = b.artifacts?.[0]?.url || "";
+      const qIdx = firstUrl.indexOf("?token=");
+      return qIdx >= 0 ? firstUrl.slice(qIdx) : "";
+    })();
+
+    const triggerBlobDownload = (blob, filename) => {
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+    };
+
     const dlLinks = b.artifacts.map((a) => {
+      const isBundle = a.filename.endsWith("-complete-bundle.zip");
+      const btnText = isBundle
+        ? `Download All (.zip) · ${formatBytes(a.sizeBytes)}`
+        : `${a.label} (${formatBytes(a.sizeBytes)})`;
       if (state.studio.hosted) {
         return el("button", {
           type: "button",
           class: a.kind === "pdf" || a.kind === "zip" ? "btn primary small" : "btn secondary small",
-          text: `${a.label} (${formatBytes(a.sizeBytes)})`,
+          text: btnText,
           onclick: async () => {
             try {
               let blob = await getHostedArtifactBlob(b.id, a.filename);
@@ -5072,14 +5094,7 @@ function renderBuildsHistory() {
                 blob = await res.blob();
                 await saveHostedArtifactBlob(b.id, a.filename, blob);
               }
-              const objUrl = URL.createObjectURL(blob);
-              const link = document.createElement("a");
-              link.href = objUrl;
-              link.download = a.filename;
-              document.body.appendChild(link);
-              link.click();
-              link.remove();
-              setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+              triggerBlobDownload(blob, a.filename);
             } catch (err) {
               showToast(`Download error: ${err}`, true);
             }
@@ -5089,9 +5104,48 @@ function renderBuildsHistory() {
       return el("a", {
         href: a.url,
         class: a.kind === "pdf" || a.kind === "zip" ? "btn primary small" : "btn secondary small",
-        text: `${a.label} (${formatBytes(a.sizeBytes)})`,
+        text: btnText,
       });
     });
+
+    if (!hasPrebuiltBundle && (b.artifacts || []).length > 0) {
+      const bundleUrl = `/api/builds/${b.id}/bundle.zip${tokenQuery}`;
+      const bundleFilename = `${b.id}-all.zip`;
+      if (state.studio.hosted) {
+        dlLinks.unshift(
+          el("button", {
+            type: "button",
+            class: "btn primary small",
+            text: "Download All (.zip)",
+            onclick: async () => {
+              try {
+                let blob = await getHostedArtifactBlob(b.id, bundleFilename);
+                if (!blob) {
+                  const res = await fetch(bundleUrl);
+                  if (!res.ok) {
+                    showToast(res.status === 410 ? "Build expired on server — run a fresh build" : "Download All ZIP failed", true);
+                    return;
+                  }
+                  blob = await res.blob();
+                  await saveHostedArtifactBlob(b.id, bundleFilename, blob);
+                }
+                triggerBlobDownload(blob, bundleFilename);
+              } catch (err) {
+                showToast(`Download error: ${err}`, true);
+              }
+            },
+          }),
+        );
+      } else {
+        dlLinks.unshift(
+          el("a", {
+            href: bundleUrl,
+            class: "btn primary small",
+            text: "Download All (.zip)",
+          }),
+        );
+      }
+    }
     const delBtn = el("button", {
       class: "btn danger small",
       text: "Delete",

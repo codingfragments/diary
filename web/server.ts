@@ -2997,8 +2997,60 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           }
         }
         const target = path.resolve(buildsDir, buildId, filename);
-        if (!target.startsWith(path.resolve(buildsDir, buildId) + path.sep)) {
+        const bdirResolved = path.resolve(buildsDir, buildId);
+        if (!target.startsWith(bdirResolved + path.sep)) {
           return jsonRes({ error: "Forbidden" }, 403);
+        }
+        // On-demand "Download All as One ZIP" for any finished build job (local + hosted)
+        if (filename === "bundle.zip") {
+          try {
+            const st = await stat(bdirResolved);
+            if (!st.isDirectory()) return jsonRes({ error: "Build not found" }, 404);
+          } catch {
+            return jsonRes({ error: "Build not found" }, 404);
+          }
+          const meta = await readJsonStore<BuildRecord | null>(path.join(bdirResolved, "meta.json"), null);
+          const prebuilt = meta?.artifacts?.find((a) => a.filename.endsWith("-complete-bundle.zip"));
+          if (prebuilt) {
+            const prebuiltPath = path.resolve(bdirResolved, prebuilt.filename);
+            if (prebuiltPath.startsWith(bdirResolved + path.sep) && (await Bun.file(prebuiltPath).exists())) {
+              return new Response(Bun.file(prebuiltPath), {
+                status: 200,
+                headers: {
+                  "Content-Type": "application/zip",
+                  "Cache-Control": "no-store",
+                  "Content-Disposition": `attachment; filename="${prebuilt.filename}"`,
+                },
+              });
+            }
+          }
+          const candidateNames: string[] = meta?.artifacts?.length
+            ? meta.artifacts.map((a) => a.filename).filter((fn) => fn !== "bundle.zip" && !fn.endsWith("-complete-bundle.zip"))
+            : (await readdir(bdirResolved))
+                .filter((fn) => fn !== "meta.json" && fn !== "config.yaml" && fn !== "bundle.zip" && !fn.endsWith("-complete-bundle.zip"))
+                .sort();
+          const entries: Array<{ name: string; data: Uint8Array }> = [];
+          for (const fn of candidateNames) {
+            const fp = path.resolve(bdirResolved, fn);
+            if (!fp.startsWith(bdirResolved + path.sep)) continue;
+            try {
+              const st = await stat(fp);
+              if (!st.isFile()) continue;
+              entries.push({ name: fn, data: new Uint8Array(await readFile(fp)) });
+            } catch {
+              // Skip missing optional files
+            }
+          }
+          if (entries.length === 0) return jsonRes({ error: "No artifacts available to bundle" }, 404);
+          const zipBytes = createZipArchive(entries);
+          return new Response(zipBytes, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/zip",
+              "Cache-Control": "no-store",
+              "Content-Disposition": `attachment; filename="${buildId}-all.zip"`,
+            },
+          });
         }
         const file = Bun.file(target);
         if (!(await file.exists())) {
