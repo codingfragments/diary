@@ -1,63 +1,77 @@
-# Diary 2027 Studio - Hosted Multi-User Docker Mode
+# Diary 2027 Studio - Docker & Self-Hosting Guide
 
-Guide for deploying `cf-diary` as a multi-user web service using Docker, with browser-only user storage, a bounded PDF build waitlist queue, per-IP rate limiting, and heavy preview caching.
-
----
-
-## 1. What Changes in Hosted Mode (`--hosted` / `CF_DIARY_HOSTED=1`)
-
-- **Browser-only user state**: Named configs and custom/edited device profiles are stored exclusively in the visitor's Chrome `localStorage`, and PDF build/download history (including cached PDF blobs) is stored in `IndexedDB`. The server stores zero user configs or personal data.
-- **No LLM or server mutations**: LLM Page Studio, graphical annotations, crafted page generation, feedback writes, private template overrides, and global build listings are hidden in the UI and blocked (`403`) on the API. Starting with `--hosted --enable-llm` is rejected at startup.
-- **Capability-token isolation**: Every queued build gets a random 256-bit download token (`?token=...`). Users can only stream SSE events, cancel, or download artifacts belonging to their own run. Ephemeral build files are automatically reaped after `CF_DIARY_BUILD_TTL_MIN` minutes.
-- **Bounded build queue & live waitlist**: Multiple users can request full PDF builds concurrently up to `CF_DIARY_BUILD_CONCURRENCY`. Additional users wait in a FIFO queue (up to `CF_DIARY_QUEUE_MAX`) and receive live SSE updates with their exact queue position (`#3 of 7`), active worker count, and estimated wait time.
-- **Heavy preview caching**: Previews are cached by content-addressed SHA-256 keys (normalizing only the config fields relevant to each page type) across L1 memory LRU + L2 disk cache with singleflight request coalescing (concurrent identical requests compile only once) and HTTP `ETag` (`304`) support.
+Complete guide for hosting `cf-diary` as a multi-user web service using Docker and GitHub Container Registry (`ghcr.io/codingfragments/diary`), with browser-only user storage, a bounded PDF build waitlist queue, per-IP rate limiting, and heavy preview caching.
 
 ---
 
-## 2. Quick Start with Docker
+## 1. Architecture in Hosted Mode (`--hosted` / `CF_DIARY_HOSTED=1`)
 
-### Using the Prebuilt Image from GHCR (Automated on Every Release)
+- **Browser-only user state**: Named configs and custom/edited device profiles are stored exclusively in the visitor's browser (`localStorage`), and PDF build/download history (including cached PDF blobs) is stored in `IndexedDB`. The container stores zero user configs or personal data.
+- **No LLM or server mutations**: LLM Page Studio, graphical annotations, crafted page generation, feedback writes, private template overrides, and global build listings are hidden in the UI and blocked (`403`) on the API. Combining `--hosted` and `--enable-llm` is rejected at startup.
+- **Capability-token isolation**: Every queued build receives a random 256-bit token (`?token=...`). Visitors can only stream SSE events, cancel, or download artifacts belonging to their own build. Ephemeral build files are automatically deleted after `CF_DIARY_BUILD_TTL_MIN` minutes.
+- **Bounded build queue & live waitlist**: Concurrent full PDF builds are capped by `CF_DIARY_BUILD_CONCURRENCY`. Additional users wait in a FIFO queue (up to `CF_DIARY_QUEUE_MAX`) and see live SSE updates with their exact queue position (`Position #3 of 7`), active worker count, and estimated wait time.
+- **Heavy preview caching**: Previews are cached by content-addressed SHA-256 keys (hashing only the config slice relevant to each `pageType`) across L1 memory LRU + L2 disk cache with singleflight request coalescing (concurrent identical previews compile only once) and HTTP `ETag` (`304`) support.
+
+---
+
+## 2. Hosting with the Prebuilt GHCR Image (Recommended)
 
 Every `v*` release automatically publishes a multi-arch (`linux/amd64` + `linux/arm64`) image to GitHub Container Registry:
 
-```fish
-docker run -d --name cf-diary \
-  -p 4270:4270 \
-  -e CF_DIARY_BUILD_CONCURRENCY=2 \
-  -e CF_DIARY_PREVIEW_CONCURRENCY=4 \
-  -e CF_DIARY_QUEUE_MAX=50 \
-  ghcr.io/codingfragments/diary:latest
+- `ghcr.io/codingfragments/diary:latest`
+- `ghcr.io/codingfragments/diary:v0.2.1` (pinned release tag)
+
+### Option A: Docker Compose (Zero Repo Clone Needed)
+
+Save `docker-compose.yml` on your server (the repo's `docker-compose.yml` uses `ghcr.io/codingfragments/diary:latest` out of the box):
+
+```yaml
+services:
+  diary-studio:
+    image: ghcr.io/codingfragments/diary:latest
+    ports:
+      - "4270:4270"
+    environment:
+      CF_DIARY_HOSTED: "1"
+      CF_DIARY_BUILD_CONCURRENCY: "2"
+      CF_DIARY_PREVIEW_CONCURRENCY: "4"
+      CF_DIARY_QUEUE_MAX: "50"
+      CF_DIARY_RATE_LIMIT_BUILDS: "5"
+      CF_DIARY_RATE_LIMIT_WINDOW_SEC: "600"
+      CF_DIARY_RATE_LIMIT_PREVIEWS: "60"
+      CF_DIARY_BUILD_TTL_MIN: "30"
+      CF_DIARY_PREVIEW_CACHE_MAX_MB: "256"
+      CF_DIARY_TRUST_PROXY: "1"
+    volumes:
+      - diary_cache:/var/cache/cf-diary
+    restart: unless-stopped
+
+volumes:
+  diary_cache:
 ```
 
-Pin to a specific release tag (for example `ghcr.io/codingfragments/diary:v0.2.1`).
-
-### Using `just` Recipes (Local Build & Manual Push)
+Start, inspect health, and upgrade to newer releases (fish shell):
 
 ```fish
-just docker-build                  # builds cf-diary-hosted:latest
-just docker-run                    # runs on http://127.0.0.1:4270 (concurrency=2)
-just docker-push v0.2.1            # builds and pushes ghcr.io/codingfragments/diary:v0.2.1
+docker compose up -d
+curl -s http://127.0.0.1:4270/healthz
 ```
 
-Custom port or worker concurrency:
+Upgrade to the latest published image:
 
 ```fish
-just docker-build cf-diary-hosted:v0.2.1
-just docker-run 8080 4 cf-diary-hosted:v0.2.1
+docker compose pull && docker compose up -d
 ```
 
-### Using Docker Compose
+Stop the service:
 
 ```fish
-docker compose up --build -d
+docker compose down
 ```
 
-Open `http://127.0.0.1:4270` and check health at `http://127.0.0.1:4270/healthz`. Stop with `docker compose down`.
-
-### Using `docker build` & `docker run`
+### Option B: Single `docker run` Command
 
 ```fish
-docker build -t cf-diary-hosted .
 docker run -d --name cf-diary \
   -p 4270:4270 \
   -e CF_DIARY_BUILD_CONCURRENCY=2 \
@@ -69,25 +83,22 @@ docker run -d --name cf-diary \
   -e CF_DIARY_PREVIEW_CACHE_MAX_MB=256 \
   -e CF_DIARY_TRUST_PROXY=1 \
   -v cf_diary_cache:/var/cache/cf-diary \
-  cf-diary-hosted
+  --restart unless-stopped \
+  ghcr.io/codingfragments/diary:latest
 ```
 
-Inspect logs and health:
+### Option C: Building Locally from Source (`just` Recipes)
 
 ```fish
-docker logs -f cf-diary
-curl -s http://127.0.0.1:4270/healthz
-```
-
-### Running Hosted Mode Locally Without Docker
-
-```fish
-just studio-hosted                 # or: bun run web/cli.ts studio --hosted --port 4270 --build-concurrency 2
+just docker-build                  # builds cf-diary-hosted:latest locally
+just docker-run                    # runs on http://127.0.0.1:4270 (concurrency=2)
+just docker-push v0.2.1            # builds and pushes ghcr.io/codingfragments/diary:v0.2.1
+just studio-hosted                 # runs hosted mode directly via Bun without Docker
 ```
 
 ---
 
-## 3. Configuration Environment Variables
+## 3. Environment Variables Reference
 
 | Environment Variable | Default | Description |
 |---|---|---|
@@ -107,8 +118,51 @@ just studio-hosted                 # or: bun run web/cli.ts studio --hosted --po
 
 ---
 
-## 4. Sizing & Reverse Proxy Notes
+## 4. Reverse Proxy Setup (HTTPS & Live SSE Streaming)
 
-- **Sizing**: Each full 569-page Typst build peaks at ~150-250 MB RAM for ~3-5 seconds. A **2 vCPU / 1 GB RAM** container comfortably runs `CF_DIARY_BUILD_CONCURRENCY=2` and `CF_DIARY_PREVIEW_CONCURRENCY=4`. Scale `CF_DIARY_BUILD_CONCURRENCY` roughly 1 worker per vCPU.
-- **Reverse Proxy (SSE)**: Disable response buffering for `/api/runs/*/events` (for example `proxy_buffering off;` in Nginx) so live queue waitlist updates and progress bars stream smoothly.
-- **Health Endpoint**: `GET /healthz` returns HTTP `200` with live JSON stats for `queue`, `previews`, and `cache` (hits, misses, coalesced count).
+Always set `CF_DIARY_TRUST_PROXY=1` behind a reverse proxy so per-IP rate limiting and the 1-active-build-per-IP fairness rule apply to each visitor rather than the proxy IP.
+
+### Caddy (Automatic HTTPS + Native SSE)
+
+```caddyfile
+diary.example.com {
+    reverse_proxy 127.0.0.1:4270
+}
+```
+
+### Nginx (Disable Buffering for SSE Waitlist & Progress)
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name diary.example.com;
+
+    location /api/runs/ {
+        proxy_pass http://127.0.0.1:4270;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 300s;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:4270;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+---
+
+## 5. Sizing, Caching & Monitoring
+
+- **Sizing**: Each full 569-page Typst build peaks at ~150-250 MB RAM for ~3-5 seconds. A **2 vCPU / 1 GB RAM** server comfortably handles `CF_DIARY_BUILD_CONCURRENCY=2` and `CF_DIARY_PREVIEW_CONCURRENCY=4`. Scale `CF_DIARY_BUILD_CONCURRENCY` roughly 1 worker per vCPU.
+- **Persistent Preview Cache Volume**: Mount `/var/cache/cf-diary` to a Docker volume (`diary_cache`) so L2 disk preview caches survive container restarts while ephemeral builds continue to expire automatically after `CF_DIARY_BUILD_TTL_MIN`.
+- **Health & Metrics**: Poll `GET /healthz` (also wired into Docker `HEALTHCHECK`) for live JSON stats:
+  - `queue`: `activeWorkers`, `maxWorkers`, `queueLength`, `maxQueueLength`, rolling `avgDurationMs`
+  - `previews`: `active`, `max`, `waiting`
+  - `cache`: `hits`, `misses`, `coalesced`, `memEntries`, `memBytes`, `maxBytes`
+- **Public Package Visibility on GHCR**: After the first release push, if you want anonymous `docker pull ghcr.io/codingfragments/diary:latest` without logging in, set the `diary` package visibility to **Public** once in GitHub -> Packages -> `diary` -> Package settings.
