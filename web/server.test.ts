@@ -3039,6 +3039,7 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
     expect(names).toContain("diary-2027-full-manta.pdf");
     expect(names).toContain("templates-2027-all-manta-no-header.pdf");
     expect(names).toContain("templates-2027-all-manta-individual.zip");
+    expect(names).toContain("templates-2027-all-manta-individual-png.zip");
     expect(names).toContain("manifest.json");
 
     // Download Complete Kit Bundle ZIP and verify every nested artifact is present and valid
@@ -3048,14 +3049,113 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
     expect(kitFiles.has("diary-2027-full-manta.pdf")).toBe(true);
     expect(kitFiles.has("templates-2027-all-manta-no-header.pdf")).toBe(true);
     expect(kitFiles.has("templates-2027-all-manta-individual.zip")).toBe(true);
+    expect(kitFiles.has("templates-2027-all-manta-individual-png.zip")).toBe(true);
     expect(kitFiles.has("manifest.json")).toBe(true);
 
-    // Verify nested individual templates ZIP contains all 22 built-in headerless PDFs
+    // Verify nested individual templates PDF ZIP contains all 22 built-in headerless PDFs
     const indivFiles = readZipArchive(kitFiles.get("templates-2027-all-manta-individual.zip")!);
     expect(indivFiles.size).toBe(22);
     for (const [fn, bytes] of indivFiles) {
       expect(fn.endsWith("-manta.pdf")).toBe(true);
       expect(new TextDecoder("latin1").decode(bytes.slice(0, 5))).toBe("%PDF-");
     }
-  }, 120_000);
+
+    // Verify nested individual templates PNG ZIP contains all 22 native 1920x2560 PNGs for Manta
+    const indivPngs = readZipArchive(kitFiles.get("templates-2027-all-manta-individual-png.zip")!);
+    expect(indivPngs.size).toBe(22);
+    for (const [fn, bytes] of indivPngs) {
+      expect(fn.endsWith("-manta.png")).toBe(true);
+      // PNG magic + IHDR width/height at offsets 16..24 (big-endian uint32)
+      expect(bytes[0]).toBe(0x89);
+      expect(bytes[1]).toBe(0x50); // P
+      expect(bytes[2]).toBe(0x4e); // N
+      expect(bytes[3]).toBe(0x47); // G
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      expect(dv.getUint32(16, false)).toBe(1920);
+      expect(dv.getUint32(20, false)).toBe(2560);
+    }
+
+    // Standalone `templates-all` mode ALSO outputs the individual PNGs ZIP (1620x2160 native for rmpro)
+    const tplRes = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "templates-all", profiles: ["rmpro"] }),
+    });
+    expect(tplRes.status).toBe(200);
+    const tplBody = (await tplRes.json()) as any;
+    const pngArt = tplBody.build.artifacts.find((a: any) => a.filename === "templates-2027-all-rmpro-individual-png.zip");
+    expect(pngArt).toBeTruthy();
+    const rmproPngZip = readZipArchive(new Uint8Array(await (await fetch(`${baseUrl}${pngArt.url}`)).arrayBuffer()));
+    expect(rmproPngZip.size).toBe(22);
+    const firstRmproPng = rmproPngZip.values().next().value!;
+    const rmDv = new DataView(firstRmproPng.buffer, firstRmproPng.byteOffset, firstRmproPng.byteLength);
+    expect(rmDv.getUint32(16, false)).toBe(1620);
+    expect(rmDv.getUint32(20, false)).toBe(2160);
+  }, 150_000);
+
+  test("Hosted mode supports Complete Kit (`all`) build end-to-end with capability-token protected PNG & Bundle ZIPs", async () => {
+    const tmpHosted = await mkdtemp(path.join(os.tmpdir(), "cf-diary-hosted-all-"));
+    const hostedApp = createApp(SRC_REPO, {
+      host: "127.0.0.1",
+      port: 0,
+      hosted: true,
+      hostedConfig: {
+        buildConcurrency: 1,
+        previewConcurrency: 2,
+        queueMax: 5,
+        rateLimitBuilds: 5,
+        rateLimitWindowSec: 600,
+        rateLimitPreviewsPerMin: 60,
+        buildTtlMin: 30,
+        previewCacheMaxMb: 32,
+        previewCacheMaxEntries: 100,
+        trustProxy: false,
+      },
+      dataDir: tmpHosted,
+    });
+    const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req, s) => hostedApp.handleRequest(req, s) });
+    const u = `http://127.0.0.1:${srv.port}`;
+    try {
+      const startRes = await fetch(`${u}/api/build/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "all", profiles: ["manta"] }),
+      });
+      expect(startRes.status).toBe(202);
+      const { runId, token } = (await startRes.json()) as any;
+      expect(token).toBeTruthy();
+
+      const sseRes = await fetch(`${u}/api/runs/${runId}/events?token=${encodeURIComponent(token)}`);
+      expect(sseRes.status).toBe(200);
+      const evs = (await sseRes.text())
+        .split("\n\n")
+        .filter((b) => b.startsWith("data:"))
+        .map((b) => JSON.parse(b.replace(/^data:\s*/, "")));
+      const done = evs.find((e) => e.type === "done");
+      expect(done).toBeTruthy();
+      const build = done.payload.build;
+      expect(build.mode).toBe("all");
+      const kitArt = build.artifacts.find((a: any) => a.filename === "diary-2027-complete-bundle.zip");
+      const pngArt = build.artifacts.find((a: any) => a.filename === "templates-2027-all-manta-individual-png.zip");
+      expect(kitArt?.url).toContain("?token=");
+      expect(pngArt?.url).toContain("?token=");
+
+      // Authorized download works, unauthenticated fails with 403
+      expect((await fetch(`${u}${pngArt.url.split("?")[0]}`)).status).toBe(403);
+      const dlPng = await fetch(`${u}${pngArt.url}`);
+      expect(dlPng.status).toBe(200);
+      const pngMap = readZipArchive(new Uint8Array(await dlPng.arrayBuffer()));
+      expect(pngMap.size).toBe(22);
+
+      const dlKit = await fetch(`${u}${kitArt.url}`);
+      expect(dlKit.status).toBe(200);
+      const kitMap = readZipArchive(new Uint8Array(await dlKit.arrayBuffer()));
+      expect(kitMap.has("templates-2027-all-manta-individual-png.zip")).toBe(true);
+      expect(kitMap.has("diary-2027-full-manta.pdf")).toBe(true);
+    } finally {
+      hostedApp.shutdown();
+      srv.stop(true);
+      await rm(tmpHosted, { recursive: true, force: true });
+    }
+  }, 150_000);
 });

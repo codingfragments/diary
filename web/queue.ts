@@ -27,11 +27,11 @@ export class BoundedBuildQueue {
   private active = new Map<string, BuildQueueJob>();
   private waiting: BuildQueueJob[] = [];
   private avgDurationMs: Record<string, number> = {
-    all: 14000,
+    all: 16000,
     full: 9000,
     sampler: 2500,
-    templates: 3000,
-    "templates-all": 5500,
+    templates: 3500,
+    "templates-all": 6500,
   };
 
   constructor(opts: { maxConcurrency: number; maxQueueLength: number; maxActivePerClient?: number }) {

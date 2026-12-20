@@ -34,6 +34,7 @@ import {
   PAGE_CATALOG,
   TEMPLATE_CATALOG,
   computePageBreakdown,
+  nativeTemplatePpi,
   isValidSlug,
   normalizeConfig,
   validateConfig,
@@ -1266,6 +1267,77 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               });
             } finally {
               await rm(indivDir, { recursive: true, force: true }).catch(() => undefined);
+            }
+
+            // ALSO render all single templates as native-resolution headerless PNGs in a ZIP (Supernote MyStyle / tablet templates)
+            const pngPpi = nativeTemplatePpi(prof);
+            const pngTypstMode = mode === "templates" ? "templates" : "templates-all";
+            onProgress?.(
+              basePct + Math.round(perProfWeight * 0.88),
+              `Packaging individual ${prof} template PNGs into ZIP (${tplSlugs.length} files)...`,
+              `Rendering ${tplSlugs.length} native-resolution PNG templates for ${prof} (${pngPpi} PPI)...`,
+            );
+            const indivPngDir = path.join(bdir, `indiv-png-${prof}`);
+            await mkdir(indivPngDir, { recursive: true });
+            try {
+              const pc = await runCmd(
+                [
+                  "typst",
+                  "compile",
+                  ...fontFlags,
+                  "--format",
+                  "png",
+                  "--ppi",
+                  String(pngPpi),
+                  "--input",
+                  `profile=${prof}`,
+                  "--input",
+                  `config=${cfgRel}`,
+                  "--input",
+                  `mode=${pngTypstMode}`,
+                  "planner.typ",
+                  path.join(indivPngDir, "page-{0p}.png"),
+                ],
+                workRoot,
+                120_000,
+                signal,
+              );
+              if (pc.aborted || signal?.aborted) {
+                return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+              }
+              if (pc.exitCode !== 0) {
+                logs.push(pc.stderr.trim());
+                return { ok: false as const, status: 500, error: `Failed rendering template PNGs (${prof})`, log: logs.join("\n") };
+              }
+              const renderedPngs = (await readdir(indivPngDir))
+                .filter((f) => f.endsWith(".png"))
+                .sort((a, b) => Number.parseInt(a.replace(/\D+/g, ""), 10) - Number.parseInt(b.replace(/\D+/g, ""), 10));
+              if (renderedPngs.length !== tplSlugs.length) {
+                return {
+                  ok: false as const,
+                  status: 500,
+                  error: `Template PNG count mismatch for ${prof}: expected ${tplSlugs.length}, got ${renderedPngs.length}`,
+                  log: logs.join("\n"),
+                };
+              }
+              const pngZipEntries: Array<{ name: string; data: Uint8Array }> = [];
+              for (let ti = 0; ti < tplSlugs.length; ti++) {
+                const pngData = new Uint8Array(await readFile(path.join(indivPngDir, renderedPngs[ti]!)));
+                pngZipEntries.push({ name: `${tplSlugs[ti]}-${prof}.png`, data: pngData });
+              }
+              const pngZipName = `templates-${cfgToUse.year}-${mode === "templates-all" || isAllKit ? "all" : "enabled"}-${prof}-individual-png.zip`;
+              const pngZipPath = path.join(bdir, pngZipName);
+              const pngZipBytes = createZipArchive(pngZipEntries);
+              await writeFile(pngZipPath, pngZipBytes);
+              artifacts.push({
+                filename: pngZipName,
+                label: `${profLabel(prof)} Individual PNGs (ZIP)`,
+                sizeBytes: pngZipBytes.length,
+                url: `/api/builds/${buildId}/${pngZipName}`,
+                kind: "zip",
+              });
+            } finally {
+              await rm(indivPngDir, { recursive: true, force: true }).catch(() => undefined);
             }
           }
 

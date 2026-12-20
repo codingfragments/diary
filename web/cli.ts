@@ -15,7 +15,7 @@ import {
   inspectCustomizationBundle,
   type ConflictPolicy,
 } from "./bundle.ts";
-import { TEMPLATE_CATALOG } from "./config-utils.ts";
+import { TEMPLATE_CATALOG, nativeTemplatePpi } from "./config-utils.ts";
 import { loadCraftedManifest } from "./crafted.ts";
 import { CLI_USAGE, defaultStudioCliConfig, expandHome, parseStudioCliArgs } from "./cli-config.ts";
 import {
@@ -201,10 +201,19 @@ async function cmdBuild(appRoot: string, args: string[]) {
       ...TEMPLATE_CATALOG.map((t) => t.slug),
       ...craftedManifest.items.filter((it) => it.kind === "page" && it.cadence === "template").map((it) => it.slug),
     ];
+    const isTplExport = mode === "templates" || mode === "templates-all";
+    const includeTemplatesExport = isTplExport || mode === "all";
+    const tplSlugs = mode === "templates" ? cfg.options.enabled_templates : allTplSlugs;
+    const tplScope = mode === "templates" ? "enabled" : "all";
+    if (mode === "templates" && tplSlugs.length === 0) {
+      throw new Error("Config has no enabled_templates; select at least one or use --mode templates-all / all");
+    }
 
     for (const prof of profNames) {
       const primaryMode = mode === "all" ? "full" : mode;
-      const pdfName = `diary-${cfg.year}-${cfgName}-${primaryMode}-${prof}.pdf`;
+      const pdfName = isTplExport
+        ? `templates-${cfg.year}-${tplScope}-${prof}-no-header.pdf`
+        : `diary-${cfg.year}-${cfgName}-${primaryMode}-${prof}.pdf`;
       const outPdf = path.join(outDir, pdfName);
       const argv = [
         "typst",
@@ -224,6 +233,7 @@ async function cmdBuild(appRoot: string, args: string[]) {
         throw new Error(`typst compile failed for profile '${prof}' (exit ${r.exitCode})`);
       }
       console.log(`Built ${outPdf}`);
+
       if (mode === "all") {
         kitEntries.push({ name: pdfName, data: new Uint8Array(await readFile(outPdf)) });
 
@@ -248,9 +258,12 @@ async function cmdBuild(appRoot: string, args: string[]) {
         if (tr.exitCode !== 0) throw new Error(`templates-all compile failed for '${prof}'`);
         console.log(`Built ${tplOutPdf}`);
         kitEntries.push({ name: tplPdfName, data: new Uint8Array(await readFile(tplOutPdf)) });
+      }
 
+      if (includeTemplatesExport) {
+        // 1. Individual single-page headerless PDFs ZIP
         const indivEntries: Array<{ name: string; data: Uint8Array }> = [];
-        for (const slug of allTplSlugs) {
+        for (const slug of tplSlugs) {
           const singleOut = path.join(outDir, `.tmp-${slug}-${prof}.pdf`);
           const sr = Bun.spawnSync(
             [
@@ -274,12 +287,66 @@ async function cmdBuild(appRoot: string, args: string[]) {
           indivEntries.push({ name: `${slug}-${prof}.pdf`, data: new Uint8Array(await readFile(singleOut)) });
           await Bun.file(singleOut).delete().catch(() => undefined);
         }
-        const zipName = `templates-${cfg.year}-all-${prof}-individual.zip`;
+        const zipName = `templates-${cfg.year}-${tplScope}-${prof}-individual.zip`;
         const zipPath = path.join(outDir, zipName);
         const zipBytes = createZipArchive(indivEntries);
         await writeFile(zipPath, zipBytes);
         console.log(`Built ${zipPath}`);
-        kitEntries.push({ name: zipName, data: zipBytes });
+        if (mode === "all") kitEntries.push({ name: zipName, data: zipBytes });
+
+        // 2. Individual native-resolution headerless PNGs ZIP
+        const pngDir = path.join(outDir, `.tmp-png-${prof}`);
+        await mkdir(pngDir, { recursive: true });
+        try {
+          const ppi = nativeTemplatePpi(prof);
+          const pngMode = mode === "templates" ? "templates" : "templates-all";
+          const pr = Bun.spawnSync(
+            [
+              "typst",
+              "compile",
+              ...fontFlags,
+              "--format",
+              "png",
+              "--ppi",
+              String(ppi),
+              "--input",
+              `profile=${prof}`,
+              "--input",
+              `config=config/${cfgName}.yaml`,
+              "--input",
+              `mode=${pngMode}`,
+              "planner.typ",
+              path.join(pngDir, "page-{0p}.png"),
+            ],
+            { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
+          );
+          if (pr.exitCode !== 0) throw new Error(`template PNG render failed for '${prof}'`);
+          const { readdir, rm } = await import("node:fs/promises");
+          const renderedPngs = (await readdir(pngDir))
+            .filter((f) => f.endsWith(".png"))
+            .sort((a, b) => Number.parseInt(a.replace(/\D+/g, ""), 10) - Number.parseInt(b.replace(/\D+/g, ""), 10));
+          if (renderedPngs.length !== tplSlugs.length) {
+            throw new Error(`template PNG count mismatch for '${prof}': expected ${tplSlugs.length}, got ${renderedPngs.length}`);
+          }
+          const pngEntries: Array<{ name: string; data: Uint8Array }> = [];
+          for (let ti = 0; ti < tplSlugs.length; ti++) {
+            pngEntries.push({
+              name: `${tplSlugs[ti]}-${prof}.png`,
+              data: new Uint8Array(await readFile(path.join(pngDir, renderedPngs[ti]!))),
+            });
+          }
+          const pngZipName = `templates-${cfg.year}-${tplScope}-${prof}-individual-png.zip`;
+          const pngZipPath = path.join(outDir, pngZipName);
+          const pngZipBytes = createZipArchive(pngEntries);
+          await writeFile(pngZipPath, pngZipBytes);
+          console.log(`Built ${pngZipPath}`);
+          if (mode === "all") kitEntries.push({ name: pngZipName, data: pngZipBytes });
+          await rm(pngDir, { recursive: true, force: true }).catch(() => undefined);
+        } catch (err) {
+          const { rm } = await import("node:fs/promises");
+          await rm(pngDir, { recursive: true, force: true }).catch(() => undefined);
+          throw err;
+        }
       }
     }
 
