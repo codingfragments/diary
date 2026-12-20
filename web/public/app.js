@@ -5083,7 +5083,12 @@ function renderBuildsHistory() {
       el("div", { class: "build-card" }, [
         el("div", { class: "build-head" }, [
           el("div", {}, [
-            el("strong", { text: `${b.mode.toUpperCase()} · ${b.pageCount} pages` }),
+            el("strong", {
+              text:
+                b.mode === "all"
+                  ? `COMPLETE KIT · ${b.pageCount} diary pages + all templates`
+                  : `${b.mode.toUpperCase()} · ${b.pageCount} pages`,
+            }),
             el("div", { class: "mono muted small", text: `${b.id} · ${(b.durationMs / 1000).toFixed(1)}s · ${linksSummary}` }),
           ]),
           el("div", { class: "inline-meta" }, [

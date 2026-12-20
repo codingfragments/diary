@@ -18,6 +18,7 @@ import { parsePiJsonEvent } from "./llm-runner.ts";
 import { renderTypstContactSheet } from "./contact-sheet.ts";
 import { renderHomebrewFormula } from "../scripts/build-release.ts";
 import { SPA_TAB_ROUTES, createApp } from "./server.ts";
+import { readZipArchive } from "./bundle.ts";
 import { buildStudioUrl, parseStudioUrl, STUDIO_TABS } from "./public/url-state.js";
 import {
   buildCraftedValidationContext,
@@ -3007,4 +3008,54 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
       await rm(tmpHosted, { recursive: true, force: true });
     }
   }, 60_000);
+
+  test("Complete Kit build mode (`all`) compiles full diary + combined headerless templates + individual template ZIP + Complete Bundle ZIP", async () => {
+    // Deep URL round-trip for buildMode=all
+    const parsed = parseStudioUrl("/studio", "?modal=build&buildMode=all", "");
+    expect(parsed.modal).toBe("build");
+    expect(parsed.buildMode).toBe("all");
+    expect(buildStudioUrl(parsed)).toBe("/studio?modal=build&buildMode=all");
+
+    const cfgRes = await fetch(`${baseUrl}/api/state`);
+    const cfgBody = (await cfgRes.json()) as any;
+    const expectedPages = cfgBody.breakdown.total;
+
+    const res = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "all", profiles: ["manta"] }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as any;
+    expect(body.ok).toBe(true);
+    const b = body.build;
+    expect(b.mode).toBe("all");
+    expect(b.parityOk).toBe(true);
+    expect(b.pageCount).toBe(expectedPages);
+
+    const names = b.artifacts.map((a: any) => a.filename);
+    // First artifact is the one-click Complete Kit Bundle ZIP
+    expect(names[0]).toBe("diary-2027-complete-bundle.zip");
+    expect(names).toContain("diary-2027-full-manta.pdf");
+    expect(names).toContain("templates-2027-all-manta-no-header.pdf");
+    expect(names).toContain("templates-2027-all-manta-individual.zip");
+    expect(names).toContain("manifest.json");
+
+    // Download Complete Kit Bundle ZIP and verify every nested artifact is present and valid
+    const kitRes = await fetch(`${baseUrl}${b.artifacts[0].url}`);
+    expect(kitRes.status).toBe(200);
+    const kitFiles = readZipArchive(new Uint8Array(await kitRes.arrayBuffer()));
+    expect(kitFiles.has("diary-2027-full-manta.pdf")).toBe(true);
+    expect(kitFiles.has("templates-2027-all-manta-no-header.pdf")).toBe(true);
+    expect(kitFiles.has("templates-2027-all-manta-individual.zip")).toBe(true);
+    expect(kitFiles.has("manifest.json")).toBe(true);
+
+    // Verify nested individual templates ZIP contains all 22 built-in headerless PDFs
+    const indivFiles = readZipArchive(kitFiles.get("templates-2027-all-manta-individual.zip")!);
+    expect(indivFiles.size).toBe(22);
+    for (const [fn, bytes] of indivFiles) {
+      expect(fn.endsWith("-manta.pdf")).toBe(true);
+      expect(new TextDecoder("latin1").decode(bytes.slice(0, 5))).toBe("%PDF-");
+    }
+  }, 120_000);
 });

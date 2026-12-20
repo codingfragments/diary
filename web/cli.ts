@@ -10,10 +10,13 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   applyCustomizationBundle,
+  createZipArchive,
   exportCustomizationBundle,
   inspectCustomizationBundle,
   type ConflictPolicy,
 } from "./bundle.ts";
+import { TEMPLATE_CATALOG } from "./config-utils.ts";
+import { loadCraftedManifest } from "./crafted.ts";
 import { CLI_USAGE, defaultStudioCliConfig, expandHome, parseStudioCliArgs } from "./cli-config.ts";
 import {
   atomicWriteFile,
@@ -34,7 +37,7 @@ Usage:
 
 Commands:
   studio   Start the local Diary Studio web app (default: ~/.local/cf-diary)
-  build    Build PDFs headlessly (--config 2027 --profile manta,rmpro --mode full|sampler|templates|templates-all --out out)
+  build    Build PDFs headlessly (--config 2027 --profile manta,rmpro --mode all|full|sampler|templates|templates-all --out out)
   export   Export customized crafted pages, template overrides, profiles & optional configs to a portable .zip bundle
   import   Import a customization .zip bundle (--dry-run, --conflict version|skip|overwrite, --config ..., --rename-config old=new)
   init     Initialize user data home (~/.local/cf-diary) with starter 2027 config
@@ -168,8 +171,8 @@ async function cmdBuild(appRoot: string, args: string[]) {
   const cfgName = fCfg.value || (await listConfigNames(paths))[0] || "2027";
   const cfg = await loadNamedConfig(paths, cfgName);
   const mode = fMode.value || "full";
-  if (!["full", "sampler", "templates", "templates-all"].includes(mode)) {
-    throw new Error(`Invalid --mode '${mode}' (expected full|sampler|templates|templates-all)`);
+  if (!["all", "full", "sampler", "templates", "templates-all"].includes(mode)) {
+    throw new Error(`Invalid --mode '${mode}' (expected all|full|sampler|templates|templates-all)`);
   }
   const allProfs = await listAllProfiles(paths);
   const profNames = fProf.value !== null ? fProf.value.split(",").map((s) => s.trim()).filter(Boolean) : ["manta", "rmpro"];
@@ -192,8 +195,16 @@ async function cmdBuild(appRoot: string, args: string[]) {
   }
 
   await withTypstOverlay(paths, async (workRoot) => {
+    const kitEntries: Array<{ name: string; data: Uint8Array }> = [];
+    const craftedManifest = await loadCraftedManifest(paths.craftedDir);
+    const allTplSlugs = [
+      ...TEMPLATE_CATALOG.map((t) => t.slug),
+      ...craftedManifest.items.filter((it) => it.kind === "page" && it.cadence === "template").map((it) => it.slug),
+    ];
+
     for (const prof of profNames) {
-      const pdfName = `diary-${cfg.year}-${cfgName}-${mode}-${prof}.pdf`;
+      const primaryMode = mode === "all" ? "full" : mode;
+      const pdfName = `diary-${cfg.year}-${cfgName}-${primaryMode}-${prof}.pdf`;
       const outPdf = path.join(outDir, pdfName);
       const argv = [
         "typst",
@@ -204,7 +215,7 @@ async function cmdBuild(appRoot: string, args: string[]) {
         "--input",
         `config=config/${cfgName}.yaml`,
         "--input",
-        `mode=${mode}`,
+        `mode=${primaryMode}`,
         "planner.typ",
         outPdf,
       ];
@@ -213,6 +224,70 @@ async function cmdBuild(appRoot: string, args: string[]) {
         throw new Error(`typst compile failed for profile '${prof}' (exit ${r.exitCode})`);
       }
       console.log(`Built ${outPdf}`);
+      if (mode === "all") {
+        kitEntries.push({ name: pdfName, data: new Uint8Array(await readFile(outPdf)) });
+
+        const tplPdfName = `templates-${cfg.year}-all-${prof}-no-header.pdf`;
+        const tplOutPdf = path.join(outDir, tplPdfName);
+        const tr = Bun.spawnSync(
+          [
+            "typst",
+            "compile",
+            ...fontFlags,
+            "--input",
+            `profile=${prof}`,
+            "--input",
+            `config=config/${cfgName}.yaml`,
+            "--input",
+            "mode=templates-all",
+            "planner.typ",
+            tplOutPdf,
+          ],
+          { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
+        );
+        if (tr.exitCode !== 0) throw new Error(`templates-all compile failed for '${prof}'`);
+        console.log(`Built ${tplOutPdf}`);
+        kitEntries.push({ name: tplPdfName, data: new Uint8Array(await readFile(tplOutPdf)) });
+
+        const indivEntries: Array<{ name: string; data: Uint8Array }> = [];
+        for (const slug of allTplSlugs) {
+          const singleOut = path.join(outDir, `.tmp-${slug}-${prof}.pdf`);
+          const sr = Bun.spawnSync(
+            [
+              "typst",
+              "compile",
+              ...fontFlags,
+              "--input",
+              `profile=${prof}`,
+              "--input",
+              `config=config/${cfgName}.yaml`,
+              "--input",
+              "mode=page",
+              "--input",
+              `page_type=tpl-bare:${slug}`,
+              "planner.typ",
+              singleOut,
+            ],
+            { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
+          );
+          if (sr.exitCode !== 0) throw new Error(`template '${slug}' compile failed for '${prof}'`);
+          indivEntries.push({ name: `${slug}-${prof}.pdf`, data: new Uint8Array(await readFile(singleOut)) });
+          await Bun.file(singleOut).delete().catch(() => undefined);
+        }
+        const zipName = `templates-${cfg.year}-all-${prof}-individual.zip`;
+        const zipPath = path.join(outDir, zipName);
+        const zipBytes = createZipArchive(indivEntries);
+        await writeFile(zipPath, zipBytes);
+        console.log(`Built ${zipPath}`);
+        kitEntries.push({ name: zipName, data: zipBytes });
+      }
+    }
+
+    if (mode === "all" && kitEntries.length > 0) {
+      const kitName = `diary-${cfg.year}-${cfgName}-complete-bundle.zip`;
+      const kitPath = path.join(outDir, kitName);
+      await writeFile(kitPath, createZipArchive(kitEntries));
+      console.log(`Built ${kitPath}`);
     }
   });
 }
