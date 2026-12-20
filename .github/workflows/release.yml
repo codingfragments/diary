@@ -1,4 +1,4 @@
-name: Release cf-diary (Homebrew & Mise)
+name: Release cf-diary (Homebrew, Mise & GHCR Docker)
 
 on:
   push:
@@ -7,12 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.2.1)"
         required: true
         type: string
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   build:
@@ -148,3 +149,60 @@ jobs:
               --title "cf-diary ${TAG}" \
               --body "Automated Homebrew formula update for cf-diary ${TAG}."
           fi
+
+  docker:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out exact release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare GHCR image tags
+        id: meta
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          IMAGE="ghcr.io/$(echo "$REPO" | tr '[:upper:]' '[:lower:]')"
+          CLEAN_VER="${TAG#v}"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${TAG}"
+            echo "${IMAGE}:${CLEAN_VER}"
+            echo "${IMAGE}:latest"
+            echo "EOF"
+            echo "version=${TAG}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push multi-arch Docker image (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=Hyperlinked e-paper diary generator and hosted Studio web app
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

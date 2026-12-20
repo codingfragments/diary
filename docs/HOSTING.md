@@ -16,11 +16,27 @@ Guide for deploying `cf-diary` as a multi-user web service using Docker, with br
 
 ## 2. Quick Start with Docker
 
-### Using `just` Recipes (Recommended)
+### Using the Prebuilt Image from GHCR (Automated on Every Release)
+
+Every `v*` release automatically publishes a multi-arch (`linux/amd64` + `linux/arm64`) image to GitHub Container Registry:
+
+```fish
+docker run -d --name cf-diary \
+  -p 4270:4270 \
+  -e CF_DIARY_BUILD_CONCURRENCY=2 \
+  -e CF_DIARY_PREVIEW_CONCURRENCY=4 \
+  -e CF_DIARY_QUEUE_MAX=50 \
+  ghcr.io/codingfragments/diary:latest
+```
+
+Pin to a specific release tag (for example `ghcr.io/codingfragments/diary:v0.2.1`).
+
+### Using `just` Recipes (Local Build & Manual Push)
 
 ```fish
 just docker-build                  # builds cf-diary-hosted:latest
 just docker-run                    # runs on http://127.0.0.1:4270 (concurrency=2)
+just docker-push v0.2.1            # builds and pushes ghcr.io/codingfragments/diary:v0.2.1
 ```
 
 Custom port or worker concurrency:

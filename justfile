@@ -189,6 +189,11 @@ docker-run port="4270" concurrency="2" tag="cf-diary-hosted:latest":
       -e CF_DIARY_QUEUE_MAX=50 \
       {{tag}}
 
+# Build and push the Hosted Mode Docker image to GHCR (or custom registry)
+docker-push tag="latest" image="ghcr.io/codingfragments/diary":
+    docker build -t "{{image}}:{{tag}}" .
+    docker push "{{image}}:{{tag}}"
+
 # Run cf-diary doctor check (verifies typst, pdftoppm, fonts, pi, and ~/.local/cf-diary)
 doctor:
     bun run web/cli.ts doctor
