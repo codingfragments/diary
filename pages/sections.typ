@@ -313,14 +313,16 @@
   let pages = section-expanded-pages(sec)
   let page-count = pages.len()
   let copies = calc.max(1, sec.at("copies", default: 1))
+  let short-raw = sec.at("short_label", default: "").trim()
+  let sec-header-name = if short-raw != "" { short-raw } else { sec.title }
   let titles = sec.at("titles", default: ())
   let custom-title = if copy-idx - 1 < titles.len() { str(titles.at(copy-idx - 1)).trim() } else { "" }
   let page-title = if custom-title != "" {
     custom-title
   } else if copies > 1 {
-    sec.title + " · " + pad2(copy-idx)
+    sec-header-name + " · " + pad2(copy-idx)
   } else {
-    sec.title
+    sec-header-name
   }
 
   let tpl = pages.at(page-idx - 1)
@@ -342,8 +344,8 @@
     available: available,
   )
 
-  // Compact header (y = 47 .. 92 pt)
-  place(top + left, dx: ml, dy: 47pt, section-label(prof, sec.title + " · " + tpl-sub))
+  // Compact header (y = 47 .. 92 pt) — uses section short_label when configured
+  place(top + left, dx: ml, dy: 47pt, section-label(prof, sec-header-name + " · " + tpl-sub))
   place(top + left, dx: ml, dy: 60pt,
     sans(prof, size: 16pt, weight: "medium", color: "ink")[#page-title]
   )
@@ -357,7 +359,7 @@
           inset: (x: 7pt),
           radius: 4.5pt,
           stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"),
-          align(center + horizon, mono(prof, size: 6.4pt, weight: "bold", color: "ink")[‹ #sec.title])
+          align(center + horizon, mono(prof, size: 6.4pt, weight: "bold", color: "ink")[‹ #sec-header-name])
         )
       ),
       if prev-l != none {
@@ -421,7 +423,7 @@
       (
         kind: "section",
         title: page-title,
-        kicker: sec.title,
+        kicker: sec-header-name,
         year: year,
         ml: ml,
         mr: mr,
@@ -448,7 +450,7 @@
     prof,
     (
       (str(year), lbl-year(year)),
-      (sec.title, toc-l),
+      (sec-header-name, toc-l),
       (page-title, lbl-section-item-page(sec.slug, copy-idx, 1)),
     ),
     str(page-idx) + " / " + str(page-count),

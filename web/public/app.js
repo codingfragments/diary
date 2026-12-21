@@ -1429,7 +1429,7 @@ function renderSectionsBuilder() {
       maxlength: "12",
       style: "width:70px",
       placeholder: "Auto",
-      title: "Optional custom header label (blank = auto full -> 3-char -> 1-char)",
+      title: "Optional short title used in the top header bar and section template page headers (blank = auto)",
       onchange: (e) => {
         sec.short_label = e.target.value.trim().slice(0, 12);
         renderSectionsBuilder();
