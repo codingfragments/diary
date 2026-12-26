@@ -163,19 +163,28 @@
       }
     }
 
-    let top-gap = 16pt
-    let intent-w = body-w * 0.52
-    let habit-x = ml + intent-w + top-gap
-    let habit-w = body-w - intent-w - top-gap
-
-    lined-block(prof, ml, eff-body-top, intent-w, label-text: "Intentions", lines: intent-lines, spacing: 19pt)
-    habit-tracker-block(prof, habit-x, eff-body-top, habit-w, rows: habit-rows, days: habit-days, week-start: ws)
-
-    let top-block-h = calc.max(20pt + intent-lines * 19pt, 13pt + habit-rows * 14pt + 10pt)
-    let gtop = eff-body-top + calc.max(78pt, top-block-h + 8pt)
-    let gbot = body-bot
     let gap = 8pt
     let cwid = (body-w - gap) / 2
+    let intent-w = cwid
+    let habit-x = ml + cwid + gap
+    let habit-w = cwid
+    let top-box-h = calc.max(76pt, 22pt + (habit-rows - 1) * 14pt + 12pt)
+
+    place(top + left, dx: ml, dy: eff-body-top,
+      rect(width: intent-w, height: top-box-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    )
+    place(top + left, dx: ml + 9pt, dy: eff-body-top + 7pt, section-label(prof, "Intentions"))
+    place(top + left, dx: ml + 9pt, dy: eff-body-top + 19pt, dot-grid-box(prof, intent-w - 18pt, top-box-h - 24pt))
+
+    place(top + left, dx: habit-x, dy: eff-body-top,
+      rect(width: habit-w, height: top-box-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    )
+    habit-tracker-block(prof, habit-x + 9pt, eff-body-top + 7pt, habit-w - 18pt, rows: habit-rows, days: habit-days, week-start: ws)
+
+    let top-margin = body-top - p-pt(prof.zones_pt.header_bottom)
+    let footer-rule-y = p-pt(prof.zones_pt.footer_top) - 4pt
+    let gtop = eff-body-top + top-box-h + gap
+    let gbot = footer-rule-y - top-margin
     let ch = (gbot - gtop - 3 * gap) / 4
 
     for k in range(6) {
@@ -300,20 +309,29 @@
     }
   }
 
-  let top-gap = 16pt
-  let intent-w = body-w * 0.52
-  let habit-x = ml + intent-w + top-gap
-  let habit-w = body-w - intent-w - top-gap
-
-  lined-block(prof, ml, eff-body-top, intent-w, label-text: "Intentions", lines: intent-lines, spacing: 19pt)
-  habit-tracker-block(prof, habit-x, eff-body-top, habit-w, rows: habit-rows, days: habit-days, week-start: ws)
-
-  // ---------- BODY MAIN: 2 x 4 DAY CARD GRID ----------
-  let top-block-h = calc.max(20pt + intent-lines * 19pt, 13pt + habit-rows * 14pt + 10pt)
-  let gtop = eff-body-top + calc.max(78pt, top-block-h + 8pt)
-  let gbot = body-bot
   let gap = 8pt
   let cwid = (body-w - gap) / 2
+  let intent-w = cwid
+  let habit-x = ml + cwid + gap
+  let habit-w = cwid
+  let top-box-h = calc.max(76pt, 22pt + (habit-rows - 1) * 14pt + 12pt)
+
+  place(top + left, dx: ml, dy: eff-body-top,
+    rect(width: intent-w, height: top-box-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+  )
+  place(top + left, dx: ml + 9pt, dy: eff-body-top + 7pt, section-label(prof, "Intentions"))
+  place(top + left, dx: ml + 9pt, dy: eff-body-top + 19pt, dot-grid-box(prof, intent-w - 18pt, top-box-h - 24pt))
+
+  place(top + left, dx: habit-x, dy: eff-body-top,
+    rect(width: habit-w, height: top-box-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+  )
+  habit-tracker-block(prof, habit-x + 9pt, eff-body-top + 7pt, habit-w - 18pt, rows: habit-rows, days: habit-days, week-start: ws)
+
+  // ---------- BODY MAIN: 2 x 4 DAY CARD GRID ----------
+  let top-margin = body-top - p-pt(prof.zones_pt.header_bottom)
+  let footer-rule-y = p-pt(prof.zones_pt.footer_top) - 4pt
+  let gtop = eff-body-top + top-box-h + gap
+  let gbot = footer-rule-y - top-margin
   let ch = (gbot - gtop - 3 * gap) / 4
 
   for k in range(8) {

@@ -37,10 +37,12 @@ const WEEK_VARIANTS = [
 const TOC_VARIANTS = [
   { id: "compact-24", title: "Compact (up to 24 links)" },
   { id: "notes-12", title: "25% Blank + 12 links + Dotted" },
+  { id: "brainstorm-shortlist", title: "Brainstorm (12 Shortlist + Ideas)" },
 ];
 
 const MONTH_VARIANTS = [
   { id: "classic", title: "Classic Month", desc: "Calendar grid + Month Goals + dotted notes" },
+  { id: "simple-vertical-month", title: "Simple Vertical Month", desc: "Vertical day list left · Motto box, 5 tasks & dotted notes right" },
 ];
 
 const WORKDAY_VARIANTS = [
@@ -277,7 +279,7 @@ function computeClientBreakdown(cfg) {
   const weDaysP = incDays ? weekends : 0;
   const wdNotesP = incDays && cfg.options?.weekday_notes_page ? weekdays : 0;
 
-  const tocCap = (v) => (v === "notes-12" ? 12 : 24);
+  const tocCap = (v) => (v === "notes-12" || v === "brainstorm-shortlist" ? 12 : 24);
   const tocPagesFor = (cnt, v) => Math.max(1, Math.ceil(Math.max(1, cnt) / tocCap(v)));
   const enabledSecs = (cfg.sections || []).filter(
     (s) => s.enabled !== false && (s.copies || 0) > 0 && Array.isArray(s.pages) && s.pages.length > 0,
@@ -346,8 +348,20 @@ const TAB_TITLES = {
 };
 
 function craftedAlternativesFor(slot) {
+  const builtinIds = new Set(
+    (
+      {
+        week: WEEK_VARIANTS,
+        month: MONTH_VARIANTS,
+        workday: WORKDAY_VARIANTS,
+        weekend: WEEKEND_VARIANTS,
+        notes: DAILY_NOTES_STYLES,
+        toc: TOC_VARIANTS,
+      }[slot] || []
+    ).map((v) => v.id),
+  );
   return (state.crafted || [])
-    .filter((it) => it.kind === "alternative" && it.slot === slot)
+    .filter((it) => it.kind === "alternative" && it.slot === slot && !builtinIds.has(it.slug))
     .map((it) => ({
       id: it.slug,
       title: it.title,
@@ -1392,7 +1406,7 @@ function renderSectionsBuilder() {
   sections.forEach((sec, sIdx) => {
     const pagesPerCopy = (sec.pages || []).reduce((acc, p) => acc + Math.max(1, Number(p.copies || 1)), 0);
     const copies = Math.max(1, Number(sec.copies || 1));
-    const tocCap = sec.toc_variant === "notes-12" ? 12 : 24;
+    const tocCap = sec.toc_variant === "notes-12" || sec.toc_variant === "brainstorm-shortlist" ? 12 : 24;
     const tocP = Math.max(1, Math.ceil(copies / tocCap));
     const totalP = sec.enabled === false ? 0 : tocP + copies * pagesPerCopy;
 

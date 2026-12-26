@@ -1,7 +1,7 @@
 // Month page template (calendar grid + month goals + dotted notes from config/2027.yaml).
 
 #import "../lib/calendar.typ": (
-  MONTH_NAMES, MONTH_SHORT, weekday-shorts, is-weekend-col, pad2,
+  MONTH_NAMES, MONTH_SHORT, WEEKDAY_SHORT, weekday-shorts, is-weekend-col, pad2,
   month-calendar-rows, week-info, iso-date, quarter-of, days-in-month,
   enabled-holidays,
 )
@@ -12,7 +12,7 @@
 )
 #import "../lib/components.typ": (
   p-pt, p-col, sans, mono, hrule, vrule, section-label,
-  top-nav, page-footer, lined-block, dot-notes-block,
+  top-nav, page-footer, lined-block, task-list-block, dot-notes-block,
 )
 #import "../lib/adaptive.typ": lbl-hub, lbl-crafted-month, header-nav-tabs, adaptive-pill-bar
 #import "../crafted/registry.typ": (
@@ -118,7 +118,7 @@
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
   let month-variant = if variant-override != none { variant-override } else { opts.at("month_variant", default: "classic") }
-  let custom-alt = if month-variant != "classic" { crafted-alt-meta("month", month-variant) } else { none }
+  let custom-alt = if month-variant != "classic" and month-variant != "simple-vertical-month" { crafted-alt-meta("month", month-variant) } else { none }
 
   if custom-alt != none {
     render-crafted-alternative(
@@ -145,6 +145,89 @@
         available: available,
       ),
     )
+  } else if month-variant == "simple-vertical-month" {
+    // Built-in Alternative: Simple Vertical Month
+    // Left (40%): vertical list of days with date, short weekday, holiday tags, and day links.
+    // Right (60%): rounded Motto box, 5 checkbox Tasks, and full-height dotted Notes.
+    let x0 = ml
+    let y0 = body-top
+    let bw = body-w
+    let bh = body-bot - body-top
+    let gutter = 14pt
+    let left-w = bw * 0.40
+    let right-x = x0 + left-w + gutter
+    let right-w = bw - left-w - gutter
+
+    vrule(prof, x0 + left-w + gutter / 2, y0, body-bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+
+    let num-days = days-in-month(year, month)
+    let row-h = bh / num-days
+    let start-wd = if ws == "sunday" { 7 } else { 1 }
+    let wknd-fill = if prof.at("color", default: false) { rgb("#f3f5f8") } else { rgb("#f3f3f3") }
+
+    for day-num in range(1, num-days + 1) {
+      let d = datetime(year: year, month: month, day: day-num)
+      let ry = y0 + (day-num - 1) * row-h
+      let wd = d.weekday()
+      let wd-short = WEEKDAY_SHORT.at(wd - 1)
+      let is-weekend = wd >= 6
+      let evs = holidays-by-date.at(iso-date(d), default: ())
+      let has-hol = evs.len() > 0
+
+      if is-weekend {
+        place(top + left, dx: x0, dy: ry,
+          rect(width: left-w, height: row-h, fill: wknd-fill, stroke: none)
+        )
+      }
+      if day-num > 1 {
+        let is-week-start = wd == start-wd
+        hrule(
+          prof,
+          x0,
+          x0 + left-w,
+          ry,
+          color: if is-week-start { "line" } else { "faint" },
+          width: p-pt(if is-week-start { prof.strokes_pt.rule } else { prof.strokes_pt.hairline }),
+        )
+      }
+
+      let num-col = if has-hol { "accent" } else if is-weekend { "mid" } else { "ink" }
+      let wd-col = if has-hol { "accent" } else if is-weekend { "line" } else { "mid" }
+      let day-label = box(
+        width: 42pt,
+        height: row-h,
+        inset: (left: 2pt),
+        align(left + horizon,
+          stack(dir: ltr, spacing: 4pt,
+            box(width: 13pt, align(right + horizon,
+              sans(prof, size: 7.4pt, weight: if has-hol { "bold" } else if is-weekend { "regular" } else { "medium" }, color: num-col)[#pad2(day-num)]
+            )),
+            mono(prof, size: 5.8pt, color: wd-col)[#wd-short],
+          )
+        )
+      )
+      place(top + left, dx: x0, dy: ry, safe-link(lbl-day(d), available, day-label))
+
+      if has-hol {
+        let hol-txt = evs.at(0).short
+        place(top + left, dx: x0 + 44pt, dy: ry,
+          box(width: left-w - 46pt, height: row-h, clip: true, align(right + horizon,
+            mono(prof, size: 5.2pt, color: "accent")[#hol-txt]
+          ))
+        )
+      }
+    }
+    hrule(prof, x0, x0 + left-w, body-bot, color: "line", width: p-pt(prof.strokes_pt.hairline))
+
+    // Right column: Motto box + 5 Tasks + Dotted Notes
+    place(top + left, dx: right-x, dy: y0, section-label(prof, "Motto", color: "accent"))
+    place(top + left, dx: right-x, dy: y0 + 14pt,
+      rect(width: right-w, height: 38pt, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+    )
+    let tasks-y = y0 + 66pt
+    task-list-block(prof, right-x, tasks-y, right-w, label-text: "Tasks", count: 5, spacing: 20pt)
+    let notes-y = tasks-y + 118pt
+    dot-notes-block(prof, right-x, notes-y, right-w, body-bot - notes-y, label-text: "Notes")
   } else {
   // ---------- BODY TOP: MONTH CALENDAR GRID ----------
   let grid-top = body-top

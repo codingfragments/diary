@@ -767,7 +767,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     }
     if (pageType.startsWith("toc-alt:")) {
       const id = pageType.slice(8);
-      return ["compact-24", "notes-12"].includes(id) || (craftedCtx?.alternatives.toc || []).includes(id);
+      return ["compact-24", "notes-12", "brainstorm-shortlist"].includes(id) || (craftedCtx?.alternatives.toc || []).includes(id);
     }
     if (pageType.startsWith("week-alt:")) {
       const id = pageType.slice(9);
@@ -775,7 +775,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     }
     if (pageType.startsWith("month-alt:")) {
       const id = pageType.slice(10);
-      return id === "classic" || (craftedCtx?.alternatives.month || []).includes(id);
+      return ["classic", "simple-vertical-month"].includes(id) || (craftedCtx?.alternatives.month || []).includes(id);
     }
     if (pageType.startsWith("workday-alt:")) {
       const id = pageType.slice(12);

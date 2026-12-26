@@ -3176,4 +3176,45 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
       await rm(tmpHosted, { recursive: true, force: true });
     }
   }, 150_000);
+
+  test("Built-in Simple Vertical Month and Brainstorm (Shortlist) TOC variants validate and render cleanly without crafted overrides", async () => {
+    const tmpBuiltins = await mkdtemp(path.join(os.tmpdir(), "cf-diary-builtins-"));
+    const app = createApp(SRC_REPO, { host: "127.0.0.1", port: 0, llmEnabled: false, dataDir: tmpBuiltins });
+    const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req, s) => app.handleRequest(req, s) });
+    const u = `http://127.0.0.1:${srv.port}`;
+    try {
+      const stRes = await fetch(`${u}/api/state`);
+      const st = (await stRes.json()) as any;
+      const cfg = structuredClone(st.config);
+      cfg.options.month_variant = "simple-vertical-month";
+      cfg.sections_nav.others_toc_variant = "brainstorm-shortlist";
+      cfg.sections[0].toc_variant = "brainstorm-shortlist";
+      cfg.sections[0].copies = 13; // > 12 capacity => 2 TOC pages
+      const chk = validateConfig(cfg);
+      expect(chk.ok).toBe(true);
+      const bd = computePageBreakdown(chk.config);
+      const sec0Pages = chk.config.sections[0]!.pages.reduce((a, p) => a + p.copies, 0);
+      const cfg12 = structuredClone(chk.config);
+      cfg12.sections[0]!.copies = 12;
+      const bd12 = computePageBreakdown(cfg12);
+      expect(bd.sections - bd12.sections).toBe(1 + sec0Pages); // +1 TOC page + 1 copy's pages
+
+      for (const pt of ["month-alt:simple-vertical-month", "toc-alt:brainstorm-shortlist"]) {
+        const r = await fetch(`${u}/api/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pageType: pt, profile: "rmpro", config: chk.config }),
+        });
+        expect(r.status).toBe(200);
+        expect(r.headers.get("content-type")).toContain("image/png");
+        const bytes = new Uint8Array(await r.arrayBuffer());
+        expect(bytes[0]).toBe(0x89);
+        expect(bytes[1]).toBe(0x50);
+      }
+    } finally {
+      app.shutdown();
+      srv.stop(true);
+      await rm(tmpBuiltins, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

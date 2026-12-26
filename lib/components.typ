@@ -394,7 +394,9 @@
     let ty = t0 + i * slot
     let hr-lbl = if hr == 24 { "24" } else { pad2(hr) }
     place(top + left, dx: x, dy: ty - 3.5pt,
-      mono(prof, size: if intervals > 15 { 6.6pt } else { 7.2pt }, color: "mid")[#hr-lbl]
+      box(width: 17pt, align(center,
+        mono(prof, size: if intervals > 15 { 6.6pt } else { 7.2pt }, color: "mid")[#hr-lbl]
+      ))
     )
     hrule(prof, x + 17pt, x + width, ty, color: "line", width: p-pt(prof.strokes_pt.hairline))
     if half-hour-ticks and i < intervals {
@@ -417,7 +419,9 @@
   for i in range(count) {
     let ty = y + 18pt + i * spacing
     place(top + left, dx: x, dy: ty - 5pt,
-      sans(prof, size: 12.5pt, weight: "light", color: "line")[#(i + 1)]
+      box(width: 11pt, align(center,
+        sans(prof, size: 12.5pt, weight: "light", color: "line")[#(i + 1)]
+      ))
     )
     hrule(prof, x + 15pt, x + width, ty + 8pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
   }
@@ -445,10 +449,13 @@
   }
 }
 
-// Labeled dotted notes area filling [y .. y + height]
+// Labeled (or unlabeled when label-text is none/"") dotted notes area filling [y .. y + height]
 #let dot-notes-block(prof, x, y, width, height, label-text: "Notes") = {
-  place(top + left, dx: x, dy: y, section-label(prof, label-text))
-  let top-pad = 13pt
+  let has-label = label-text != none and label-text != ""
+  if has-label {
+    place(top + left, dx: x, dy: y, section-label(prof, label-text))
+  }
+  let top-pad = if has-label { 13pt } else { 0pt }
   if height > top-pad + 10pt {
     place(top + left, dx: x, dy: y + top-pad, dot-grid-box(prof, width, height - top-pad))
   }

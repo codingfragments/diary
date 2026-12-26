@@ -175,8 +175,7 @@
 // ---------- STRUCTURED TEMPLATES (11) ----------
 
 #let render-meeting-notes(prof, f) = {
-  tpl-title-bar(prof, f, "Meeting Notes", subtitle: "DATE / TOPIC / ACTIONS")
-  let y = f.top + 32pt
+  let y = f.top
   // Meta fields row
   let gap = 12pt
   let cw = (f.w - gap) / 2
@@ -194,8 +193,7 @@
 }
 
 #let render-one-on-one(prof, f) = {
-  tpl-title-bar(prof, f, "1:1 / Stakeholder Notes", subtitle: "CHECK-IN · AGENDA · FOLLOW-UPS")
-  let y = f.top + 32pt
+  let y = f.top
   let gap = 12pt
   let cw = (f.w - gap) / 2
   lined-block(prof, f.ml, y, cw, label-text: "Person & Role", lines: 1, spacing: 18pt)
@@ -206,7 +204,7 @@
   lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "My Topics / Updates", lines: 5, spacing: 19pt, color: "faint")
 
   let y3 = y2 + 122pt
-  let notes-h = 152pt
+  let notes-h = 184pt
   dot-notes-block(prof, f.ml, y3, f.w, notes-h, label-text: "Discussion, Feedback & Context")
 
   let y4 = y3 + notes-h + 12pt
@@ -400,8 +398,7 @@
 }
 
 #let render-kanban(prof, f) = {
-  tpl-title-bar(prof, f, "Kanban Board", subtitle: "BACKLOG · DOING · WAITING · DONE")
-  let y = f.top + 32pt
+  let y = f.top
   let gap = 8pt
   let cw = (f.w - 3 * gap) / 4
   let ch = f.bot - y

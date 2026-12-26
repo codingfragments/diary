@@ -1,4 +1,4 @@
-// Unified Flexible Sections: Section TOC (compact-24 | notes-12 | crafted),
+// Unified Flexible Sections: Section TOC (compact-24 | notes-12 | brainstorm-shortlist | crafted),
 // Others (<...>) TOC, and Composable Section Pages.
 
 #import "../lib/calendar.typ": pad2
@@ -11,7 +11,7 @@
   compute-header-sections, header-nav-tabs,
 )
 #import "../lib/components.typ": (
-  p-pt, p-col, sans, mono, hrule, section-label, top-nav, page-footer,
+  p-pt, p-col, sans, mono, hrule, vrule, section-label, top-nav, page-footer,
   dot-grid-box, dot-notes-block,
 )
 #import "../crafted/registry.typ": (
@@ -107,6 +107,94 @@
   }
 }
 
+// Variant 3: brainstorm-shortlist (left 45% up to 12 shortlist links + dotted empty slots -> right 55% dotted "Ideas" notes)
+#let render-toc-brainstorm-shortlist(prof, ml, body-w, body-top, body-bot, slice, available: none) = {
+  let max-slots = 12
+  let gap = 14pt
+  let left-w = calc.min(182pt, body-w * 0.45)
+  let right-x = ml + left-w + gap
+  let right-w = body-w - left-w - gap
+  let div-x = ml + left-w + gap / 2
+
+  place(top + left, dx: ml, dy: body-top, section-label(prof, "Shortlist"))
+  let count-str = str(calc.min(slice.len(), max-slots)) + "/" + str(max-slots)
+  place(top + left, dx: ml + left-w - 32pt, dy: body-top,
+    box(width: 32pt, align(right + horizon, mono(prof, size: 6.2pt, color: "line")[#count-str]))
+  )
+
+  let list-top = body-top + 16pt
+  let list-h = body-bot - list-top
+  let row-h = list-h / max-slots
+  let box-h = calc.max(20pt, calc.min(24pt, row-h - 5pt))
+  let badge-w = 24pt
+  let meta-w = 24pt
+
+  for idx in range(0, max-slots) {
+    let ry = list-top + idx * row-h
+    let by = ry + (row-h - box-h) / 2
+    if idx < slice.len() {
+      let item = slice.at(idx)
+      let is-accent = item.at("accent", default: false)
+      let title-str = item.at("title", default: "").trim()
+      let meta-str = item.at("meta", default: "")
+      let badge-str = item.at("badge", default: pad2(idx + 1))
+
+      place(top + left, dx: ml, dy: by,
+        safe-link(item.dest, available,
+          box(
+            width: badge-w,
+            height: box-h,
+            radius: 4pt,
+            stroke: p-pt(if is-accent { prof.strokes_pt.rule } else { prof.strokes_pt.hairline })
+              + p-col(prof, if is-accent { "accent" } else { "line" }),
+            align(center + horizon,
+              mono(prof, size: 6.8pt, weight: "bold", color: if is-accent { "accent" } else { "ink" })[#badge-str]
+            ),
+          )
+        )
+      )
+
+      let text-x = ml + badge-w + 6pt
+      let text-w = left-w - badge-w - 6pt - (if meta-str != "" { meta-w + 2pt } else { 0pt })
+      if title-str != "" {
+        place(top + left, dx: text-x, dy: by,
+          safe-link(item.dest, available,
+            box(width: text-w, height: box-h, clip: true, align(left + horizon,
+              sans(prof, size: 8.2pt, weight: "medium", color: "ink")[#title-str]
+            ))
+          )
+        )
+      } else {
+        hrule(prof, text-x, text-x + text-w, by + box-h - 3pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      }
+
+      if meta-str != "" {
+        place(top + left, dx: ml + left-w - meta-w, dy: by,
+          box(width: meta-w, height: box-h, align(right + horizon,
+            mono(prof, size: 5.6pt, color: "line")[#meta-str]
+          ))
+        )
+      }
+    } else {
+      place(top + left, dx: ml, dy: by,
+        box(
+          width: badge-w,
+          height: box-h,
+          radius: 4pt,
+          stroke: (paint: p-col(prof, "faint"), thickness: p-pt(prof.strokes_pt.hairline), dash: "densely-dotted"),
+          align(center + horizon,
+            mono(prof, size: 6.5pt, color: "faint")[#pad2(idx + 1)]
+          ),
+        )
+      )
+      hrule(prof, ml + badge-w + 6pt, ml + left-w, by + box-h - 3pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    }
+  }
+
+  vrule(prof, div-x, body-top, body-bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+  dot-notes-block(prof, right-x, body-top, right-w, body-bot - body-top, label-text: "Ideas")
+}
+
 // Shared TOC page shell (used by both Section TOC and Others <...> TOC)
 #let render-toc-shell(
   prof,
@@ -182,7 +270,7 @@
   let end-i = calc.min(items.len(), start-i + cap)
   let slice = if start-i < end-i { items.slice(start-i, end-i) } else { () }
 
-  let custom-toc = if variant != "compact-24" and variant != "notes-12" { crafted-alt-meta("toc", variant) } else { none }
+  let custom-toc = if variant != "compact-24" and variant != "notes-12" and variant != "brainstorm-shortlist" { crafted-alt-meta("toc", variant) } else { none }
   if custom-toc != none {
     render-crafted-alternative(
       "toc",
@@ -209,6 +297,8 @@
     )
   } else if variant == "notes-12" {
     render-toc-notes-12(prof, ml, pw, mr, body-w, body-top, body-bot, slice, available: available)
+  } else if variant == "brainstorm-shortlist" {
+    render-toc-brainstorm-shortlist(prof, ml, body-w, body-top, body-bot, slice, available: available)
   } else {
     render-toc-compact-24(prof, ml, body-w, body-top, body-bot, slice, available: available)
   }

@@ -24,7 +24,7 @@
 }
 
 #let section-toc-capacity(variant) = {
-  if variant == "notes-12" { 12 } else { 24 }
+  if variant == "notes-12" or variant == "brainstorm-shortlist" { 12 } else { 24 }
 }
 
 #let section-toc-page-count(item-count, variant: "compact-24") = {
