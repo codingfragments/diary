@@ -112,7 +112,7 @@ export function templatesIndexPageCount(enabledCount: number): number {
 }
 
 export function sectionTocPageCount(itemCount: number, variant = "compact-24"): number {
-  const cap = variant === "notes-12" ? 12 : 24;
+  const cap = variant === "notes-12" || variant === "brainstorm-shortlist" ? 12 : 24;
   return Math.max(1, Math.ceil(Math.max(1, itemCount) / cap));
 }
 
@@ -162,9 +162,10 @@ const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VALID_STYLES = new Set(["dotted", "lined", "blank"]);
 const VALID_WEEK_STARTS = new Set(["monday", "sunday"]);
 const VALID_WEEK_VARIANTS = new Set(["classic", "compact-schedule"]);
+const VALID_MONTH_VARIANTS = new Set(["classic", "simple-vertical-month"]);
 const VALID_WORKDAY_VARIANTS = new Set(["classic", "deep-work", "cornell", "reflection"]);
 const VALID_WEEKEND_VARIANTS = new Set(["plans-diary", "open-journal", "same-as-workday"]);
-const VALID_TOC_VARIANTS = new Set(["compact-24", "notes-12"]);
+const VALID_TOC_VARIANTS = new Set(["compact-24", "notes-12", "brainstorm-shortlist"]);
 const HHMM_RE = /^(?:([01]\d|2[0-3]):([0-5]\d)|24:00)$/;
 
 function parseHhmmMinutes(s: unknown): number | null {
@@ -391,7 +392,7 @@ export function validateConfig(
   const c = normalizeConfig(raw);
 
   const validWeekVariants = new Set([...VALID_WEEK_VARIANTS, ...(craftedCtx?.alternatives?.week || [])]);
-  const validMonthVariants = new Set(["classic", ...(craftedCtx?.alternatives?.month || [])]);
+  const validMonthVariants = new Set([...VALID_MONTH_VARIANTS, ...(craftedCtx?.alternatives?.month || [])]);
   const validWorkdayVariants = new Set([...VALID_WORKDAY_VARIANTS, ...(craftedCtx?.alternatives?.workday || [])]);
   const validWeekendVariants = new Set([...VALID_WEEKEND_VARIANTS, ...(craftedCtx?.alternatives?.weekend || [])]);
   const validNotesStyles = new Set([...VALID_STYLES, ...(craftedCtx?.alternatives?.notes || [])]);

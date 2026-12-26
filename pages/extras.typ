@@ -393,7 +393,6 @@
   place(top + left, dx: ml - 3pt, dy: 52pt, sans(prof, size: 54pt, weight: "light", color: "ink")[#pad2(month)])
   let hx = ml + 76pt
   place(top + left, dx: hx, dy: 58pt, sans(prof, size: 17pt, weight: "medium", color: "ink")[#MONTH_NAMES.at(month - 1) Habits])
-  place(top + left, dx: hx, dy: 81pt, mono(prof, size: 6.5pt, color: "mid")[#(str(ndays))-DAY ROUTINE MATRIX · 10 HABITS])
   month-companion-pills(prof, year, month, "habits", available: available)
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
@@ -591,7 +590,6 @@
   place(top + left, dx: ml - 3pt, dy: 52pt, sans(prof, size: 54pt, weight: "light", color: "ink")[#pad2(month)])
   let hx = ml + 76pt
   place(top + left, dx: hx, dy: 58pt, sans(prof, size: 17pt, weight: "medium", color: "ink")[#MONTH_NAMES.at(month - 1) Review])
-  place(top + left, dx: hx, dy: 81pt, mono(prof, size: 6.5pt, color: "mid")[END-OF-MONTH CHECKPOINT & MIGRATION])
   month-companion-pills(prof, year, month, "review", available: available)
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 

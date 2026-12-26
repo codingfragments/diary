@@ -517,9 +517,8 @@
   )
 
   if notes-style == "lined" {
-    place(top + left, dx: ml, dy: body-top, section-label(prof, "Daily Notes"))
     let step = 21pt
-    let y = body-top + 26pt
+    let y = body-top + 14pt
     while y <= body-bot - 4pt {
       hrule(prof, ml, pw - mr, y, color: "faint", width: p-pt(prof.strokes_pt.hairline))
       y += step
@@ -548,7 +547,7 @@
       ),
     )
   } else {
-    dot-notes-block(prof, ml, body-top, body-w, body-h, label-text: "Daily Notes")
+    dot-notes-block(prof, ml, body-top, body-w, body-h, label-text: none)
   }
 
   let day-crumb = WEEKDAY_SHORT.at(d.weekday() - 1) + " " + pad2(d.day())

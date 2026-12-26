@@ -55,7 +55,7 @@
 #let weekend-variant = opts.at("weekend_variant", default: if opts.at("weekend_lighter", default: true) { "plans-diary" } else { "same-as-workday" })
 #let weekday-notes-style = opts.at("weekday_notes_style", default: "dotted")
 #assert(week-variant in ("classic", "compact-schedule") or crafted-alt-meta("week", week-variant) != none, message: "Invalid week_variant: " + str(week-variant))
-#assert(month-variant == "classic" or crafted-alt-meta("month", month-variant) != none, message: "Invalid month_variant: " + str(month-variant))
+#assert(month-variant in ("classic", "simple-vertical-month") or crafted-alt-meta("month", month-variant) != none, message: "Invalid month_variant: " + str(month-variant))
 #assert(workday-variant in ("classic", "deep-work", "cornell", "reflection") or crafted-alt-meta("workday", workday-variant) != none, message: "Invalid workday_variant: " + str(workday-variant))
 #assert(weekend-variant in ("plans-diary", "open-journal", "same-as-workday") or crafted-alt-meta("weekend", weekend-variant) != none, message: "Invalid weekend_variant: " + str(weekend-variant))
 #assert(weekday-notes-style in ("dotted", "lined", "blank") or crafted-alt-meta("notes", weekday-notes-style) != none, message: "Invalid weekday_notes_style: " + str(weekday-notes-style))
@@ -100,7 +100,7 @@
   st in ("dotted", "lined", "blank") or crafted-alt-meta("notes", st) != none or template-meta(st) != none
 }
 #let is-valid-toc-variant(v) = {
-  v in ("compact-24", "notes-12") or crafted-alt-meta("toc", v) != none
+  v in ("compact-24", "notes-12", "brainstorm-shortlist") or crafted-alt-meta("toc", v) != none
 }
 
 #assert(is-valid-toc-variant(others-toc-variant), message: "Invalid sections_nav.others_toc_variant: '" + str(others-toc-variant) + "'")
