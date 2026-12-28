@@ -501,7 +501,9 @@
   let lbl-w = if ls-hb { 76pt } else { 84pt }
   let tot-w = 22pt
   let day-w = (body-w - lbl-w - tot-w) / 31
-  let hdr-h = if ls-hb { 9pt + 20pt + 9pt } else { 18pt }
+  // Two staggered 20 pt rows at offsets 0 and 20: every day link keeps a true
+  // 20 x 20 pt hit area even though the day columns are narrower than 20 pt.
+  let hdr-h = if ls-hb { 42pt } else { 18pt }
   let n-habits = 10
   let row-h = if ls-hb { 16pt } else { 24pt }
 
@@ -512,16 +514,27 @@
     let dt = datetime(year: year, month: month, day: d)
     let is-we = dt.weekday() >= 6
     let dx = ml + lbl-w + (d - 1) * day-w
-    let stagger-dy = if hdr-rows == 2 { if calc.rem(d, 2) == 1 { 9pt } else { 29pt } } else { 0pt }
-    place(top + left, dx: dx, dy: body-top + stagger-dy,
-      safe-link(lbl-day(dt), available,
-        box(width: day-w, height: if hdr-rows == 2 { 20pt } else { hdr-h }, align(center + horizon,
-          mono(prof, size: 4.8pt, weight: if is-we { "bold" } else { "regular" }, color: if is-we { "accent" } else { "mid" })[#d]
-        ))
+    if hdr-rows == 2 {
+      // Landscape: 20 pt wide box centered on the (narrower) day column
+      let stagger-dy = if calc.rem(d, 2) == 1 { 0pt } else { 20pt }
+      place(top + left, dx: dx + day-w / 2 - 10pt, dy: body-top + stagger-dy,
+        safe-link(lbl-day(dt), available,
+          box(width: 20pt, height: 20pt, align(center + horizon,
+            mono(prof, size: 4.8pt, weight: if is-we { "bold" } else { "regular" }, color: if is-we { "accent" } else { "mid" })[#d]
+          ))
+        )
       )
-    )
+    } else {
+      place(top + left, dx: dx, dy: body-top,
+        safe-link(lbl-day(dt), available,
+          box(width: day-w, height: hdr-h, align(center + horizon,
+            mono(prof, size: 4.8pt, weight: if is-we { "bold" } else { "regular" }, color: if is-we { "accent" } else { "mid" })[#d]
+          ))
+        )
+      )
+    }
   }
-  place(top + left, dx: ml + lbl-w + 31 * day-w, dy: if hdr-rows == 2 { body-top + 9pt } else { body-top },
+  place(top + left, dx: ml + lbl-w + 31 * day-w, dy: if hdr-rows == 2 { body-top } else { body-top },
     box(width: tot-w, height: if hdr-rows == 2 { 20pt } else { hdr-h }, align(right + horizon, mono(prof, size: 5.5pt, weight: "bold", color: "mid")[TOT]))
   )
   hrule(prof, ml, pw - mr, body-top + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
@@ -643,15 +656,19 @@
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
   // 2-column Line-a-Day grid (1..16 left, 17..ndays right — every day number tappable >= 20 pt tall!)
+  // Landscape (SETUP.md section 7): four columns x up to eight days so every
+  // day link keeps a 28 x 33.8 pt target instead of 16.9 pt rows.
   let gap = 14pt
-  let col-w = (body-w - gap) / 2
-  let per-col = 16
+  let ls-gr = body-w > (body-bot - body-top)
+  let n-cols = if ls-gr { 4 } else { 2 }
+  let per-col = if ls-gr { 8 } else { 16 }
+  let col-w = (body-w - (n-cols - 1) * gap) / n-cols
   let row-h = (body-bot - body-top) / per-col
 
   for d in range(1, ndays + 1) {
     let dt = datetime(year: year, month: month, day: d)
-    let col = if d <= per-col { 0 } else { 1 }
-    let r = if d <= per-col { d - 1 } else { d - per-col - 1 }
+    let col = calc.quo(d - 1, per-col)
+    let r = calc.rem(d - 1, per-col)
     let cx = ml + col * (col-w + gap)
     let ry = body-top + r * row-h
     let is-we = dt.weekday() >= 6

@@ -27,23 +27,29 @@ watch-calibration:
 # Build sampler PDFs (all page types) for both profiles + manifest parity + native Typst contact sheets
 sampler:
     @mkdir -p {{out_dir}}
-    rm -f {{out_dir}}/prev-sampler-*.png {{out_dir}}/contact-sheet-*.png
+    rm -f {{out_dir}}/prev-sampler-manta-*.png {{out_dir}}/prev-sampler-rmpro-*.png {{out_dir}}/prev-sampler-ipad-*.png {{out_dir}}/prev-sampler-nomad-*.png
+    rm -f {{out_dir}}/contact-sheet-manta.png {{out_dir}}/contact-sheet-rmpro.png {{out_dir}}/contact-sheet-ipad.png {{out_dir}}/contact-sheet-nomad.png
     typst compile {{font_flags}} --input profile=manta --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-manta.pdf
     typst compile {{font_flags}} --input profile=rmpro --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-rmpro.pdf
     typst compile {{font_flags}} --input profile=ipad --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-ipad.pdf
+    typst compile {{font_flags}} --input profile=nomad --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-nomad.pdf
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=sampler > {{out_dir}}/manifest-sampler-manta.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=sampler > {{out_dir}}/manifest-sampler-rmpro.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=ipad --input mode=sampler > {{out_dir}}/manifest-sampler-ipad.json
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=nomad --input mode=sampler > {{out_dir}}/manifest-sampler-nomad.json
     @diff -u {{out_dir}}/manifest-sampler-manta.json {{out_dir}}/manifest-sampler-rmpro.json || { echo "ERROR: Manta and Paper Pro sampler manifests differ!"; exit 1; }
     @diff -u {{out_dir}}/manifest-sampler-manta.json {{out_dir}}/manifest-sampler-ipad.json || { echo "ERROR: Manta and iPad sampler manifests differ!"; exit 1; }
-    @echo "Sampler manifest parity OK (manta == rmpro == ipad)"
+    @diff -u {{out_dir}}/manifest-sampler-manta.json {{out_dir}}/manifest-sampler-nomad.json || { echo "ERROR: Manta and Nomad sampler manifests differ!"; exit 1; }
+    @echo "Sampler manifest parity OK (manta == rmpro == ipad == nomad)"
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-manta.pdf {{out_dir}}/prev-sampler-manta
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-rmpro.pdf {{out_dir}}/prev-sampler-rmpro
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-ipad.pdf {{out_dir}}/prev-sampler-ipad
+    pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-nomad.pdf {{out_dir}}/prev-sampler-nomad
     bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-manta.png {{out_dir}}/prev-sampler-manta-*.png
     bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-rmpro.png {{out_dir}}/prev-sampler-rmpro-*.png
     bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-ipad.png {{out_dir}}/prev-sampler-ipad-*.png
-    @ls -lh {{out_dir}}/planner-2027-sampler-*.pdf {{out_dir}}/contact-sheet-*.png
+    bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-nomad.png {{out_dir}}/prev-sampler-nomad-*.png
+    @ls -lh {{out_dir}}/planner-2027-sampler-*.pdf {{out_dir}}/contact-sheet-manta.png {{out_dir}}/contact-sheet-rmpro.png {{out_dir}}/contact-sheet-ipad.png {{out_dir}}/contact-sheet-nomad.png
 
 # Watch planner.typ sampler mode for a profile (default: rmpro)
 watch-sampler profile="rmpro":
@@ -85,11 +91,14 @@ build config="config/2027.yaml":
     typst compile {{font_flags}} --input profile=manta --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
     typst compile {{font_flags}} --input profile=rmpro --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
     typst compile {{font_flags}} --input profile=ipad --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-ipad.pdf
+    typst compile {{font_flags}} --input profile=nomad --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-nomad.pdf
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full > {{out_dir}}/manifest-manta.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input config={{config}} --input mode=full > {{out_dir}}/manifest-rmpro.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=ipad --input config={{config}} --input mode=full > {{out_dir}}/manifest-ipad.json
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=nomad --input config={{config}} --input mode=full > {{out_dir}}/manifest-nomad.json
     @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
     @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-ipad.json || { echo "ERROR: Manta and iPad manifests differ!"; exit 1; }
+    @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-nomad.json || { echo "ERROR: Manta and Nomad manifests differ!"; exit 1; }
     @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
     @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro == ipad")'
     @python3 scripts/verify_pdf.py {{out_dir}}
@@ -98,9 +107,13 @@ build config="config/2027.yaml":
     fi
     @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/planner-2027-ipad.pdf {{out_dir}}/manifest.json
 
-# Run deep PDF verification on built full PDFs (geometry, link rects, toolbar/corner/bottom-bar safe zones, parity)
+# Run deep PDF verification on built full PDFs (geometry, link rects, toolbar/corner/bottom-bar safe zones, tap dimensions, parity)
 verify:
-    python3 scripts/verify_pdf.py {{out_dir}}
+    python3 scripts/verify_pdf.py {{out_dir}} portrait
+
+# Run deep PDF verification on the landscape full builds (provisional geometry, SETUP.md section 7)
+verify-landscape:
+    python3 scripts/verify_pdf.py {{out_dir}} landscape
 
 # Build the full 2027 diary in landscape for all profiles (experimental until L5 layout acceptance; SETUP.md section 7)
 # Landscape manifests must be ordered-identical to the portrait build; the portrait frozen manifest is untouched.
@@ -109,19 +122,25 @@ build-landscape config="config/2027.yaml":
     typst compile {{font_flags}} --input profile=manta --input config={{config}} --input mode=full --input orientation=landscape planner.typ {{out_dir}}/planner-2027-manta-landscape.pdf
     typst compile {{font_flags}} --input profile=rmpro --input config={{config}} --input mode=full --input orientation=landscape planner.typ {{out_dir}}/planner-2027-rmpro-landscape.pdf
     typst compile {{font_flags}} --input profile=ipad --input config={{config}} --input mode=full --input orientation=landscape planner.typ {{out_dir}}/planner-2027-ipad-landscape.pdf
+    typst compile {{font_flags}} --input profile=nomad --input config={{config}} --input mode=full --input orientation=landscape planner.typ {{out_dir}}/planner-2027-nomad-landscape.pdf
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full --input orientation=landscape > {{out_dir}}/manifest-manta-landscape.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input config={{config}} --input mode=full --input orientation=landscape > {{out_dir}}/manifest-rmpro-landscape.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=ipad --input config={{config}} --input mode=full --input orientation=landscape > {{out_dir}}/manifest-ipad-landscape.json
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=nomad --input config={{config}} --input mode=full --input orientation=landscape > {{out_dir}}/manifest-nomad-landscape.json
     @diff -u {{out_dir}}/manifest-manta-landscape.json {{out_dir}}/manifest-rmpro-landscape.json || { echo "ERROR: Manta and Paper Pro landscape manifests differ!"; exit 1; }
     @diff -u {{out_dir}}/manifest-manta-landscape.json {{out_dir}}/manifest-ipad-landscape.json || { echo "ERROR: Manta and iPad landscape manifests differ!"; exit 1; }
-    @echo "Landscape manifest parity OK (manta == rmpro == ipad)"
-    @if [ -f manifest.frozen.json ]; then \
+    @diff -u {{out_dir}}/manifest-manta-landscape.json {{out_dir}}/manifest-nomad-landscape.json || { echo "ERROR: Manta and Nomad landscape manifests differ!"; exit 1; }
+    @echo "Landscape manifest parity OK (manta == rmpro == ipad == nomad)"
+    @typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full > {{out_dir}}/.tmp-manifest-portrait-ref.json
+    @python3 scripts/manifest_identity.py {{out_dir}}/manifest-manta-landscape.json {{out_dir}}/.tmp-manifest-portrait-ref.json {{out_dir}}/planner-2027-manta-landscape.pdf
+    @rm -f {{out_dir}}/.tmp-manifest-portrait-ref.json
+    @if [ -f manifest.frozen.json ] && [ "{{config}}" = "config/2027.yaml" ]; then \
         python3 scripts/manifest_identity.py {{out_dir}}/manifest-manta-landscape.json manifest.frozen.json {{out_dir}}/planner-2027-manta-landscape.pdf; \
-    else \
-        echo "No frozen manifest, skipping identity vs portrait"; \
     fi
     @python3 scripts/manifest_identity.py {{out_dir}}/manifest-rmpro-landscape.json {{out_dir}}/manifest-manta-landscape.json {{out_dir}}/planner-2027-rmpro-landscape.pdf
     @python3 scripts/manifest_identity.py {{out_dir}}/manifest-ipad-landscape.json {{out_dir}}/manifest-manta-landscape.json {{out_dir}}/planner-2027-ipad-landscape.pdf
+    @python3 scripts/manifest_identity.py {{out_dir}}/manifest-nomad-landscape.json {{out_dir}}/manifest-manta-landscape.json {{out_dir}}/planner-2027-nomad-landscape.pdf
+    @python3 scripts/verify_pdf.py {{out_dir}} landscape
     @ls -lh {{out_dir}}/planner-2027-*-landscape.pdf {{out_dir}}/manifest-*-landscape.json
 
 # Check out/manifest.json against manifest.frozen.json (fails if any frozen page is removed, inserted, or reordered)
@@ -186,13 +205,46 @@ check-docs:
 check-links file=(out_dir + "/planner-2027-sampler-rmpro.pdf"):
     @python3 -c 'import re, sys; data = open(sys.argv[1], "rb").read(); n = len(re.findall(rb"/Subtype\s*/Link", data)); print(f"Links OK ({n} annotations) in {sys.argv[1]}") if n > 0 else (print(f"No links found in {sys.argv[1]}"), sys.exit(1))' "{{file}}"
 
-# Run all checks, calibration build, dual-profile sampler + contact sheets, and web tests
+# Compile + verify the landscape sampler for all four profiles (identity vs the portrait sampler, links, page counts; no PNGs)
+landscape-sampler-verify:
+    @mkdir -p {{out_dir}}
+    @for prof in manta rmpro ipad nomad; do \
+        typst compile {{font_flags}} --input profile=$prof --input mode=sampler --input orientation=landscape planner.typ {{out_dir}}/.tmp-lsv-$prof.pdf || exit 1; \
+        typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=$prof --input mode=sampler --input orientation=landscape > {{out_dir}}/.tmp-lsv-$prof.json || exit 1; \
+        python3 scripts/manifest_identity.py {{out_dir}}/.tmp-lsv-$prof.json {{out_dir}}/manifest-sampler-$prof.json {{out_dir}}/.tmp-lsv-$prof.pdf || exit 1; \
+        just check-links {{out_dir}}/.tmp-lsv-$prof.pdf || exit 1; \
+        rm -f {{out_dir}}/.tmp-lsv-$prof.pdf {{out_dir}}/.tmp-lsv-$prof.json; \
+    done
+    @echo "Landscape sampler verify OK (manta, rmpro, ipad, nomad: identity, links, page counts)"
+
+# Compile all built-in templates in landscape for all four profiles and check 22 pages at 614.4 x 460.8 pt
+landscape-templates-check:
+    @mkdir -p {{out_dir}}
+    @for prof in manta rmpro ipad nomad; do \
+        typst compile {{font_flags}} --input profile=$prof --input mode=templates-all --input orientation=landscape planner.typ {{out_dir}}/.tmp-ltc-$prof.pdf || exit 1; \
+        pages=$(pdfinfo {{out_dir}}/.tmp-ltc-$prof.pdf | awk '/^Pages:/ {print $2}'); \
+        size=$(pdfinfo {{out_dir}}/.tmp-ltc-$prof.pdf | awk '/^Page size:/ {print $3 "x" $5}'); \
+        [ "$pages" = "22" ] || { echo "FAIL $prof: landscape templates-all has $pages pages, expected 22"; exit 1; }; \
+        [ "$size" = "614.4x460.8" ] || { echo "FAIL $prof: landscape templates-all page size $size (expected 614.4x460.8 pt)"; exit 1; }; \
+        rm -f {{out_dir}}/.tmp-ltc-$prof.pdf; \
+    done
+    @echo "Landscape templates-all check OK (4 profiles: 22 pages, 614.4 x 460.8 pt)"
+
+# Logical pagination parity fixtures (SETUP.md section 7 invariance): portrait == landscape manifests across boundary configs
+parity-fixtures:
+    bun run scripts/parity-fixtures.ts
+
+# Run all checks, calibration build, all-profile sampler + contact sheets, web tests, landscape matrix and parity fixtures
 check: check-fonts check-docs calibration sampler test-web
     @just check-links {{out_dir}}/calibration.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-manta.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-rmpro.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-ipad.pdf
+    @just check-links {{out_dir}}/planner-2027-sampler-nomad.pdf
     @just landscape-smoke
+    @just landscape-sampler-verify
+    @just landscape-templates-check
+    @just parity-fixtures
 
 # Fast landscape plumbing smoke test: one profile, sampler mode, manifest identity vs portrait sampler
 landscape-smoke profile="rmpro":
