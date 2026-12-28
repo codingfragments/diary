@@ -20,6 +20,21 @@ const CRC_TABLE = (() => {
   }
   return t;
 })();
+// Crafted Before/After snapshot filename convention (SETUP.md section 7):
+// portrait keeps the historical names; landscape gets a -landscape suffix so one
+// orientation never overwrites the other's snapshots.
+function craftedSnapshotName(
+  slug: string,
+  version: number,
+  kind: "before" | "after",
+  orientation: "portrait" | "landscape" = "portrait",
+): string {
+  const suffix = orientation === "landscape" ? "-landscape" : "";
+  return kind === "before"
+    ? `crafted-${slug}-v${version}-before${suffix}.png`
+    : `crafted-${slug}-v${version}${suffix}.png`;
+}
+
 function crc32(buf: Buffer): number {
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
@@ -801,6 +816,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     pageType: string,
     cfgOverride?: PlannerConfig,
     extraProfiles?: Record<string, string>,
+    orientation: "portrait" | "landscape" = "portrait",
   ): Promise<{ ok: true; pngBytes: Uint8Array } | { ok: false; error: string }> {
     await ensureStudioDirs();
     const token = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -831,6 +847,8 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               "mode=page",
               "--input",
               `page_type=${pageType}`,
+              "--input",
+              `orientation=${orientation}`,
               "planner.typ",
               pdfOut,
             ],
@@ -1905,8 +1923,22 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const prevSrc = ver > 1 ? await readCraftedItemSource(dataPaths.craftedDir, slug, ver - 1) : undefined;
         const diff = computeUnifiedDiff(craftedItemRelPath(slug), prevSrc ?? undefined, curSrc);
         const files = diff ? [diff] : [];
-        const beforeUrl = ver > 1 ? `/api/previews/crafted-${slug}-v${ver - 1}-before.png` : null;
-        const afterUrl = `/api/previews/crafted-${slug}-v${ver}.png`;
+        // Resolve the snapshot that actually exists for this version: a version
+        // crafted (or refined) in landscape only has -landscape snapshots.
+        const resolveSnapshot = async (kind: "before" | "after", v: number): Promise<string | null> => {
+          for (const orientation of ["portrait", "landscape"] as const) {
+            const name = craftedSnapshotName(slug, v, kind, orientation);
+            try {
+              await stat(path.join(previewsDir, name));
+              return `/api/previews/${name}`;
+            } catch {
+              // try the next orientation
+            }
+          }
+          return null;
+        };
+        const beforeUrl = ver > 1 ? await resolveSnapshot("before", ver - 1) : null;
+        const afterUrl = (await resolveSnapshot("after", ver)) ?? `/api/previews/${craftedSnapshotName(slug, ver, "after")}`;
         return jsonRes({
           ok: true,
           title: `${item.title} (v${ver})`,
@@ -2022,6 +2054,11 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const { manifest: currentManifest } = await getCraftedContext();
         const availableProfs = new Set((await listAllProfiles(dataPaths)).map((p) => p.name));
         const profile = typeof body.profile === "string" && availableProfs.has(body.profile) ? body.profile : "rmpro";
+        const orientationRaw = body.orientation === undefined ? "portrait" : String(body.orientation);
+        if (orientationRaw !== "portrait" && orientationRaw !== "landscape") {
+          return jsonRes({ error: "Invalid orientation: must be 'portrait' or 'landscape'" }, 400);
+        }
+        const orientation: "portrait" | "landscape" = orientationRaw;
 
         let targetSpec: {
           slug: string;
@@ -2099,9 +2136,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             let beforePreviewUrl: string | null = null;
             if (isRefine && existingItem) {
               emitRunEvent(run, { type: "progress", pct: 6, stage: "Capturing Before preview..." });
-              const beforePng = await renderSinglePagePng(profile, previewPageId);
+              const beforePng = await renderSinglePagePng(profile, previewPageId, undefined, undefined, orientation);
               if (beforePng.ok) {
-                const bName = `crafted-${targetSpec.slug}-v${existingItem.activeVersion}-before.png`;
+                const bName = craftedSnapshotName(targetSpec.slug, existingItem.activeVersion, "before", orientation);
                 await writeFile(path.join(previewsDir, bName), beforePng.pngBytes);
                 beforePreviewUrl = `/api/previews/${bName}`;
               }
@@ -2146,6 +2183,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               useReferenceLayout,
               previewPageId,
               profile,
+              configName: activeName,
             });
 
             let generatedSource: string | null = null;
@@ -2188,39 +2226,45 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   throw new Error(`Embedded LLM left ${craftedItemRelPath(targetSpec.slug)} unchanged from placeholder`);
                 }
 
-                // Verify Typst compiles cleanly on BOTH manta and rmpro inside the overlay sandbox
-                emitRunEvent(run, { type: "progress", pct: 78, stage: "Verifying Typst compilation (Manta + Paper Pro)..." });
-                const checkProfiles = ["manta", "rmpro"].filter((p) => availableProfs.has(p));
-                if (!checkProfiles.includes(profile)) checkProfiles.push(profile);
+                // Verify Typst compiles cleanly on the mandatory matrix:
+                // (manta, rmpro, selected profile) x (portrait, landscape), inside the overlay sandbox.
+                // Failure blocks save (generatedSource stays unset and the run errors out).
+                emitRunEvent(run, { type: "progress", pct: 78, stage: "Verifying Typst compilation (profiles x orientations)..." });
+                const checkProfiles = [...new Set(["manta", "rmpro", profile])];
+                const orientations = ["portrait", "landscape"] as const;
                 for (const profName of checkProfiles) {
-                  const checkPdf = path.join(tmpDir, `craft-verify-${targetSpec.slug}-${profName}-${Date.now()}.pdf`);
-                  try {
-                    const comp = await runCmd(
-                      [
-                        "typst",
-                        "compile",
-                        ...fontFlags,
-                        "--input",
-                        `profile=${profName}`,
-                        "--input",
-                        `config=config/${activeName}.yaml`,
-                        "--input",
-                        "mode=page",
-                        "--input",
-                        `page_type=${previewPageId}`,
-                        "planner.typ",
-                        checkPdf,
-                      ],
-                      wsRoot,
-                      60_000,
-                      run.abortController.signal,
-                    );
-                    if (comp.exitCode !== 0) {
-                      throw new Error(`Typst verification failed for '${profName}': ${(comp.stderr || comp.stdout).slice(0, 600)}`);
+                  for (const orientationName of orientations) {
+                    const checkPdf = path.join(tmpDir, `craft-verify-${targetSpec.slug}-${profName}-${orientationName}-${Date.now()}.pdf`);
+                    try {
+                      const comp = await runCmd(
+                        [
+                          "typst",
+                          "compile",
+                          ...fontFlags,
+                          "--input",
+                          `profile=${profName}`,
+                          "--input",
+                          `config=config/${activeName}.yaml`,
+                          "--input",
+                          "mode=page",
+                          "--input",
+                          `page_type=${previewPageId}`,
+                          "--input",
+                          `orientation=${orientationName}`,
+                          "planner.typ",
+                          checkPdf,
+                        ],
+                        wsRoot,
+                        60_000,
+                        run.abortController.signal,
+                      );
+                      if (comp.exitCode !== 0) {
+                        throw new Error(`Typst verification failed for '${profName}' (${orientationName}): ${(comp.stderr || comp.stdout).slice(0, 600)}`);
+                      }
+                      emitRunEvent(run, { type: "log", line: `Verified Typst compile OK on ${profName} (${orientationName})` });
+                    } finally {
+                      await rm(checkPdf, { force: true }).catch(() => undefined);
                     }
-                    emitRunEvent(run, { type: "log", line: `Verified Typst compile OK on ${profName}` });
-                  } finally {
-                    await rm(checkPdf, { force: true }).catch(() => undefined);
                   }
                 }
                 generatedSource = postSource;
@@ -2278,9 +2322,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
             emitRunEvent(run, { type: "progress", pct: 94, stage: "Rendering live preview..." });
             let afterPreviewUrl: string | null = null;
-            const afterPng = await renderSinglePagePng(profile, previewPageId, cfg);
+            const afterPng = await renderSinglePagePng(profile, previewPageId, cfg, undefined, orientation);
             if (afterPng.ok) {
-              const aName = `crafted-${savedItem.slug}-v${savedItem.activeVersion}.png`;
+              const aName = craftedSnapshotName(savedItem.slug, savedItem.activeVersion, "after", orientation);
               await writeFile(path.join(previewsDir, aName), afterPng.pngBytes);
               afterPreviewUrl = `/api/previews/${aName}`;
             }
@@ -2686,9 +2730,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           profileData?: Record<string, unknown>;
           pageType?: string;
           config?: unknown;
+          orientation?: string;
         };
         const profile = body.profile ?? "rmpro";
         const pageType = body.pageType ?? "day-weekday";
+        const orientationRaw = body.orientation === undefined ? "portrait" : String(body.orientation);
+        if (orientationRaw !== "portrait" && orientationRaw !== "landscape") {
+          return jsonRes({ error: "Invalid orientation: must be 'portrait' or 'landscape'" }, 400);
+        }
+        const orientation: "portrait" | "landscape" = orientationRaw;
 
         let extraProfiles: Record<string, string> | undefined;
         let validatedProfData: Record<string, unknown> | null = null;
@@ -2728,6 +2778,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             profileData: validatedProfData,
             pageType,
             config: cfgToUse,
+            orientation,
           });
           const etag = `"${cacheKey.slice(0, 20)}"`;
           if (req.headers.get("if-none-match") === etag) {
@@ -2737,7 +2788,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             });
           }
           const res = await previewCache.getOrRender(cacheKey, () =>
-            previewSemaphore.run(() => renderSinglePagePng(profile, pageType, cfgOverride, extraProfiles)),
+            previewSemaphore.run(() => renderSinglePagePng(profile, pageType, cfgOverride, extraProfiles, orientation)),
           );
           if (!res.ok) return jsonRes({ error: res.error }, 500);
           return new Response(res.pngBytes, {
@@ -2751,7 +2802,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           });
         }
 
-        const rendered = await renderSinglePagePng(profile, pageType, cfgOverride, extraProfiles);
+        const rendered = await renderSinglePagePng(profile, pageType, cfgOverride, extraProfiles, orientation);
         if (!rendered.ok) return jsonRes({ error: rendered.error }, 500);
         return new Response(rendered.pngBytes, {
           status: 200,

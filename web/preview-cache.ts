@@ -78,12 +78,14 @@ export function computePreviewCacheKey(opts: {
   profileData?: Record<string, unknown> | null;
   pageType: string;
   config: PlannerConfig;
+  orientation?: "portrait" | "landscape";
 }): string {
   const payload = canonicalJson({
     v: opts.cacheVersion,
     p: opts.profileName,
     pd: opts.profileData ?? null,
     pt: opts.pageType,
+    o: opts.orientation ?? "portrait",
     c: relevantConfigSlice(opts.pageType, opts.config),
   });
   return crypto.createHash("sha256").update(payload).digest("hex");

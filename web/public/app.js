@@ -111,6 +111,8 @@ const state = {
   previewLoaded: false,
   previewPageType: null,
   previewProfileUsed: null,
+  previewOrientation: "portrait",
+  previewOrientationUsed: null,
   previewAbort: null,
   stashedProjects: [],
   stashedAreas: [],
@@ -555,6 +557,7 @@ function getCurrentUiStateForUrl() {
     profile: state.previewProfile,
     bare: Boolean(state.tplPreviewBare),
     deviceUi: Boolean(state.previewDeviceUi),
+    orientation: state.previewOrientation || "portrait",
     focusProfile: state.focusedProfile,
     reqKind: reqKindEl?.value || DEFAULT_REQ_KIND,
     reqTarget: reqTargetEl?.value || null,
@@ -809,7 +812,8 @@ function schedulePreview() {
 function renderPreviewDeviceOverlay() {
   const svg = $("#preview-device-overlay");
   if (!svg) return;
-  const show = Boolean(state.previewDeviceUi && state.previewLoaded);
+  const isLandscape = (state.previewOrientationUsed || state.previewOrientation) === "landscape";
+  const show = Boolean(state.previewDeviceUi && state.previewLoaded && !isLandscape);
   svg.classList.toggle("hidden", !show);
   if (!show) {
     svg.innerHTML = "";
@@ -891,6 +895,23 @@ function renderPreviewDeviceOverlay() {
   }
 }
 
+// Portrait-only Studio features (SETUP.md section 7): the Device UI overlay derives
+// from portrait profile dimensions, and the annotator + general LLM page-change
+// flows use portrait coordinate contracts. Disable their controls in landscape.
+function updatePortraitOnlyControls() {
+  const isLandscape = (state.previewOrientationUsed || state.previewOrientation) === "landscape";
+  const annBtn = $("#btn-annotate-page");
+  const reqBtn = $("#btn-request-this-page");
+  if (annBtn) {
+    annBtn.disabled = isLandscape;
+    annBtn.title = isLandscape ? "Annotate & Adjust is portrait-only for now" : "";
+  }
+  if (reqBtn) {
+    reqBtn.disabled = isLandscape;
+    reqBtn.title = isLandscape ? "LLM page changes are portrait-only for now" : "";
+  }
+}
+
 async function renderPreview(reqPageType, reqProfile) {
   if (!state.config) return;
   // Cancel any pending debounce so an older scheduled render can never supersede this newer one
@@ -914,6 +935,7 @@ async function renderPreview(reqPageType, reqProfile) {
     const previewBody = {
       profile,
       pageType,
+      orientation: state.previewOrientation,
       config: state.config,
     };
     if (state.studio.hosted) {
@@ -939,6 +961,7 @@ async function renderPreview(reqPageType, reqProfile) {
     state.previewObjectUrl = URL.createObjectURL(blob);
     state.previewPageType = pageType;
     state.previewProfileUsed = profile;
+    state.previewOrientationUsed = state.previewOrientation;
     state.previewLoaded = true;
     img.src = state.previewObjectUrl;
     img.classList.remove("hidden");
@@ -2424,6 +2447,10 @@ function openAnnotator(opts = {}) {
     showToast("Wait for the live preview to render first", true);
     return false;
   }
+  if ((state.previewOrientationUsed || state.previewOrientation) === "landscape") {
+    showToast("Annotate & Adjust is portrait-only for now; switch the preview back to portrait first", true);
+    return false;
+  }
   ANN.previewUrl = state.previewObjectUrl;
   ANN.annPageType = state.previewPageType || state.selectedPage;
   ANN.annProfile = state.previewProfileUsed || state.previewProfile;
@@ -3620,7 +3647,7 @@ function openCraftModal(opts = {}) {
 
   if (existing) {
     titleEl.textContent = `Refine '${existing.title}' (v${existing.activeVersion} → v${existing.activeVersion + 1})`;
-    subEl.textContent = "Embedded LLM updates this isolated Typst module, verifies Manta + Paper Pro compilation, and saves a new version.";
+    subEl.textContent = "Embedded LLM updates this isolated Typst module, verifies Manta + Paper Pro in portrait and landscape, and saves a new version.";
     runBtn.textContent = "Refine with Embedded LLM";
     $("#craft-kind").value = existing.kind;
     if (existing.slot) $("#craft-slot").value = existing.slot;
@@ -3637,7 +3664,7 @@ function openCraftModal(opts = {}) {
     autoEnableWrap?.classList.add("hidden");
   } else {
     titleEl.textContent = "Craft New Page or Alternative with Embedded LLM";
-    subEl.textContent = "Designs an isolated Typst module in your User Data Home, verifies Manta + Paper Pro compilation, and wires adaptive index/nav links automatically.";
+    subEl.textContent = "Designs an isolated Typst module in your User Data Home, verifies Manta + Paper Pro in portrait and landscape, and wires adaptive index/nav links automatically.";
     runBtn.textContent = "Design with Embedded LLM";
     $("#craft-kind").value = kind;
     $("#craft-slot").value = slot;
@@ -3864,6 +3891,7 @@ function wireCraftModal() {
           description: $("#craft-desc").value.trim(),
           prompt: $("#craft-prompt").value.trim(),
           profile: $("#craft-profile").value,
+          orientation: state.previewOrientation,
         }
       : {
           kind: $("#craft-kind").value,
@@ -3876,6 +3904,7 @@ function wireCraftModal() {
           description: $("#craft-desc").value.trim(),
           prompt: $("#craft-prompt").value.trim(),
           profile: $("#craft-profile").value,
+          orientation: state.previewOrientation,
           useReferenceLayout: $("#craft-use-ref").checked,
           autoEnable: $("#craft-auto-enable").checked,
         };
@@ -3931,7 +3960,7 @@ function wireCraftModal() {
           closeCraftModal({ historyMode: null });
 
           const item = donePayload?.item;
-          const pid = donePayload?.previewPageId || (item ? craftedPreviewIdForItem(item) : null);
+          const pid = (item ? craftedPreviewIdForItem(item) : null) || donePayload?.previewPageId;
           if (pid && item) {
             setActiveTab("pages", { historyMode: null });
             selectPreviewPage(pid, item.title, { immediate: true, historyMode: "push" });
@@ -3953,7 +3982,7 @@ function wireCraftModal() {
           } else if (donePayload?.beforePreviewUrl && donePayload?.afterPreviewUrl && item) {
             showActionToast(
               `Refined '${item.title}' (v${item.activeVersion})`,
-              "Verified on Manta + Paper Pro. Inspect the .typ Change diff or Before/After comparison.",
+              "Verified on Manta + Paper Pro in portrait and landscape. Inspect the .typ Change diff or Before/After comparison.",
               [
                 {
                   label: "View Change (.typ)",
@@ -3976,7 +4005,7 @@ function wireCraftModal() {
               ],
             );
           } else if (item) {
-            showToast(`Crafted '${item.title}' (v${item.activeVersion}) — verified on Manta & Paper Pro!`);
+            showToast(`Crafted '${item.title}' (v${item.activeVersion}) — verified on Manta & Paper Pro in portrait and landscape!`);
           }
         },
       );
@@ -4622,6 +4651,10 @@ function wireBundleModal() {
 }
 
 function openPageChangeModal({ historyMode = "push" } = {}) {
+  if ((state.previewOrientationUsed || state.previewOrientation) === "landscape") {
+    showToast("LLM page changes are portrait-only for now; switch the preview back to portrait first", true);
+    return;
+  }
   const pageId = state.previewPageType || state.selectedPage || DEFAULT_PAGE;
   const profileId = state.previewProfileUsed || state.previewProfile || getDefaultProfileName();
   const profObj = (state.profileList || []).find((p) => p.name === profileId);
@@ -5314,6 +5347,7 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     const prevPage = state.selectedPage;
     const prevProfile = state.previewProfile;
     const prevBare = state.tplPreviewBare;
+    const prevOrientationDeclared = prevOrientation;
 
     const targetProfile =
       parsed.profile && (state.profileList || []).some((p) => p.name === parsed.profile)
@@ -5336,6 +5370,12 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     state.previewDeviceUi = Boolean(parsed.deviceUi);
     const devUiCb = $("#opt-preview-device-ui");
     if (devUiCb) devUiCb.checked = state.previewDeviceUi;
+
+    const prevOrientation = state.previewOrientation;
+    state.previewOrientation = parsed.orientation === "landscape" ? "landscape" : "portrait";
+    const orientCb = $("#opt-preview-landscape");
+    if (orientCb) orientCb.checked = state.previewOrientation === "landscape";
+    updatePortraitOnlyControls();
     renderPreviewDeviceOverlay();
 
     state.selectedPage = targetPage;
@@ -5428,13 +5468,15 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     // 9. Render live preview when needed (and await before opening annotator or live-preview lightbox)
     const needsLivePreviewForModal =
       parsed.modal === "annotator" || (parsed.modal === "lightbox" && !parsed.req);
+    const orientationChanged = prevOrientationDeclared !== state.previewOrientation;
     const previewChanged =
-      prevPage !== state.selectedPage || prevProfile !== state.previewProfile || configChanged;
+      prevPage !== state.selectedPage || prevProfile !== state.previewProfile || orientationChanged || configChanged;
     const previewMatchesNow =
       state.previewLoaded &&
       state.previewObjectUrl &&
       state.previewPageType === state.selectedPage &&
-      state.previewProfileUsed === state.previewProfile;
+      state.previewProfileUsed === state.previewProfile &&
+      state.previewOrientationUsed === state.previewOrientation;
 
     if (needsLivePreviewForModal) {
       if (!previewMatchesNow) {
@@ -5644,6 +5686,12 @@ function wireEvents() {
   $("#opt-preview-device-ui")?.addEventListener("change", (e) => {
     state.previewDeviceUi = Boolean(e.target.checked);
     renderPreviewDeviceOverlay();
+    syncUrlFromState("replace");
+  });
+  $("#opt-preview-landscape")?.addEventListener("change", (e) => {
+    state.previewOrientation = e.target.checked ? "landscape" : "portrait";
+    updatePortraitOnlyControls();
+    renderPreview();
     syncUrlFromState("replace");
   });
   $("#btn-request-this-page").addEventListener("click", () => {

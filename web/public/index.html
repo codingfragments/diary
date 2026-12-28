@@ -202,8 +202,11 @@
                 <strong id="preview-title">Weekday (Fri 15 Jan)</strong>
               </div>
               <div class="inline-meta">
-                <label class="check-inline small muted" title="Overlay vendor-specific tablet toolbar, close button &amp; bottom bar safe zones on the live preview">
+                <label class="check-inline small muted" title="Overlay vendor-specific tablet toolbar, close button &amp; bottom bar safe zones on the live preview (portrait only)">
                   <input type="checkbox" id="opt-preview-device-ui" /> Device UI
+                </label>
+                <label class="check-inline small muted" title="Render the live preview in landscape orientation (SETUP.md section 7)">
+                  <input type="checkbox" id="opt-preview-landscape" /> Landscape
                 </label>
                 <div class="seg-control" id="preview-profile-seg">
                   <button class="seg active" data-profile="rmpro">Paper Pro</button>
@@ -651,7 +654,7 @@
       <div class="modal-head">
         <div>
           <h2 id="craft-modal-title">Craft New Page or Alternative with Embedded LLM</h2>
-          <p class="muted small" id="craft-modal-subtitle">Designs an isolated Typst module in your User Data Home, verifies Manta + Paper Pro compilation, and wires adaptive index/nav links automatically.</p>
+          <p class="muted small" id="craft-modal-subtitle">Designs an isolated Typst module in your User Data Home, verifies Manta + Paper Pro in portrait and landscape, and wires adaptive index/nav links automatically.</p>
         </div>
         <button id="btn-close-craft" class="btn ghost small">Close</button>
       </div>

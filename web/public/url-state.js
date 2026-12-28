@@ -80,6 +80,8 @@ export function parseStudioUrl(pathname, search = "") {
   const bare = bareParam === "1" || bareParam === "true" || Boolean(page && page.startsWith("tpl-bare:"));
   const devUiParam = qs.get("deviceUi");
   const deviceUi = devUiParam === "1" || devUiParam === "true";
+  const orientationParam = qs.get("orientation");
+  const orientation = orientationParam === "landscape" ? "landscape" : "portrait";
 
   const focusProfile = sanitizeToken(qs.get("focus"));
 
@@ -171,6 +173,7 @@ export function parseStudioUrl(pathname, search = "") {
     profile,
     bare,
     deviceUi,
+    orientation,
     focusProfile,
     reqKind,
     reqTarget,
@@ -240,6 +243,9 @@ export function buildStudioUrl(ui, opts = {}) {
     }
     if (ui.deviceUi) {
       qs.set("deviceUi", "1");
+    }
+    if (ui.orientation === "landscape") {
+      qs.set("orientation", "landscape");
     }
   }
 
