@@ -88,6 +88,16 @@ Page order and page count stay identical across profiles.
 - Replace editable starter names in `config/2027.yaml` (6 projects, 5 areas) and add any personal fixed dates before `v2027.0` freeze.
 - Whether Manta's bottom page bar is normally kept visible (currently assumed visible, with footer at y = 570 to 584 pt).
 
+## Orientation-scoped adjustments (Dec 2026, PLAN.md phase 7 L7)
+
+Decisions (confirmed by the user):
+
+1. Portrait and landscape are separate coordinate systems and, for crafted items, separate module files: `<slug>.typ` and `<slug>.landscape.typ`. Crafting keeps the orientations in sync (both files from one design, dual verification); refinement edits and versions only the requested orientation's module.
+2. Built-in pages keep their single adaptive file; landscape LLM changes edit only the landscape branch, enforced by a portrait pixel-identity guard (portrait before/after renders must be raster-identical) verified before persistence.
+3. The annotator is orientation-scoped: sessions carry their own page dimensions and coordinates in that orientation's page space.
+
+Status: part 1 landed (orientation-scoped annotator, orientation recorded on requests with a run-time gate, P0 URL-init bug fixed); part 2 (per-orientation modules, hash guards, portrait pixel-identity guard, bundles) is fully specified in the astra L7 triage artifacts.
+
 ## Landscape mode (Dec 2026, PLAN.md phase 7)
 
 Decisions (all confirmed by the user):
