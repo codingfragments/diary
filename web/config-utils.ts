@@ -632,6 +632,79 @@ export function validateProfile(raw: unknown): { ok: true; profile: Record<strin
       }
     }
   }
+  // Landscape override block (SETUP.md section 7): optional, nested deep-merge over
+  // swapped dims + translated bottom zones. Validates absent, partial and full blocks.
+  const LS_KEYS = ["margins_pt", "nav_inset_pt", "zones_pt"] as const;
+  if (p.landscape !== undefined) {
+    if (typeof p.landscape !== "object" || Array.isArray(p.landscape)) {
+      errors.push("Profile landscape must be an object");
+    } else {
+      for (const k of Object.keys(p.landscape)) {
+        if (!(LS_KEYS as readonly string[]).includes(k)) {
+          errors.push(`landscape.${k} is not a supported landscape override key (use ${LS_KEYS.join(", ")})`);
+        }
+      }
+      for (const key of LS_KEYS) {
+        const blk = p.landscape[key];
+        if (blk === undefined) continue;
+        if (typeof blk !== "object" || Array.isArray(blk)) {
+          errors.push(`landscape.${key} must be an object`);
+          continue;
+        }
+        for (const [k, v] of Object.entries(blk)) {
+          if (typeof v !== "number" || !Number.isFinite(v)) {
+            errors.push(`landscape.${key}.${k} must be a finite number`);
+          }
+        }
+        if (key === "margins_pt") {
+          for (const [k, v] of Object.entries(blk)) {
+            if (typeof v === "number" && (v < 0 || v > 80)) {
+              errors.push(`landscape.margins_pt.${k} must be a number 0..80`);
+            }
+          }
+        }
+      }
+      // Semantic zone validation against the resolved landscape zones:
+      // bottom zones translated by the page height change (portrait width - height).
+      const zonesBlk = p.landscape.zones_pt;
+      if (
+        typeof p.landscape.zones_pt === "object" &&
+        !Array.isArray(p.landscape.zones_pt) &&
+        typeof p.page?.width_pt === "number" &&
+        typeof p.page?.height_pt === "number" &&
+        p.zones_pt &&
+        typeof p.zones_pt === "object"
+      ) {
+        const dh = p.page.width_pt - p.page.height_pt;
+        const base = p.zones_pt as Record<string, number>;
+        const translated: Record<string, number> = {
+          ...base,
+          body_bottom: base.body_bottom + dh,
+          footer_top: base.footer_top + dh,
+          footer_bottom: base.footer_bottom + dh,
+        };
+        const z = { ...translated, ...(p.landscape.zones_pt as Record<string, number>) };
+        const order: Array<[string, string, boolean]> = [
+          ["nav_top", "nav_bottom", true],
+          ["nav_bottom", "header_top", false],
+          ["header_top", "header_bottom", true],
+          ["header_bottom", "body_top", false],
+          ["body_top", "body_bottom", true],
+          ["body_bottom", "footer_top", true],
+          ["footer_top", "footer_bottom", true],
+        ];
+        for (const [a, b, strict] of order) {
+          const bad = strict ? !(z[a] < z[b]) : !(z[a] <= z[b]);
+          if (bad) errors.push(`landscape zones must satisfy ${a} ${strict ? "<" : "<="} ${b}`);
+        }
+        if (!(z.nav_bottom - z.nav_top >= 20)) errors.push("landscape nav zone must be at least 20 pt tall");
+        if (!(p.page.width_pt - z.footer_bottom >= 20)) {
+          errors.push("landscape footer must keep at least 20 pt bottom clearance");
+        }
+        if (!(z.body_bottom - z.body_top > 100)) errors.push("landscape body zone must stay usable (more than 100 pt)");
+      }
+    }
+  }
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, profile: p };
 }

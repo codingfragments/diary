@@ -4,6 +4,7 @@
 //   --input config=config/2027.yaml
 //   --input mode=sampler|full|page|templates|templates-all
 //   --input page_type=year|...|sec-toc:<slug>|sec-page:<slug>:<p>|sections-others|toc-alt:<id>|tpl:<slug>|tpl-bare:<slug>|crafted:<slug>
+//   --input orientation=portrait|landscape (default portrait; SETUP.md section 7)
 
 #import "lib/calendar.typ": MONTH_NAMES, MONTH_SHORT, pad2, week-info, year-weeks, holidays-map
 #import "lib/nav.typ": (
@@ -35,14 +36,17 @@
   CRAFTED_ALTERNATIVES, CRAFTED_TEMPLATES, CRAFTED_PAGES,
   crafted-alt-meta, crafted-page-meta, crafted-pages-enabled,
 )
+#import "lib/orientation.typ": resolve-profile
 
 #let profile-name = sys.inputs.at("profile", default: "rmpro")
 #let config-path = sys.inputs.at("config", default: "config/2027.yaml")
+#let orientation = sys.inputs.at("orientation", default: "portrait")
+#assert(orientation in ("portrait", "landscape"), message: "orientation must be 'portrait' or 'landscape' (got '" + str(orientation) + "')")
 #let build-mode = sys.inputs.at("mode", default: "sampler")
 #let single-page-type = sys.inputs.at("page_type", default: "day-weekday")
 
 #let cfg = yaml(config-path)
-#let prof = yaml("profiles/" + profile-name + ".yaml")
+#let prof = resolve-profile(yaml("profiles/" + profile-name + ".yaml"), orientation)
 #let hols = holidays-map(cfg)
 #let year = cfg.year
 #let week-start = cfg.at("week_start", default: "monday")
