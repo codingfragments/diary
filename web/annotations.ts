@@ -1,8 +1,23 @@
 // Graphical Page Annotator: pure coordinate math shared by frontend canvas and LLM prompts.
-// Maps browser canvas pixel coordinates 1:1 into the exact Typst page space (460.8 x 614.4 pt).
+// Maps browser canvas pixel coordinates 1:1 into the exact Typst page space.
+// Orientation-scoped (SETUP.md section 7): portrait sessions use 460.8 x 614.4 pt,
+// landscape sessions use 614.4 x 460.8 pt; coordinates always live in the session's
+// own page space, origin top-left.
 
 export const PAGE_W_PT = 460.8;
 export const PAGE_H_PT = 614.4;
+export const LANDSCAPE_PAGE_W_PT = 614.4;
+export const LANDSCAPE_PAGE_H_PT = 460.8;
+
+export type AnnotationOrientation = "portrait" | "landscape";
+
+// Resolve the effective page dimensions for an orientation (custom profiles may
+// override sizes; the session must always carry its resolved values).
+export function orientationPageDims(orientation: AnnotationOrientation): { w: number; h: number } {
+  return orientation === "landscape"
+    ? { w: LANDSCAPE_PAGE_W_PT, h: LANDSCAPE_PAGE_H_PT }
+    : { w: PAGE_W_PT, h: PAGE_H_PT };
+}
 
 export type AnnotationTool = "box" | "arrow" | "freehand" | "pin";
 
@@ -50,23 +65,26 @@ export interface AnnotationSession {
   version: 1;
   pageType: string;
   profile: string;
+  orientation?: AnnotationOrientation; // omitted legacy sessions normalize to portrait
   pageW_pt: number;
   pageH_pt: number;
   annotations: Annotation[];
 }
 
 // Convert display CSS-pixel coordinates to exact pt page coordinates.
-export function cssToPt(cssX: number, cssY: number, displayW: number, displayH: number): Pt {
+// Page dimensions default to portrait for legacy callers; orientation-scoped
+// callers pass the session's resolved dimensions.
+export function cssToPt(cssX: number, cssY: number, displayW: number, displayH: number, pageW = PAGE_W_PT, pageH = PAGE_H_PT): Pt {
   return {
-    x: (cssX / displayW) * PAGE_W_PT,
-    y: (cssY / displayH) * PAGE_H_PT,
+    x: (cssX / displayW) * pageW,
+    y: (cssY / displayH) * pageH,
   };
 }
 
-export function ptToCss(p: Pt, displayW: number, displayH: number): Pt {
+export function ptToCss(p: Pt, displayW: number, displayH: number, pageW = PAGE_W_PT, pageH = PAGE_H_PT): Pt {
   return {
-    x: (p.x / PAGE_W_PT) * displayW,
-    y: (p.y / PAGE_H_PT) * displayH,
+    x: (p.x / pageW) * displayW,
+    y: (p.y / pageH) * displayH,
   };
 }
 
@@ -81,8 +99,16 @@ export function validateAnnotationSession(raw: unknown): { ok: true; session: An
   if (s.version !== 1) errors.push("version must be 1");
   if (typeof s.pageType !== "string" || !s.pageType) errors.push("pageType must be a non-empty string");
   if (typeof s.profile !== "string" || !s.profile) errors.push("profile must be a non-empty string");
-  if (s.pageW_pt !== PAGE_W_PT || s.pageH_pt !== PAGE_H_PT) {
-    errors.push(`pageW_pt/pageH_pt must be exactly ${PAGE_W_PT}x${PAGE_H_PT}`);
+  // Orientation-scoped geometry (SETUP.md section 7): omitted orientation
+  // normalizes to portrait (legacy sessions); stated orientation must match
+  // the standard dimensions for that orientation.
+  const orientation: AnnotationOrientation = s.orientation === "landscape" ? "landscape" : "portrait";
+  if (s.orientation !== undefined && s.orientation !== "portrait" && s.orientation !== "landscape") {
+    errors.push("orientation must be 'portrait' or 'landscape'");
+  }
+  const dims = orientationPageDims(orientation);
+  if (s.pageW_pt !== dims.w || s.pageH_pt !== dims.h) {
+    errors.push(`pageW_pt/pageH_pt must be exactly ${dims.w}x${dims.h} for ${orientation}`);
   }
   const HEX_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -114,8 +140,8 @@ export function validateAnnotationSession(raw: unknown): { ok: true; session: An
           errors.push(`${label} must have finite numeric x/y`);
           return false;
         }
-        if (p.x < 0 || p.x > PAGE_W_PT || p.y < 0 || p.y > PAGE_H_PT) {
-          errors.push(`${label} outside page bounds 0..${PAGE_W_PT} x 0..${PAGE_H_PT}`);
+        if (p.x < 0 || p.x > dims.w || p.y < 0 || p.y > dims.h) {
+          errors.push(`${label} outside page bounds 0..${dims.w} x 0..${dims.h}`);
           return false;
         }
         return true;
@@ -129,7 +155,7 @@ export function validateAnnotationSession(raw: unknown): { ok: true; session: An
           r.w <= 0 || r.h <= 0
         ) {
           errors.push(`annotations[${i}].rect_pt must have positive finite w/h`);
-        } else if (r.x < 0 || r.y < 0 || r.x + r.w > PAGE_W_PT + 0.01 || r.y + r.h > PAGE_H_PT + 0.01) {
+        } else if (r.x < 0 || r.y < 0 || r.x + r.w > dims.w + 0.01 || r.y + r.h > dims.h + 0.01) {
           errors.push(`annotations[${i}].rect_pt extends outside the page`);
         }
       } else if (a.tool === "arrow") {
@@ -154,15 +180,18 @@ export function validateAnnotationSession(raw: unknown): { ok: true; session: An
   }
 
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, session: s as unknown as AnnotationSession };
+  const normalized = { ...s, orientation } as unknown as AnnotationSession;
+  return { ok: true, session: normalized };
 }
 
 // Render the annotation session as a concise, unambiguous text block for non-vision LLM prompts.
 export function annotationsToPromptText(session: AnnotationSession): string {
   const fmt = (p: Pt) => `(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`;
+  const orientation: AnnotationOrientation = session.orientation === "landscape" ? "landscape" : "portrait";
+  const dims = orientationPageDims(orientation);
   const lines: string[] = [
-    `Annotated page: ${session.pageType} (profile: ${session.profile}).`,
-    `Coordinate space: ${PAGE_W_PT} x ${PAGE_H_PT} pt (matches Typst page size exactly; origin top-left).`,
+    `Annotated page: ${session.pageType} (profile: ${session.profile}, orientation: ${orientation}).`,
+    `Coordinate space: ${dims.w} x ${dims.h} pt (${orientation} page size; origin top-left; coordinates are in THIS orientation's page space only).`,
     `Annotations (${session.annotations.length}):`,
   ];
   for (const a of session.annotations) {

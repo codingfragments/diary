@@ -150,6 +150,24 @@ Remaining L5 follow-up (P1/P2 polish, none block structural parity):
 - [x] Minimum link dimension audit recorded separately from pre-existing portrait exceptions: portrait baseline families documented in the verifier with sources; landscape passes with only the 522 shared-chrome debt reported (down from 1,252)
 - Acceptance: full profile x orientation matrix renders clean (4 profiles x 2 orientations, 569 pages each, ordered identity + parity + physical page counts); frozen portrait guard untouched; the 2 pre-existing web fixture test failures on this machine remain unchanged and unrelated
 
+### L7: Orientation-scoped adjustments
+
+Part 1 (done):
+
+- [x] Annotator orientation-scoped: `web/annotations.ts` resolves per-orientation page dimensions, sessions carry `orientation` (omitted legacy normalizes to portrait), validation and prompt text use the session's own coordinate space; app.js binds the annotator to the rendered orientation (canvas aspect, coordinate conversion, grid and ruler scales, session export)
+- [x] Fixed the P0 URL-init bug from L3 (temporal dead zone on `prevOrientation` in `applyUrlState`: read before its declaration on every browser navigation)
+- [x] Requests record orientation on every creation path (manual, annotation-driven); inbox markdown and persisted JSON include it; landscape requests are rejected at run time with a clear "L7 part 2" message until orientation-scoped execution exists
+- [x] Annotate & Adjust enabled in landscape; Request-LLM-Change button stays portrait-only with an explanatory tooltip until part 2
+
+Part 2 (specified by the astra L7 triage, artifacts saved):
+
+- [ ] Crafted per-orientation modules: `crafted/items/<slug>.typ` + `<slug>.landscape.typ`, orientation-specific version snapshots with logical whole-item versions (sources references, baseVersion, orientation field), registry dispatch by full page dimensions (`f.pw > f.ph`, landscape alias prefix `ls_` to avoid slug collisions), presence-based overlay imports, first-landscape-refine seeding from the portrait source, sibling hash guards
+- [ ] Craft endpoint: initial craft writes both files with dual verification; refine targets one module with prompt contracts for all four modes (initial both, refine, first landscape, grandfathered portrait); craft lock acquired before the first await
+- [ ] Built-in landscape edits with the portrait pixel-identity guard: candidate files verified in the staged workspace BEFORE persistence (portrait before/after rasters must match), covering both separated-home and repo modes; structured target resolver shared with the refine/annotation paths (`.landscape` slug handling, `same-as-workday`)
+- [ ] Customization bundles carry landscape active/history files; historical diffs resolve per-orientation parents and preview orientations
+- [ ] Studio UI: per-orientation version labels, refine modal orientation display, orientation in navigation identity and annotator discard guards
+- [ ] Acceptance tests: version lineage (v1 both, v2 landscape, v3 portrait, rollback, v4), legacy migration, registry dispatch per host frame, craft SSE failure modes, annotation round-trips, built-in guard (landscape edit passes with identical portrait pixels, portrait-touching edit fails durably)
+
 ## Long-Term Roadmap (M1 to M4)
 
 Agreed architectural decisions:

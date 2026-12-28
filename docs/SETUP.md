@@ -230,7 +230,14 @@ The two existing crafted signatures stay: templates use `render(prof, f)`, alter
 
 Studio verification for a craft run compiles the preview page 4 times: (manta, rmpro) x (portrait, landscape), plus the selected profile when it is neither. Crafted items crafted before this contract are grandfathered portrait-only; their landscape export is best effort until refined.
 
-The annotator popup, the general revision prompt and preview coordinate overlays stay portrait-only until their coordinate systems and cache keys are orientation aware; that work is explicitly out of scope until the landscape diary layouts are accepted.
+### Orientation-scoped adjustments (L7, in progress)
+
+Adjustments are scoped to the orientation they are asked for: portrait and landscape are separate coordinate systems and, for crafted items, separate module files.
+
+- Crafted items get per-orientation modules: `crafted/items/<slug>.typ` (portrait) and `crafted/items/<slug>.landscape.typ` (landscape). Initial craft writes both from one design with dual verification; refinement edits and versions only the requested orientation's module (the sibling is hash-guarded). Grandfathered single-file items keep rendering both orientations from the portrait module until their first landscape refinement seeds the landscape module. (Landing in L7 part 2.)
+- Built-in pages keep their single adaptive file. A landscape LLM change edits only the landscape branch of the target renderer, and the flow enforces portrait pixel-identity before/after so a landscape-only request can never alter the portrait diary. (Landing in L7 part 2.)
+- The annotator is orientation-scoped (part 1, done): sessions carry their own orientation and page dimensions, coordinates live in the annotated orientation's page space, and the exported `annotations.json` + prompt state that space explicitly. The Device UI overlay stays portrait-only (it derives from portrait profile dimensions).
+- Requests record their orientation. Landscape requests are saved but not runnable until L7 part 2 delivers the per-orientation modules and the portrait pixel-identity guard; the run endpoint rejects them with that explanation.
 
 ### Acceptance split
 

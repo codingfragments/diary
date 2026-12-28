@@ -928,16 +928,22 @@ function renderPreviewDeviceOverlay() {
 // from portrait profile dimensions, and the annotator + general LLM page-change
 // flows use portrait coordinate contracts. Disable their controls in landscape.
 function updatePortraitOnlyControls() {
+  // L7 (SETUP.md section 7): the annotator is orientation-scoped and works in
+  // landscape. Orientation-scoped LLM page changes require the per-orientation
+  // crafted modules and the portrait pixel-identity guard (L7 part 2), so the
+  // request button stays portrait-only until then.
   const isLandscape = (state.previewOrientationUsed || state.previewOrientation) === "landscape";
   const annBtn = $("#btn-annotate-page");
   const reqBtn = $("#btn-request-this-page");
   if (annBtn) {
-    annBtn.disabled = isLandscape;
-    annBtn.title = isLandscape ? "Annotate & Adjust is portrait-only for now" : "";
+    annBtn.disabled = false;
+    annBtn.title = "";
   }
   if (reqBtn) {
     reqBtn.disabled = isLandscape;
-    reqBtn.title = isLandscape ? "LLM page changes are portrait-only for now" : "";
+    reqBtn.title = isLandscape
+      ? "Orientation-scoped LLM page changes land with the per-orientation modules (L7 part 2); switch to portrait for now"
+      : "";
   }
 }
 
@@ -2367,7 +2373,9 @@ function annComputeBaseFitWidth() {
   if (!stage) return 420;
   const availW = Math.max(200, stage.clientWidth - 28);
   const availH = Math.max(240, stage.clientHeight - 28);
-  return Math.max(180, Math.min(availW, availH * (PT_W / PT_H)));
+  const annW = (ANN.pageW_pt || PT_W);
+  const annH = (ANN.pageH_pt || PT_H);
+  return Math.max(180, Math.min(availW, availH * (annW / annH)));
 }
 
 function setAnnTool(tool, { syncUrl = true } = {}) {
@@ -2431,14 +2439,14 @@ function annSizeOverlayToImage() {
 
 function annCssToPt(cssX, cssY) {
   const r = ANN.baseImgEl.getBoundingClientRect();
-  const x = Math.min(Math.max(cssX / r.width, 0), 1) * PT_W;
-  const y = Math.min(Math.max(cssY / r.height, 0), 1) * PT_H;
+  const x = Math.min(Math.max(cssX / r.width, 0), 1) * (ANN.pageW_pt || PT_W);
+  const y = Math.min(Math.max(cssY / r.height, 0), 1) * (ANN.pageH_pt || PT_H);
   return { x, y };
 }
 
 function annPtToCss(p) {
   const r = ANN.baseImgEl.getBoundingClientRect();
-  return { x: (p.x / PT_W) * r.width, y: (p.y / PT_H) * r.height };
+  return { x: (p.x / (ANN.pageW_pt || PT_W)) * r.width, y: (p.y / (ANN.pageH_pt || PT_H)) * r.height };
 }
 
 function annPushHistory() {
@@ -2476,10 +2484,11 @@ function openAnnotator(opts = {}) {
     showToast("Wait for the live preview to render first", true);
     return false;
   }
-  if ((state.previewOrientationUsed || state.previewOrientation) === "landscape") {
-    showToast("Annotate & Adjust is portrait-only for now; switch the preview back to portrait first", true);
-    return false;
-  }
+  // L7 (SETUP.md section 7): coordinates are orientation-scoped; the annotator
+  // binds to the page dimensions of the orientation that was actually rendered.
+  ANN.annOrientation = (state.previewOrientationUsed || state.previewOrientation) === "landscape" ? "landscape" : "portrait";
+  ANN.pageW_pt = ANN.annOrientation === "landscape" ? 614.4 : 460.8;
+  ANN.pageH_pt = ANN.annOrientation === "landscape" ? 460.8 : 614.4;
   ANN.previewUrl = state.previewObjectUrl;
   ANN.annPageType = state.previewPageType || state.selectedPage;
   ANN.annProfile = state.previewProfileUsed || state.previewProfile;
@@ -2563,7 +2572,7 @@ function updateAnnGridOverlay() {
   const r = ANN.baseImgEl.getBoundingClientRect();
   const w = r.width;
   const h = r.height;
-  const mmPx = (w / PT_W) * 28.3465; // 10 mm in pt = 28.3465
+  const mmPx = (w / (ANN.pageW_pt || PT_W)) * 28.3465; // 10 mm in pt = 28.3465
   let inner = "";
   // 10 mm grid
   for (let x = mmPx; x < w; x += mmPx) {
@@ -2573,7 +2582,7 @@ function updateAnnGridOverlay() {
     inner += `<line x1="0" y1="${y.toFixed(1)}" x2="${w}" y2="${y.toFixed(1)}" stroke="#9bb8fa" stroke-width="0.5" stroke-dasharray="3,4" opacity="0.5"/>`;
   }
   // pt ruler: iterate integer 10-pt tick indices; every 5th (50 pt) is major with a label
-  const ptPx = w / PT_W;
+  const ptPx = w / (ANN.pageW_pt || PT_W);
   const rulerCol = "#7d94d0";
   const nMinorX = Math.floor(PT_W / 10);
   const nMinorY = Math.floor(PT_H / 10);
@@ -2900,8 +2909,9 @@ async function saveAnnotations(opts = {}) {
       version: 1,
       pageType: ANN.annPageType,
       profile: ANN.annProfile,
-      pageW_pt: PT_W,
-      pageH_pt: PT_H,
+      orientation: ANN.annOrientation || "portrait",
+      pageW_pt: ANN.pageW_pt || PT_W,
+      pageH_pt: ANN.pageH_pt || PT_H,
       annotations: ANN.marks.map((m, i) => ({
         id: m.tool === "pin" ? `pin-${m.pinNum}` : `${m.tool}-${i + 1}`,
         tool: m.tool,
@@ -4681,7 +4691,7 @@ function wireBundleModal() {
 
 function openPageChangeModal({ historyMode = "push" } = {}) {
   if ((state.previewOrientationUsed || state.previewOrientation) === "landscape") {
-    showToast("LLM page changes are portrait-only for now; switch the preview back to portrait first", true);
+    showToast("Orientation-scoped LLM page changes land with the per-orientation modules (L7 part 2); switch to portrait for now", true);
     return;
   }
   const pageId = state.previewPageType || state.selectedPage || DEFAULT_PAGE;
@@ -5376,7 +5386,7 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     const prevPage = state.selectedPage;
     const prevProfile = state.previewProfile;
     const prevBare = state.tplPreviewBare;
-    const prevOrientationDeclared = prevOrientation;
+    const prevOrientation = state.previewOrientation;
 
     const targetProfile =
       parsed.profile && (state.profileList || []).some((p) => p.name === parsed.profile)
@@ -5400,7 +5410,6 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     const devUiCb = $("#opt-preview-device-ui");
     if (devUiCb) devUiCb.checked = state.previewDeviceUi;
 
-    const prevOrientation = state.previewOrientation;
     state.previewOrientation = parsed.orientation === "landscape" ? "landscape" : "portrait";
     const orientCb = $("#opt-preview-landscape");
     if (orientCb) orientCb.checked = state.previewOrientation === "landscape";
@@ -5499,7 +5508,7 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     // 9. Render live preview when needed (and await before opening annotator or live-preview lightbox)
     const needsLivePreviewForModal =
       parsed.modal === "annotator" || (parsed.modal === "lightbox" && !parsed.req);
-    const orientationChanged = prevOrientationDeclared !== state.previewOrientation;
+    const orientationChanged = prevOrientation !== state.previewOrientation;
     const previewChanged =
       prevPage !== state.selectedPage || prevProfile !== state.previewProfile || orientationChanged || configChanged;
     const previewMatchesNow =

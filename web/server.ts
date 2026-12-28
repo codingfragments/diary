@@ -192,6 +192,12 @@ export interface PageRequest {
   title: string;
   prompt: string;
   profile: string;
+  // Orientation the request targets (SETUP.md section 7). Omitted legacy
+  // requests normalize to portrait. Orientation-scoped LLM changes (landscape
+  // adjustments that never touch the other orientation) require the
+  // per-orientation crafted modules and the portrait pixel-identity guard
+  // (L7 part 2); until then landscape requests are rejected at creation.
+  orientation?: "portrait" | "landscape";
   status: "draft" | "saved" | "running" | "preview_ready" | "applied" | "reverted" | "failed" | "cancelled";
   savedPath: string | null;
   beforePreviewUrl: string | null;
@@ -607,6 +613,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       `- **Kind:** ${item.kind}`,
       `- **Target Page:** \`${item.targetPage}\`${pageMeta ? ` (\`${pageMeta.file}\`)` : ""}`,
       `- **Profile:** ${item.profile}`,
+      `- **Orientation:** ${item.orientation === "landscape" ? "landscape" : "portrait"}`,
       `- **Created:** ${item.createdAt}`,
       `- **Repo:** \`${repoRoot}\``,
       "",
@@ -1921,6 +1928,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           title: `Annotated: ${session.pageType}`,
           prompt: promptText,
           profile: session.profile,
+          orientation: session.orientation ?? "portrait",
           status: cli.llmEnabled ? "draft" : "saved",
           savedPath: null,
           beforePreviewUrl: null,
@@ -3238,7 +3246,10 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const prompt = String(body.prompt ?? "").trim();
         const rawProf = String(body.profile ?? "rmpro").trim();
         const profile = (await isKnownProfile(rawProf)) ? rawProf : "rmpro";
-
+        const orientationRaw = body.orientation === undefined ? "portrait" : String(body.orientation);
+        if (orientationRaw !== "portrait" && orientationRaw !== "landscape") {
+          return jsonRes({ error: "Invalid orientation: must be 'portrait' or 'landscape'" }, 400);
+        }
         if (!title || !prompt) {
           return jsonRes({ error: "title and prompt are required" }, 400);
         }
@@ -3263,6 +3274,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             title: title.slice(0, 120),
             prompt: prompt.slice(0, 4000),
             profile,
+            orientation: orientationRaw as "portrait" | "landscape",
             status: cli.llmEnabled ? "draft" : "saved",
             savedPath: null,
             beforePreviewUrl: null,
@@ -3281,6 +3293,24 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
       if (req.method === "POST" && runMatch) {
         const reqId = runMatch[1]!;
         if (!SAFE_ID_RE.test(reqId)) return jsonRes({ error: "Invalid request id" }, 400);
+        // Orientation-scoped LLM changes (L7 part 2) are not runnable yet; this
+        // validation runs before the LLM-enabled gate so the message is stable.
+        {
+          const target = await withStoreLock(requestsPath, async () => {
+            const list = await readJsonStore<PageRequest[]>(requestsPath, []);
+            const found = list.find((r) => r.id === reqId);
+            return found ? found.orientation ?? "portrait" : null;
+          });
+          if (target === "landscape") {
+            return jsonRes(
+              {
+                error:
+                  "Landscape requests are saved but cannot run yet: orientation-scoped changes need the per-orientation crafted modules and the portrait pixel-identity guard (L7 part 2). Run it as a portrait request for now.",
+              },
+              400,
+            );
+          }
+        }
         if (!cli.llmEnabled) {
           return jsonRes(
             {

@@ -1191,6 +1191,89 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(txt).toContain("Add 2 habit rows here");
   });
 
+  test("L7 orientation-scoped annotation sessions (SETUP.md section 7)", () => {
+    // Landscape session with landscape dimensions validates and reports its own coordinate space
+    const ls = {
+      version: 1,
+      pageType: "day-weekday",
+      profile: "rmpro",
+      orientation: "landscape",
+      pageW_pt: 614.4,
+      pageH_pt: 460.8,
+      annotations: [
+        { id: "box-1", tool: "box", rect_pt: { x: 60, y: 150, w: 480, h: 200 }, color: "#d0021b", comment: "wider landscape rail" },
+      ],
+    };
+    const lsChk = validateAnnotationSession(ls);
+    expect(lsChk.ok).toBe(true);
+    if (lsChk.ok) expect(lsChk.session.orientation).toBe("landscape");
+    const lsTxt = annotationsToPromptText(ls as any);
+    expect(lsTxt).toContain("orientation: landscape");
+    expect(lsTxt).toContain("614.4 x 460.8 pt");
+    expect(lsTxt).toContain("THIS orientation's page space");
+
+    // Landscape y beyond the shorter page height is rejected
+    const lsBad = structuredClone(ls);
+    lsBad.annotations.push({ id: "pin-9", tool: "pin", at_pt: { x: 300, y: 500 }, color: "#d0021b", comment: "" });
+    expect(validateAnnotationSession(lsBad).ok).toBe(false);
+
+    // Portrait dims on a landscape session are rejected
+    const mismatch = structuredClone(ls);
+    mismatch.pageW_pt = 460.8;
+    mismatch.pageH_pt = 614.4;
+    expect(validateAnnotationSession(mismatch).ok).toBe(false);
+
+    // Invalid orientation value is rejected
+    const badOrientation = structuredClone(ls);
+    (badOrientation as any).orientation = "diagonal";
+    expect(validateAnnotationSession(badOrientation).ok).toBe(false);
+
+    // Legacy sessions without orientation still normalize to portrait
+    const legacy = structuredClone(ls);
+    delete (legacy as any).orientation;
+    legacy.pageW_pt = 460.8;
+    legacy.pageH_pt = 614.4;
+    legacy.annotations = [
+      { id: "box-1", tool: "box", rect_pt: { x: 42, y: 150, w: 180, h: 200 }, color: "#d0021b", comment: "portrait-sized box" },
+    ];
+    const legacyChk = validateAnnotationSession(legacy);
+    expect(legacyChk.ok).toBe(true);
+    if (legacyChk.ok) expect(legacyChk.session.orientation).toBe("portrait");
+
+    // cssToPt with explicit landscape dims maps into landscape page space
+    const lp = cssToPt(307.2, 230.4, 614.4, 460.8, 614.4, 460.8);
+    expect(lp.x).toBeCloseTo(307.2, 5);
+    expect(lp.y).toBeCloseTo(230.4, 5);
+  });
+
+  test("L7 requests record orientation; landscape requests are rejected at run time until L7 part 2", async () => {
+    const badOrientation = await fetch(`${baseUrl}/api/requests`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "change", targetPage: "day-weekday", title: "X", prompt: "test prompt", profile: "rmpro", orientation: "diagonal" }),
+    });
+    expect(badOrientation.status).toBe(400);
+
+    const created = await fetch(`${baseUrl}/api/requests`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "change", targetPage: "day-weekday", title: "Landscape tweak", prompt: "widen the notes rail", profile: "rmpro", orientation: "landscape" }),
+    });
+    expect(created.status).toBe(201);
+    const createdBody = (await created.json()) as any;
+    expect(createdBody.request.orientation).toBe("landscape");
+
+    // Saved landscape requests cannot run until the per-orientation modules + portrait guard land
+    const runRes = await fetch(`${baseUrl}/api/requests/${createdBody.request.id}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(runRes.status).toBe(400);
+    const runBody = (await runRes.json()) as any;
+    expect(String(runBody.error)).toContain("L7 part 2");
+  });
+
   test("POST /api/annotations saves session, composite PNG, inbox copy, and a ready-to-run request", async () => {
     const session = {
       version: 1,
