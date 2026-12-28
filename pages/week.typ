@@ -164,11 +164,20 @@
     }
 
     let gap = 8pt
-    let cwid = (body-w - gap) / 2
+    let top-box-h = calc.max(76pt, 22pt + (habit-rows - 1) * 14pt + 12pt)
+    let top-margin = body-top - p-pt(prof.zones_pt.header_bottom)
+    let footer-rule-y = p-pt(prof.zones_pt.footer_top) - 4pt
+    let gtop = eff-body-top + top-box-h + gap
+    let gbot = footer-rule-y - top-margin
+    // Landscape (SETUP.md section 7): cards in 3 x 2, NEXT WEEK as a full-height
+    // rail in the fourth column. Portrait keeps 2 x 3 cards + full-width rail row.
+    let ls = body-w > (body-bot - body-top)
+    let rail-w = if ls { 140pt } else { 0pt }
+    let cols = if ls { 3 } else { 2 }
+    let cwid = if ls { (body-w - rail-w - 3 * gap) / 3 } else { (body-w - gap) / 2 }
     let intent-w = cwid
     let habit-x = ml + cwid + gap
     let habit-w = cwid
-    let top-box-h = calc.max(76pt, 22pt + (habit-rows - 1) * 14pt + 12pt)
 
     place(top + left, dx: ml, dy: eff-body-top,
       rect(width: intent-w, height: top-box-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
@@ -181,15 +190,12 @@
     )
     habit-tracker-block(prof, habit-x + 9pt, eff-body-top + 7pt, habit-w - 18pt, rows: habit-rows, days: habit-days, week-start: ws)
 
-    let top-margin = body-top - p-pt(prof.zones_pt.header_bottom)
-    let footer-rule-y = p-pt(prof.zones_pt.footer_top) - 4pt
-    let gtop = eff-body-top + top-box-h + gap
-    let gbot = footer-rule-y - top-margin
-    let ch = (gbot - gtop - 3 * gap) / 4
+    let rows-n = if ls { 2 } else { 3 }
+    let ch = (gbot - gtop - (rows-n - 1) * gap) / rows-n
 
     for k in range(6) {
-      let r = calc.quo(k, 2)
-      let col = calc.rem(k, 2)
+      let r = calc.quo(k, cols)
+      let col = calc.rem(k, cols)
       let cx = ml + col * (cwid + gap)
       let cy = gtop + r * (ch + gap)
 
@@ -239,7 +245,14 @@
         place(top + left, dx: cx + half-w, dy: cy + 5pt,
           line(start: (0pt, 0pt), end: (0pt, 12pt), stroke: p-pt(prof.strokes_pt.hairline) + p-col(prof, "faint"))
         )
-        for (idx, day-i) in (5, 6).enumerate() {
+        // Weekend card days selected by weekday (Sat/Sun), preserving the
+        // configured week order; index fallback keeps legacy Monday behavior.
+        let we-idx = ()
+        for (i, dd) in week.days.enumerate() {
+          if dd.weekday() >= 6 { we-idx.push(i) }
+        }
+        if we-idx.len() < 2 { we-idx = (5, 6) }
+        for (idx, day-i) in we-idx.enumerate() {
           let d = week.days.at(day-i)
           let in-year = d.year() == year
           let dlbl = if in-year { lbl-day(d) } else { none }
@@ -277,12 +290,15 @@
       }
     }
 
-    let nwy = gtop + 3 * (ch + gap)
-    place(top + left, dx: ml, dy: nwy,
-      rect(width: body-w, height: ch, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+    let nw-x = if ls { ml + 3 * (cwid + gap) + gap } else { ml }
+    let nwy = if ls { gtop } else { gtop + 3 * (ch + gap) }
+    let nw-w = if ls { rail-w } else { body-w }
+    let nw-h = if ls { gbot - gtop } else { ch }
+    place(top + left, dx: nw-x, dy: nwy,
+      rect(width: nw-w, height: nw-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
     )
     let nw-hdr = box(
-      width: body-w,
+      width: nw-w,
       height: 22pt,
       inset: (x: 9pt),
       align(horizon, grid(
@@ -292,8 +308,8 @@
         if next-week-lbl != none { sans(prof, size: 10pt, color: "line")[›] } else { [] },
       ))
     )
-    place(top + left, dx: ml, dy: nwy, safe-link(next-week-lbl, available, nw-hdr))
-    place(top + left, dx: ml + 9pt, dy: nwy + 23pt, dot-grid-box(prof, body-w - 18pt, ch - 29pt))
+    place(top + left, dx: nw-x, dy: nwy, safe-link(next-week-lbl, available, nw-hdr))
+    place(top + left, dx: nw-x + 9pt, dy: nwy + 23pt, dot-grid-box(prof, nw-w - 18pt, nw-h - 29pt))
   } else {
   // ---------- BODY TOP: INTENTIONS + HABITS (from config/2027.yaml) ----------
   let tmpl = cfg.templates.week
@@ -310,11 +326,19 @@
   }
 
   let gap = 8pt
-  let cwid = (body-w - gap) / 2
+  let top-box-h = calc.max(76pt, 22pt + (habit-rows - 1) * 14pt + 12pt)
+  let top-margin-cl = body-top - p-pt(prof.zones_pt.header_bottom)
+  let footer-rule-y-cl = p-pt(prof.zones_pt.footer_top) - 4pt
+  let gtop-cl = eff-body-top + top-box-h + gap
+  let gbot-cl = footer-rule-y-cl - top-margin-cl
+  // Landscape (SETUP.md section 7): day cards in 4 x 2 instead of 2 x 4.
+  let ls-cl = body-w > (body-bot - body-top)
+  let cols-cl = if ls-cl { 4 } else { 2 }
+  let rows-cl = if ls-cl { 2 } else { 4 }
+  let cwid = (body-w - (cols-cl - 1) * gap) / cols-cl
   let intent-w = cwid
   let habit-x = ml + cwid + gap
   let habit-w = cwid
-  let top-box-h = calc.max(76pt, 22pt + (habit-rows - 1) * 14pt + 12pt)
 
   place(top + left, dx: ml, dy: eff-body-top,
     rect(width: intent-w, height: top-box-h, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
@@ -327,16 +351,14 @@
   )
   habit-tracker-block(prof, habit-x + 9pt, eff-body-top + 7pt, habit-w - 18pt, rows: habit-rows, days: habit-days, week-start: ws)
 
-  // ---------- BODY MAIN: 2 x 4 DAY CARD GRID ----------
-  let top-margin = body-top - p-pt(prof.zones_pt.header_bottom)
-  let footer-rule-y = p-pt(prof.zones_pt.footer_top) - 4pt
-  let gtop = eff-body-top + top-box-h + gap
-  let gbot = footer-rule-y - top-margin
-  let ch = (gbot - gtop - 3 * gap) / 4
+  // ---------- BODY MAIN: DAY CARD GRID (portrait 2 x 4, landscape 4 x 2) ----------
+  let gtop = gtop-cl
+  let gbot = gbot-cl
+  let ch = (gbot - gtop - (rows-cl - 1) * gap) / rows-cl
 
   for k in range(8) {
-    let r = calc.quo(k, 2)
-    let col = calc.rem(k, 2)
+    let r = calc.quo(k, cols-cl)
+    let col = calc.rem(k, cols-cl)
     let cx = ml + col * (cwid + gap)
     let cy = gtop + r * (ch + gap)
 

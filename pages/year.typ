@@ -89,9 +89,15 @@
 
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
-  // ---------- BODY: 3 x 4 GRID OF 12 MINI MONTHS ----------
-  let cols = 3
-  let rows-cnt = 4
+  // ---------- BODY: 3 x 4 GRID OF 12 MINI MONTHS (landscape: 4 x 3) ----------
+  // Landscape interaction exception (SETUP.md section 7): 365 day targets plus
+  // 53 week targets at the 20 pt minimum cannot fit the landscape body area, so
+  // the landscape Year index links MONTH cards (20 pt minimum) while keeping the
+  // dates visible; days stay reachable in three taps via their Month page.
+  let ls-y = body-w > body-h
+  let link-days = not ls-y
+  let cols = if ls-y { 4 } else { 3 }
+  let rows-cnt = if ls-y { 3 } else { 4 }
   let cgap = 12pt
   let rgap = 9pt
   let card-w = (body-w - (cols - 1) * cgap) / cols
@@ -99,7 +105,7 @@
 
   let wk-col-w = 18pt
   let day-col-w = (card-w - wk-col-w) / 7
-  let hdr-h = 13pt
+  let hdr-h = if ls-y { 20pt } else { 13pt }
   let wd-h = 9pt
   let row-h = (card-h - hdr-h - wd-h - 2pt) / 6
 
@@ -147,8 +153,8 @@
 
       place(top + left, dx: cx, dy: ry,
         stack(dir: ltr,
-          // Tappable week number
-          safe-link(wlbl, available,
+          // Tappable week number (portrait only: landscape Year links months)
+          safe-link(if link-days { wlbl } else { none }, available,
             box(width: wk-col-w, height: row-h, align(left + horizon,
               text(
                 font: prof.fonts.mono,
@@ -166,7 +172,7 @@
             } else {
               let has-hol = holidays-by-date.at(iso-date(d), default: ()).len() > 0
               let dcol = if has-hol { "accent" } else if is-weekend-col(di, week-start: ws) { "mid" } else { "ink" }
-              safe-link(lbl-day(d), available,
+              safe-link(if link-days { lbl-day(d) } else { none }, available,
                 box(width: day-col-w, height: row-h, align(center + horizon,
                   text(
                     font: prof.fonts.sans,
