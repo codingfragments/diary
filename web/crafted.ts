@@ -518,6 +518,8 @@ export async function deleteCraftedItem(craftedDir: string, slug: string): Promi
 
 // Build a focused, self-contained Typst authoring prompt for the embedded LLM.
 // The LLM ONLY edits `crafted/items/<slug>.typ` and never needs to touch planner.typ or built-in pages.
+// Dual-orientation contract (SETUP.md section 7): the prompt states both page sizes
+// for both crafted signatures and requires one adaptive render function.
 export function buildCraftLlmPrompt(opts: {
   item: {
     slug: string;
@@ -534,46 +536,73 @@ export function buildCraftLlmPrompt(opts: {
   useReferenceLayout?: boolean;
   previewPageId: string;
   profile: string;
+  configName?: string;
 }): string {
   const { item, userPrompt, isRefine, useReferenceLayout, previewPageId, profile } = opts;
+  const configName = opts.configName || "2027";
   const targetFile = craftedItemRelPath(item.slug);
   const refFile = referenceFileForCraft(item.kind, item.slot, item.cadence);
   const isTemplate = item.kind === "page" && item.cadence === "template";
+
+  const dualOrientationInvariants = [
+    "- One render function must produce an intentional layout in BOTH portrait and landscape. Do not create separate orientation-specific files or change the function signature.",
+    "- Standard page sizes are 460.8 x 614.4 pt (portrait, 3:4) and 614.4 x 460.8 pt (landscape, 4:3). These are reference sizes, not layout constants. Always use the supplied page and frame dimensions.",
+    "- Branch on the supplied frame dimensions. Adapt columns, rows, spacing, label widths and detail to the available width and height. Do not rotate or uniformly scale a portrait layout.",
+    "- Never hardcode portrait-only coordinates, page heights, body heights, bottom edges or fixed row counts that can overflow a shorter frame.",
+    "- Keep all ink strictly inside the supplied body bounds in both orientations. Keep tap targets at least 20 pt (7 mm), avoid overlapping labels, and respect the host navigation and footer areas.",
+    "- Preserve the same logical page content and semantic link targets in both orientations. Render exactly one page of content.",
+  ];
+
+  const ctxFields =
+    item.slot === "week"
+      ? ", week (has .iso_year, .iso_week, .days array of 7 datetimes), owner_month, week_start, weekday_shorts, prev_week_lbl, next_week_lbl, holidays"
+      : item.slot === "month"
+        ? ", month, month_name, week_start, rows (2D array of datetimes), holidays, month_holidays"
+        : item.slot === "workday" || item.slot === "weekend"
+          ? ", date, month, day, weekday, holidays"
+          : item.slot === "toc"
+            ? ", title, kicker, items (array of (badge, title, meta, dest, accent)), all_items, page_num, total_pages"
+            : item.cadence === "quarterly"
+              ? ", slug, title, subtitle, quarter (1..4)"
+              : item.cadence === "monthly"
+                ? ", slug, title, subtitle, month (1..12), month_name"
+                : item.cadence === "weekly"
+                  ? ", slug, title, subtitle, week, owner_month"
+                  : ", slug, title, subtitle (year only where the host provides it)";
 
   const contractLines = isTemplate
     ? [
         `Export EXACTLY one Typst function in \`${targetFile}\`:`,
         `  #let render(prof, f) = { ... }`,
-        `- \`f\` is a frame dict: (pw, ph, ml, mr, w, top, bot, h).`,
-        `- The host ALREADY renders page-anchor and header nav (when headerless: false) or pure canvas (when headerless: true).`,
-        `- Do NOT call page-anchor, top-nav, or page-footer! Render all body content strictly inside x in [f.ml .. f.ml + f.w] and y in [f.top .. f.bot].`,
-        `- Import helpers from \`../../lib/components.typ\` (p-pt, p-mm, p-col, sans, mono, hrule, vrule, section-label, lined-block, task-list-block, priorities-block, dot-grid-box, dot-notes-block, habit-tracker-block).`,
+        "- f is a frame dictionary containing pw, ph, ml, mr, w, top, bot and h. These dimensions are Typst lengths.",
+        "- f.pw x f.ph is the full page size: normally 460.8 x 614.4 pt in portrait or 614.4 x 460.8 pt in landscape. f.w x f.h is the actual available drawing frame.",
+        "- Use let wide = f.w > f.h to select the landscape arrangement. Derive column widths from f.w and row counts, spacing and detail from f.h. Check the last element against f.bot.",
+        "- The same function must work in all three host frames: standalone headerless export, diary Templates section, and a section item below its header. The drawing frame changes even when the full page size is unchanged.",
+        "- Render strictly inside x in [f.ml .. f.ml + f.w] and y in [f.top .. f.bot].",
+        "- The host ALREADY renders page-anchor and header nav (when headerless: false) or pure canvas (when headerless: true). Do NOT call page-anchor, top-nav, or page-footer.",
+        "- Import helpers from \`../../lib/components.typ\` (p-pt, p-mm, p-col, sans, mono, hrule, vrule, section-label, lined-block, task-list-block, priorities-block, dot-grid-box, dot-notes-block, habit-tracker-block).",
       ]
     : [
         `Export EXACTLY one Typst function in \`${targetFile}\`:`,
         `  #let render(prof, cfg, ctx) = { ... }`,
-        `- The host ALREADY renders page-anchor, top-nav, page header, reciprocal nav pills, and page-footer.`,
-        `- Do NOT call page-anchor, top-nav, or page-footer! Render all body content strictly inside x in [ctx.ml .. ctx.ml + ctx.body_w] and y in [ctx.body_top .. ctx.body_bot].`,
-        `- \`ctx\` provides: ml, mr, pw, ph, body_top, body_bot, body_w, body_h, year, available${
-          item.slot === "week"
-            ? ", week (has .iso_year, .iso_week, .days array of 7 datetimes), owner_month, week_start, weekday_shorts, prev_week_lbl, next_week_lbl, holidays"
-            : item.slot === "month"
-              ? ", month, month_name, week_start, rows (2D array of datetimes), holidays, month_holidays"
-              : item.slot === "workday" || item.slot === "weekend"
-                ? ", date, month, day, weekday, holidays"
-                : item.slot === "toc"
-                  ? ", title, kicker, items (array of (badge, title, meta, dest, accent)), all_items, page_num, total_pages"
-                  : item.cadence === "quarterly"
-                  ? ", slug, title, subtitle, quarter (1..4)"
-                  : item.cadence === "monthly"
-                    ? ", slug, title, subtitle, month (1..12), month_name"
-                    : item.cadence === "weekly"
-                      ? ", slug, title, subtitle, week, owner_month"
-                      : ", slug, title, subtitle"
-        }.`,
-        `- Import helpers from \`../../lib/components.typ\`, \`../../lib/calendar.typ\`, and \`../../lib/nav.typ\` (note two \`../..\` because file lives in \`crafted/items/\`).`,
-        `- Any internal link you add MUST use \`safe-link(dest, ctx.available, ...)\` with semantic labels from \`../../lib/nav.typ\` and tap targets >= 20 pt tall.`,
+        "- ctx supplies pw, ph, ml, mr, body_top, body_bot, body_w, body_h and available, plus the context fields for this page or alternative. Geometry values are Typst lengths.",
+        "- ctx.pw x ctx.ph is the full page size: normally 460.8 x 614.4 pt in portrait or 614.4 x 460.8 pt in landscape.",
+        "- Use let wide = ctx.pw > ctx.ph to select the landscape arrangement. Derive the actual layout from ctx.body_w and ctx.body_h. Body bounds vary by page type and host.",
+        "- Use ctx.body_top as the starting y coordinate and ctx.body_bot as the final limit. Adapt rows, columns and spacing so the last element fits, including labels and strokes.",
+        "- Render strictly inside x in [ctx.ml .. ctx.ml + ctx.body_w] and y in [ctx.body_top .. ctx.body_bot].",
+        "- The host ALREADY renders page-anchor, top-nav, page header, reciprocal nav pills, and page-footer. Do NOT call page-anchor, top-nav, or page-footer.",
+        `- ctx also provides the context fields for this item:${ctxFields}.`,
+        "- Import helpers from \`../../lib/components.typ\`, \`../../lib/calendar.typ\`, and \`../../lib/nav.typ\` (note two \`../..\` because file lives in \`crafted/items/\`).",
+        "- Any internal link MUST use \`safe-link(dest, ctx.available, ...)\` with semantic labels from \`../../lib/nav.typ\` and tap targets at least 20 pt tall.",
       ];
+
+  const verifyProfiles = [...new Set(["manta", "rmpro", profile])];
+  const verifyCommands = verifyProfiles
+    .flatMap((p) => [
+      `  typst compile --font-path assets/fonts --input profile=${p} --input config=config/${configName}.yaml --input mode=page --input page_type=${previewPageId} --input orientation=portrait planner.typ /tmp/craft-check.pdf`,
+      `  typst compile --font-path assets/fonts --input profile=${p} --input config=config/${configName}.yaml --input mode=page --input page_type=${previewPageId} --input orientation=landscape planner.typ /tmp/craft-check.pdf`,
+    ])
+    .join("\n");
 
   const lines = [
     "You are the embedded Diary 2027 Typst page designer.",
@@ -589,22 +618,23 @@ export function buildCraftLlmPrompt(opts: {
     "",
     "Strict design & safety invariants:",
     "- ONLY create or edit `" + targetFile + "`. Do NOT modify `planner.typ`, `pages/*.typ`, `lib/*.typ`, `config/*.yaml`, or `crafted/registry.typ`.",
-    "- Page size is 460.8 x 614.4 pt (portrait 3:4). Must look crisp and clean on BOTH Supernote Manta (grayscale) and reMarkable Paper Pro (subtle color accent via p-col(prof, \"accent\")).",
+    ...dualOrientationInvariants,
+    "- Must look crisp and clean on BOTH Supernote Manta (grayscale) and reMarkable Paper Pro (subtle color accent via p-col(prof, \"accent\")) in BOTH orientations.",
     "- Fonts: Poppins (via sans(...)) and Noto Sans Mono (via mono(...)) ONLY. Never hardcode Inter, Roboto, or Arial.",
-    "- Colors: ALWAYS use p-col(prof, \"ink\" | \"mid\" | \"line\" | \"faint\" | \"accent\" | \"dot\" | \"base\") — never hardcode raw RGB colors except ultra-subtle shading if needed.",
-    "- Keep all ink strictly inside the provided body bounds; keep tap targets >= 20 pt (7 mm) and avoid overlapping labels.",
-    "- Use Typst `place(top + left, dx: ..., dy: ...)` layout style matching the existing planner pages so content never overflows onto a second page!",
+    "- Colors: ALWAYS use p-col(prof, \"ink\" | \"mid\" | \"line\" | \"faint\" | \"accent\" | \"dot\" | \"base\"); never hardcode raw RGB colors except ultra-subtle shading if needed.",
+    "- Use Typst `place(top + left, dx: ..., dy: ...)` layout style matching the existing planner pages so content never overflows onto a second page in EITHER orientation.",
     "",
     "Module contract:",
     ...contractLines,
     "",
     useReferenceLayout
-      ? `Reference idiom: inspect \`${refFile}\` and \`lib/components.typ\` first to match the planner's visual language, typography hierarchy, and spacing.`
-      : `Tip: inspect \`lib/components.typ\` (and optionally \`${refFile}\`) for reusable block helpers and visual style.`,
+      ? `Reference idiom: inspect \`${refFile}\` and \`lib/components.typ\` first to match the planner's visual language, typography hierarchy, and spacing (note how built-in renderers branch on the frame for landscape).`
+      : `Tip: inspect \`lib/components.typ\` (and optionally \`${refFile}\`) for reusable block helpers and visual style; note how built-in renderers branch on the frame for landscape.`,
     "",
-    `After writing \`${targetFile}\`, verify it compiles cleanly on BOTH profiles with:`,
-    `  typst compile --font-path assets/fonts --input profile=${profile} --input mode=page --input page_type=${previewPageId} planner.typ /tmp/craft-check.pdf`,
-    "Do NOT render PNGs yourself (Diary Studio compiles and renders previews automatically). Summarize your design concisely.",
+    `After writing \`${targetFile}\`, if shell commands are available, verify the exact preview page in BOTH orientations with:`,
+    verifyCommands,
+    "If your compile tool only supports sampler mode, do not claim that it verified the preview page or both orientations. Diary Studio independently runs the mandatory verification matrix (profiles x orientations) and blocks saving on any failure.",
+    "Do NOT render PNGs yourself (Diary Studio compiles and renders previews automatically). Summarize the design and explain how it adapts between portrait and landscape.",
     "",
     `User design brief (${isRefine ? "refinement" : "initial craft"}):`,
     userPrompt,

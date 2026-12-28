@@ -21,6 +21,7 @@ import { SPA_TAB_ROUTES, createApp } from "./server.ts";
 import { readZipArchive } from "./bundle.ts";
 import { buildStudioUrl, parseStudioUrl, STUDIO_TABS } from "./public/url-state.js";
 import {
+  buildCraftLlmPrompt,
   buildCraftedValidationContext,
   deleteCraftedItem,
   generateCraftedRegistryTyp,
@@ -285,6 +286,38 @@ describe("config-utils & normalization", () => {
       },
     };
     expect(validateProfile(lsValidZones).ok).toBe(true);
+
+    // Dual-orientation craft prompt contract (SETUP.md section 7)
+    const tplPrompt = buildCraftLlmPrompt({
+      item: { slug: "focus-board", kind: "page", cadence: "template", title: "Focus Board", pillLabel: "Focus", description: "" },
+      userPrompt: "design it",
+      isRefine: false,
+      useReferenceLayout: true,
+      previewPageId: "tpl:focus-board",
+      profile: "rmpro",
+      configName: "2027",
+    });
+    expect(tplPrompt).toContain("460.8 x 614.4 pt (portrait, 3:4)");
+    expect(tplPrompt).toContain("614.4 x 460.8 pt (landscape, 4:3)");
+    expect(tplPrompt).toContain("f.w > f.h");
+    expect(tplPrompt).toContain("orientation=portrait");
+    expect(tplPrompt).toContain("orientation=landscape");
+    expect(tplPrompt).toContain("config=config/2027.yaml");
+    expect(tplPrompt).toContain("both orientations");
+    expect(tplPrompt).not.toContain("(portrait 3:4). Must look crisp");
+
+    const altPrompt = buildCraftLlmPrompt({
+      item: { slug: "wide-week", kind: "alternative", slot: "week", title: "Wide Week", pillLabel: "Wide", description: "" },
+      userPrompt: "design it",
+      isRefine: false,
+      previewPageId: "week-alt:wide-week",
+      profile: "nomad",
+    });
+    expect(altPrompt).toContain("ctx.pw > ctx.ph");
+    expect(altPrompt).toContain("orientation=portrait");
+    expect(altPrompt).toContain("orientation=landscape");
+    expect(altPrompt).toContain("profile=nomad");
+    expect(altPrompt).toContain("nomad");
 
     const strHour = structuredClone(cfg);
     strHour.templates.day_weekday.left.find((b: any) => b.type === "schedule").start_hour = "7";
@@ -2199,6 +2232,26 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
         expect([bytes[0], bytes[1], bytes[2], bytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
       }
 
+      // Landscape preview (SETUP.md section 7): invalid orientation rejected, landscape renders 614.4 x 460.8 pt
+      const invalidOrientation = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "rmpro", pageType: "tpl:kanban", orientation: "both" }),
+      });
+      expect(invalidOrientation.status).toBe(400);
+
+      const lRes = await fetch(`${u}/api/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile: "rmpro", pageType: "tpl:kanban", orientation: "landscape" }),
+      });
+      expect(lRes.status).toBe(200);
+      const lBytes = new Uint8Array(await lRes.arrayBuffer());
+      expect([lBytes[0], lBytes[1], lBytes[2], lBytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+      const ldv = new DataView(lBytes.buffer, lBytes.byteOffset, lBytes.byteLength);
+      expect(ldv.getUint32(16, false)).toBe(1195); // 614.4 pt at 140 dpi
+      expect(ldv.getUint32(20, false)).toBe(896); // 460.8 pt at 140 dpi
+
       // Build dual-profile sampler and run scripts/verify_pdf.py safe-zone & tap-target audit!
       const bRes = await fetch(`${u}/api/build`, {
         method: "POST",
@@ -2913,6 +2966,14 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
     const k1 = computePreviewCacheKey({ cacheVersion: "v1", profileName: "rmpro", pageType: "tpl-bare:kanban", config: cfg1 });
     const k2 = computePreviewCacheKey({ cacheVersion: "v1", profileName: "rmpro", pageType: "tpl-bare:kanban", config: cfg2 });
     expect(k1).toBe(k2);
+
+    // Orientation participates in preview cache keys (SETUP.md section 7):
+    // omitted orientation equals explicit portrait; landscape differs
+    const pDefault = computePreviewCacheKey({ cacheVersion: "v1", profileName: "rmpro", pageType: "tpl-bare:kanban", config: cfg1 });
+    const pExplicit = computePreviewCacheKey({ cacheVersion: "v1", profileName: "rmpro", pageType: "tpl-bare:kanban", config: cfg1, orientation: "portrait" });
+    const pLandscape = computePreviewCacheKey({ cacheVersion: "v1", profileName: "rmpro", pageType: "tpl-bare:kanban", config: cfg1, orientation: "landscape" });
+    expect(pDefault).toBe(pExplicit);
+    expect(pLandscape).not.toBe(pDefault);
 
     // Singleflight: 5 simultaneous requests invoke renderFn only ONCE
     const cache = new PreviewCache({ maxEntries: 64, maxBytes: 16 * 1024 * 1024, diskDir: null });

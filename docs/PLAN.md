@@ -104,11 +104,11 @@ One PR per sub-phase, each stacked on the previous, none merged until the stack 
 
 ### L3: LLM Studio dual-orientation craft
 
-- [ ] `buildCraftLlmPrompt` states both frame sizes and the branch-on-frame rule for both signatures (`render(prof, f)` and `render(prof, cfg, ctx)`)
-- [ ] Craft flow verification: 4 mandatory compiles (manta, rmpro) x (portrait, landscape) plus the selected profile when different; failure blocks save
-- [ ] Orientation aware preview page ids and preview cache keys for crafted items
-- [ ] Annotator popup, general revision prompt and coordinate overlays stay portrait-only (documented scope)
-- Acceptance: craft and refine runs verified in both orientations; existing portrait craft behavior unchanged
+- [x] `buildCraftLlmPrompt` states both frame sizes and the branch-on-frame rule for both signatures (`render(prof, f)` branches on `f.w > f.h`, `render(prof, cfg, ctx)` on `ctx.pw > ctx.ph`); self-verification commands cover both orientations and the mandatory profiles with the active configuration; runner-aware wording (sampler-only tools must not claim orientation verification)
+- [x] Craft flow verification: mandatory matrix of (manta, rmpro, selected profile) x (portrait, landscape) compiles inside the overlay; failure blocks save; Before/After snapshots and live preview render in the selected orientation with `-landscape` suffixed snapshot names and orientation-aware historical diff resolution
+- [x] Orientation-aware preview requests and cache keys, preserving semantic page IDs: `/api/preview` and `renderSinglePagePng` accept `orientation` (default portrait, invalid values rejected with 400), `computePreviewCacheKey` includes orientation, Studio gets a Landscape toggle (state, URL round-trip, Back/Forward correctness) and craft/refine payloads carry the selected orientation
+- [x] Annotator popup, general revision prompt and coordinate overlays stay portrait-only, now with explicit UI guards: annotator and Request-LLM-Change buttons disable in landscape (including URL-driven entry), Device UI overlay hidden in landscape
+- Acceptance: prompt contract unit tests, cache key orientation tests, preview API tests (invalid orientation 400, landscape IHDR 1195 x 896 at 140 dpi) pass; live studio check: portrait 896 x 1195, landscape 1195 x 896; the 2 pre-existing fixture integration failures are unchanged
 
 ### L4: Exports and orientation packaging
 
