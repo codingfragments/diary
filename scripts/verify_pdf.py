@@ -27,6 +27,14 @@ SAFE_RULES = {
         "min_y_pdf": 29.5,    # Unified 30 pt bottom clearance
         "top_right_corner_pt": 42.5,  # Paper Pro top-right 15x15 mm close (x) button
     },
+    "ipad": {
+        # Mirrors rmpro: same margins/zones; GoodNotes tool rail is a translucent
+        # overlay that hides in full-screen mode, so rmpro clearances are safe.
+        "min_x": 42.0,
+        "max_x": PAGE_W - 20.0,
+        "min_y_pdf": 29.5,
+        "top_right_corner_pt": 42.5,
+    },
 }
 
 LINK_RE = re.compile(rb"/Subtype\s*/Link.*?/Rect\s*\[\s*([0-9.\-]+)\s+([0-9.\-]+)\s+([0-9.\-]+)\s+([0-9.\-]+)\s*\]", re.S)
@@ -103,16 +111,20 @@ def check_pdf(pdf_path: Path, profile: str, manifest_path: Path) -> list[str]:
 def main() -> int:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("out")
     all_errors: list[str] = []
-    for prof in ("manta", "rmpro"):
+    for prof in ("manta", "rmpro", "ipad"):
         pdf = out_dir / f"planner-2027-{prof}.pdf"
         man = out_dir / f"manifest-{prof}.json"
         all_errors.extend(check_pdf(pdf, prof, man))
 
     # Cross-profile manifest parity
-    m_manta = json.loads((out_dir / "manifest-manta.json").read_text(encoding="utf-8"))
-    m_rmpro = json.loads((out_dir / "manifest-rmpro.json").read_text(encoding="utf-8"))
-    if m_manta != m_rmpro:
+    manifests = {
+        prof: json.loads((out_dir / f"manifest-{prof}.json").read_text(encoding="utf-8"))
+        for prof in ("manta", "rmpro", "ipad")
+    }
+    if manifests["manta"] != manifests["rmpro"]:
         all_errors.append("Manifest mismatch between manta and rmpro!")
+    if manifests["manta"] != manifests["ipad"]:
+        all_errors.append("Manifest mismatch between manta and ipad!")
 
     if all_errors:
         print("PDF VERIFICATION FAILED:", file=sys.stderr)

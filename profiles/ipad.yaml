@@ -1,0 +1,58 @@
+# iPad Pro profile for GoodNotes (12.9" or 13" iPad Pro, 2064 x 2752 or 2048 x 2732 px, 264 PPI, sRGB color)
+# Screen aspect is exactly 3:4, so the shared 460.8 x 614.4 pt page fills the display
+# edge-to-edge with no letterboxing. Geometry mirrors rmpro; GoodNotes toolbars are
+# translucent overlays that hide in full-screen mode, so rmpro clearances are safe.
+# Not yet calibrated with on-device photos: baseline taken from rmpro.
+
+name: ipad
+device: iPad Pro (GoodNotes)
+color: true
+
+page:
+  width_pt: 460.8
+  height_pt: 614.4
+
+margins_pt:
+  top: 14.0
+  bottom: 30.0        # Unified footer zone matching Manta and Paper Pro
+  left: 42.5          # Mirrors rmpro; clears GoodNotes docked left tool rail + 3 mm buffer
+  right: 24.0         # Mirrors rmpro; GoodNotes top bar is a translucent overlay
+
+nav_inset_pt:
+  left: 42.5          # Mirrors rmpro
+  right: 42.5         # Mirrors rmpro (no close button on GoodNotes, kept for layout parity)
+
+zones_pt:
+  nav_top: 14.0
+  nav_bottom: 34.0
+  header_top: 50.0
+  header_bottom: 130.0
+  body_top: 140.0
+  body_bottom: 564.0
+  footer_top: 570.0
+  footer_bottom: 584.0
+
+colors:
+  base: "#ffffff"
+  ink: "#1f2330"
+  mid: "#6c6f85"
+  line: "#8c90a4"
+  faint: "#b8bcc8"    # rmpro baseline; backlit sRGB panel renders hairlines more crisply than e-ink
+  accent: "#1e66f5"   # Catppuccin Latte blue, same accent as Paper Pro for cross-device consistency
+  dot: "#a8aebd"
+
+strokes_pt:
+  hairline: 0.5       # rmpro baseline; safe until calibrated on device
+  rule: 0.6
+  heavy: 1.1
+  dot_radius: 0.65
+
+grid:
+  dot_spacing_mm: 5.0
+  min_tap_mm: 7.0
+  tap_gap_mm: 3.0
+  hour_height_mm: 10.0  # Verified comfortable on all devices
+
+fonts:
+  sans: Poppins
+  mono: Noto Sans Mono
