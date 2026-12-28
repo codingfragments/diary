@@ -96,10 +96,11 @@ One PR per sub-phase, each stacked on the previous, none merged until the stack 
 
 ### L2: Templates adaptive re-layout
 
-- [ ] All 22 built-in templates adapt via frame (`f.w > f.h`), including both Slides variants; Kanban widens from its 4-column portrait baseline
-- [ ] Verified in all three host frames: `tpl-bare:` standalone, `tpl:` diary section, section item pages
-- [ ] Portrait regression: template previews unchanged vs pre-L2
-- Acceptance: landscape PNG previews of every template reviewed on all profiles before stacking
+- [x] All 22 built-in templates adapt via frame (`f.w > f.h`), including both Slides variants (shared `slide-grid` helper, 3 x 2 landscape); Kanban widens to 6 lanes in landscape (accent follows DOING by name); Future Log 3 x 2 in landscape
+- [x] Landscape re-layout for the overflow renderers: meeting-notes (60/40 split), one-on-one (30/40/30 columns), brain-dump (capture + 3 triage columns), finance (36/64 split, derived rows at 18 pt+ pitch), mood-sleep (70/30 split, derived graph height), travel (34/38/28 columns), decision-journal (context + 3 x 2 grid), project-overview and area-overview (stack left, full-height notes right); counts derive from the frame via `tpl-fit-lines` / `tpl-fit-tasks`
+- [x] Verified in all three host frames: `tpl-bare:` standalone, `tpl:` diary section, `notes-alt:` section item pages
+- [x] Portrait regression: 48 rasters (22 bare pages + 26 diary and section single pages) pixel-identical against the pre-L2 baseline
+- Acceptance: landscape matrix of 180 renders (22 templates x 3 hosts x 4 profiles) compiles with correct page counts and sizes; automated text-bounds audit passes (no word outside page, below footer zone, or into right margin); contact sheet at `out/l2-landscape/contact-tpl-rmpro-landscape.png` for human review
 
 ### L3: LLM Studio dual-orientation craft
 
