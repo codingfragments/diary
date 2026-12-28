@@ -224,6 +224,68 @@ describe("config-utils & normalization", () => {
     nullZone.zones_pt.body_top = null;
     expect(validateProfile(nullZone).ok).toBe(false);
 
+    // Landscape override block (SETUP.md section 7): absent, partial, valid, malformed
+    const lsProf = structuredClone(prof) as any;
+    if (lsProf.landscape) {
+      expect(validateProfile(lsProf).ok).toBe(true); // full valid block (fixture rmpro carries one)
+    }
+
+    const lsAbsent = structuredClone(prof) as any;
+    delete lsAbsent.landscape;
+    expect(validateProfile(lsAbsent).ok).toBe(true); // absent block falls back
+
+    const lsPartial = structuredClone(lsAbsent) as any;
+    lsPartial.landscape = { margins_pt: { left: 42.5 } }; // partial nested block
+    expect(validateProfile(lsPartial).ok).toBe(true);
+
+    const lsBadKey = structuredClone(lsAbsent) as any;
+    lsBadKey.landscape = { colors: { ink: "#000000" } };
+    expect(validateProfile(lsBadKey).ok).toBe(false);
+
+    const lsNotObject = structuredClone(lsAbsent) as any;
+    lsNotObject.landscape = "none";
+    expect(validateProfile(lsNotObject).ok).toBe(false);
+
+    const lsStrZone = structuredClone(lsAbsent) as any;
+    lsStrZone.landscape = { zones_pt: { body_bottom: "410.4" } };
+    expect(validateProfile(lsStrZone).ok).toBe(false);
+
+    const lsBadMargin = structuredClone(lsAbsent) as any;
+    lsBadMargin.landscape = { margins_pt: { left: 140 } };
+    expect(validateProfile(lsBadMargin).ok).toBe(false);
+
+    // Full block with disordered zones (footer above body) must fail
+    const lsDisordered = structuredClone(lsAbsent) as any;
+    lsDisordered.landscape = {
+      zones_pt: {
+        nav_top: 14,
+        nav_bottom: 34,
+        header_top: 50,
+        header_bottom: 130,
+        body_top: 140,
+        body_bottom: 100,
+        footer_top: 416.4,
+        footer_bottom: 430.4,
+      },
+    };
+    expect(validateProfile(lsDisordered).ok).toBe(false);
+
+    // Valid landscape zone set matching the translated defaults must pass
+    const lsValidZones = structuredClone(lsAbsent) as any;
+    lsValidZones.landscape = {
+      zones_pt: {
+        nav_top: 14,
+        nav_bottom: 34,
+        header_top: 50,
+        header_bottom: 130,
+        body_top: 140,
+        body_bottom: 410.4,
+        footer_top: 416.4,
+        footer_bottom: 430.4,
+      },
+    };
+    expect(validateProfile(lsValidZones).ok).toBe(true);
+
     const strHour = structuredClone(cfg);
     strHour.templates.day_weekday.left.find((b: any) => b.type === "schedule").start_hour = "7";
     expect(validateConfig(strHour).ok).toBe(false);

@@ -53,6 +53,27 @@ grid:
   tap_gap_mm: 3.0
   hour_height_mm: 10.0  # Verified comfortable on all devices
 
+# Landscape orientation (SETUP.md section 7). Provisional values, NOT yet
+# calibrated on device; mirrors rmpro. Remove only after a landscape calibration pass.
+landscape:
+  margins_pt:
+    top: 14.0
+    bottom: 30.0
+    left: 42.5
+    right: 24.0
+  nav_inset_pt:
+    left: 42.5
+    right: 42.5
+  zones_pt:
+    nav_top: 14.0
+    nav_bottom: 34.0
+    header_top: 50.0
+    header_bottom: 130.0
+    body_top: 140.0
+    body_bottom: 410.4
+    footer_top: 416.4
+    footer_bottom: 430.4
+
 fonts:
   sans: Poppins
   mono: Noto Sans Mono

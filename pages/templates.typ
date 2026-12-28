@@ -51,16 +51,17 @@
   none
 }
 
-// Pure geometry for template pages:
-//   - Diary section (headerless: false): top-nav ONLY (y = 14..34 pt), body y = 48..582 pt, left margin ml
-//   - Standalone export (headerless: true): NO header nav, NO footer, body y = 20..594 pt, balanced margins
+// Pure geometry for template pages, derived from the resolved profile so it is
+// orientation independent (SETUP.md section 7):
+//   - Diary section (headerless: false): top-nav ONLY, body from nav_bottom + 14 to footer_bottom - 2
+//   - Standalone export (headerless: true): NO header nav, NO footer, body y = 20..ph - 20 pt, balanced margins
 #let tpl-geom(prof, headerless: false) = {
   let pw = p-pt(prof.page.width_pt)
   let ph = p-pt(prof.page.height_pt)
   let ml = if headerless { 24pt } else { p-pt(prof.margins_pt.left) }
   let mr = p-pt(prof.margins_pt.right)
-  let top-y = if headerless { 20pt } else { 48pt }
-  let bot-y = if headerless { ph - 20pt } else { 582pt }
+  let top-y = if headerless { 20pt } else { p-pt(prof.zones_pt.nav_bottom + 14) }
+  let bot-y = if headerless { ph - 20pt } else { p-pt(prof.zones_pt.footer_bottom - 2) }
   (pw: pw, ph: ph, ml: ml, mr: mr, w: pw - ml - mr, top: top-y, bot: bot-y, h: bot-y - top-y)
 }
 

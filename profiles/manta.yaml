@@ -50,6 +50,10 @@ grid:
   tap_gap_mm: 3.0
   hour_height_mm: 10.0  # Verified comfortable on all devices
 
+# Landscape orientation: no `landscape:` block on purpose. The documented initial
+# values for Manta (SETUP.md section 7) equal the built-in fallback: portrait
+# margins (40/24) and nav insets (40/24) kept, bottom zones translated.
+
 fonts:
   sans: Poppins
   mono: Noto Sans Mono
