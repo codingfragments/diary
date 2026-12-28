@@ -35,3 +35,6 @@ jobs:
 
       - name: Run full 2027 build & safe-zone PDF verification
         run: just build
+
+      - name: Run landscape full build, manifest identity & landscape PDF verification
+        run: just build-landscape

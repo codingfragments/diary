@@ -142,11 +142,13 @@ Remaining L5 follow-up (P1/P2 polish, none block structural parity):
 
 ### L6: Checks and final verification
 
-- [ ] `scripts/verify_pdf.py` parameterized by orientation (page size, safe zones, filenames) plus Nomad coverage
-- [ ] `just check` extended with landscape sampler/templates compile, links check, parity
-- [ ] Parity fixtures: 7 pinned sections, unpinned section, 24/25 section entries, 30/31 templates, weekday notes on, Sunday week start, crafted pages
-- [ ] Minimum link dimension audit recorded separately from pre-existing portrait exceptions
-- Acceptance: full profile x orientation matrix renders clean; frozen portrait guard untouched
+- [x] `scripts/verify_pdf.py` parameterized by orientation (`verify_pdf.py <out> [portrait|landscape]`): swapped page bounds per orientation, Nomad coverage in both, extraction-parity guard (link declarations vs extracted rects), and a minimum tap-dimension audit (20 x 20 pt) against the measured shipped portrait baseline (19 families, counts enforced for the 569-page shipped config); landscape fails on unknown families and month-tab regressions and reports the 522 shared-chrome rects as explicitly inherited debt; the provisional-geometry caveat prints on landscape runs
+- [x] Landscape P0 tap fixes found by the audit: month-habits staggered day headers now true 20 x 20 pt boxes (previously 14.5 x 20) with the header band corrected to 42 pt; month-gratitude landscape reflows to four columns x eight days (day links 28 x 33.8 pt instead of 28 x 16.9)
+- [x] `just check` extended: all four portrait sampler profiles (Nomad added), `landscape-sampler-verify` (4 profiles: compile, identity vs portrait sampler, links, page counts), `landscape-templates-check` (4 profiles: 22 pages at 614.4 x 460.8), `parity-fixtures`; sampler cleanup globs narrowed so portrait runs no longer delete landscape previews
+- [x] `just build` covers Nomad; `just build-landscape` covers all four profiles, checks identity against a freshly evaluated same-config portrait reference (frozen-manifest check retained for the shipped config only) and runs the landscape verifier; new `just verify-landscape`; CI runs `just build-landscape` after `just build`
+- [x] Parity fixtures (`scripts/parity-fixtures.ts` + `just parity-fixtures`): ten boundary fixtures through the Typst overlay (six/seven pinned, unpinned, 24/25 section entries, 30/31 templates via crafted overlay, weekday notes Monday, Sunday start, crafted cadence coverage with hub), each asserting ordered portrait == landscape identity, uniqueness, 1..N, expected counts, header partitioning and structural placement; all 10 pass
+- [x] Minimum link dimension audit recorded separately from pre-existing portrait exceptions: portrait baseline families documented in the verifier with sources; landscape passes with only the 522 shared-chrome debt reported (down from 1,252)
+- Acceptance: full profile x orientation matrix renders clean (4 profiles x 2 orientations, 569 pages each, ordered identity + parity + physical page counts); frozen portrait guard untouched; the 2 pre-existing web fixture test failures on this machine remain unchanged and unrelated
 
 ## Long-Term Roadmap (M1 to M4)
 
