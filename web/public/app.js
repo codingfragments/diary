@@ -928,11 +928,9 @@ function renderPreviewDeviceOverlay() {
 // from portrait profile dimensions, and the annotator + general LLM page-change
 // flows use portrait coordinate contracts. Disable their controls in landscape.
 function updatePortraitOnlyControls() {
-  // L7 (SETUP.md section 7): the annotator is orientation-scoped and works in
-  // landscape. Orientation-scoped LLM page changes require the per-orientation
-  // crafted modules and the portrait pixel-identity guard (L7 part 2), so the
-  // request button stays portrait-only until then.
-  const isLandscape = (state.previewOrientationUsed || state.previewOrientation) === "landscape";
+  // L7 (SETUP.md section 7): the annotator and LLM page changes are both
+  // orientation-scoped and work in landscape (the portrait pixel-identity
+  // guard protects built-in targets; crafted targets use module hash guards).
   const annBtn = $("#btn-annotate-page");
   const reqBtn = $("#btn-request-this-page");
   if (annBtn) {
@@ -940,10 +938,8 @@ function updatePortraitOnlyControls() {
     annBtn.title = "";
   }
   if (reqBtn) {
-    reqBtn.disabled = isLandscape;
-    reqBtn.title = isLandscape
-      ? "Orientation-scoped LLM page changes land with the per-orientation modules (L7 part 2); switch to portrait for now"
-      : "";
+    reqBtn.disabled = false;
+    reqBtn.title = "";
   }
 }
 
@@ -4690,10 +4686,6 @@ function wireBundleModal() {
 }
 
 function openPageChangeModal({ historyMode = "push" } = {}) {
-  if ((state.previewOrientationUsed || state.previewOrientation) === "landscape") {
-    showToast("Orientation-scoped LLM page changes land with the per-orientation modules (L7 part 2); switch to portrait for now", true);
-    return;
-  }
   const pageId = state.previewPageType || state.selectedPage || DEFAULT_PAGE;
   const profileId = state.previewProfileUsed || state.previewProfile || getDefaultProfileName();
   const profObj = (state.profileList || []).find((p) => p.name === profileId);

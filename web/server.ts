@@ -838,6 +838,84 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     return false;
   }
 
+  // L7 part 3 (SETUP.md section 7): render pages/samplers directly from a given
+  // workspace directory (candidate overlay or repo root) for the portrait
+  // pixel-identity guard. Deterministic Typst renders make byte-identical PNGs
+  // the proof that portrait pixels did not change.
+  async function renderPagePngFromDir(
+    dir: string,
+    profile: string,
+    pageType: string,
+    configArg: string,
+    fontFlags: string[],
+    orientation: "portrait" | "landscape" = "portrait",
+  ): Promise<{ ok: true; pngBytes: Uint8Array } | { ok: false; error: string }> {
+    const token = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const pdfOut = path.join(tmpDir, `guard-${token}.pdf`);
+    const pngPrefix = path.join(tmpDir, `guard-${token}`);
+    try {
+      const comp = await runCmd(
+        [
+          "typst", "compile", ...fontFlags,
+          "--input", `profile=${profile}`,
+          "--input", `config=${configArg}`,
+          "--input", "mode=page",
+          "--input", `page_type=${pageType}`,
+          "--input", `orientation=${orientation}`,
+          "planner.typ", pdfOut,
+        ],
+        dir, 60_000,
+      );
+      if (comp.exitCode !== 0) return { ok: false, error: comp.stderr || comp.stdout || "Typst compile failed" };
+      const ppm = await runCmd(["pdftoppm", "-r", "140", "-singlefile", "-png", pdfOut, pngPrefix], dir, 30_000);
+      if (ppm.exitCode !== 0) return { ok: false, error: ppm.stderr || "pdftoppm failed" };
+      return { ok: true, pngBytes: new Uint8Array(await readFile(`${pngPrefix}.png`)) };
+    } finally {
+      await rm(pdfOut, { force: true }).catch(() => undefined);
+      await rm(`${pngPrefix}.png`, { force: true }).catch(() => undefined);
+    }
+  }
+
+  async function renderSamplerPngsFromDir(
+    dir: string,
+    profile: string,
+    configArg: string,
+    fontFlags: string[],
+  ): Promise<{ ok: true; pages: Uint8Array[] } | { ok: false; error: string }> {
+    const token = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+    const pdfOut = path.join(tmpDir, `guards-${token}.pdf`);
+    const pngDir = path.join(tmpDir, `guards-${token}`);
+    try {
+      const comp = await runCmd(
+        [
+          "typst", "compile", ...fontFlags,
+          "--input", `profile=${profile}`,
+          "--input", `config=${configArg}`,
+          "--input", "mode=sampler",
+          "--input", "orientation=portrait",
+          "planner.typ", pdfOut,
+        ],
+        dir, 120_000,
+      );
+      if (comp.exitCode !== 0) return { ok: false, error: comp.stderr || comp.stdout || "Typst sampler compile failed" };
+      await mkdir(pngDir, { recursive: true });
+      const ppm = await runCmd(["pdftoppm", "-r", "100", "-png", pdfOut, path.join(pngDir, "p")], dir, 60_000);
+      if (ppm.exitCode !== 0) return { ok: false, error: ppm.stderr || "pdftoppm failed" };
+      const files = (await readdir(pngDir)).filter((f) => f.endsWith(".png")).sort((a, b) =>
+        Number.parseInt(a.replace(/\D+/g, ""), 10) - Number.parseInt(b.replace(/\D+/g, ""), 10));
+      const pages: Uint8Array[] = [];
+      for (const f of files) pages.push(new Uint8Array(await readFile(path.join(pngDir, f))));
+      if (pages.length === 0) return { ok: false, error: "sampler rendered 0 pages" };
+      return { ok: true, pages };
+    } finally {
+      await rm(pdfOut, { force: true }).catch(() => undefined);
+      await rm(pngDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  const pngBytesEqual = (a: Uint8Array, b: Uint8Array): boolean =>
+    a.length === b.length && a.every((v, i) => v === b[i]);
+
   async function renderSinglePagePng(
     profile: string,
     pageType: string,
@@ -3403,16 +3481,18 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         // Orientation-scoped LLM changes (L7 part 2) are not runnable yet; this
         // validation runs before the LLM-enabled gate so the message is stable.
         {
-          const target = await withStoreLock(requestsPath, async () => {
+          const targetPair = await withStoreLock(requestsPath, async () => {
             const list = await readJsonStore<PageRequest[]>(requestsPath, []);
             const found = list.find((r) => r.id === reqId);
-            return found ? found.orientation ?? "portrait" : null;
+            return found ? { orientation: found.orientation ?? "portrait", kind: found.kind } : null;
           });
-          if (target === "landscape") {
+          const target = targetPair?.orientation ?? null;
+          const targetKind = targetPair?.kind ?? null;
+          if (target === "landscape" && targetKind === "new_page") {
             return jsonRes(
               {
                 error:
-                  "Landscape requests are saved but cannot run yet: orientation-scoped changes need the per-orientation crafted modules and the portrait pixel-identity guard (L7 part 2). Run it as a portrait request for now.",
+                  "Landscape new-page requests are not supported yet (orientation-scoped creation needs a design decision); refine an existing page in landscape instead.",
               },
               400,
             );
@@ -3495,12 +3575,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               }
               preBackedUp = true;
 
+              const requestOrientation: "portrait" | "landscape" = currentReq.orientation === "landscape" ? "landscape" : "portrait";
+              const craftedTargetRe = /^(crafted:|tpl:|tpl-bare:|week-alt:|month-alt:|workday-alt:|weekend-alt:|notes-alt:|toc-alt:)/;
+              const isCraftedTarget = craftedTargetRe.test(currentReq.targetPage);
               let beforePreviewUrl = currentReq.beforePreviewUrl;
               const cfgBefore = await loadConfig();
               const { manifest: craftedManifestBefore, ctx: craftedCtxBefore } = await getCraftedContext();
               if (!beforePreviewUrl && currentReq.kind === "change" && isValidPageType(currentReq.targetPage, cfgBefore, craftedCtxBefore)) {
                 emitRunEvent(run, { type: "progress", pct: 15, stage: "Rendering Before preview..." });
-                const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage);
+                const beforePng = await renderSinglePagePng(currentReq.profile, currentReq.targetPage, undefined, undefined, requestOrientation);
                 if (beforePng.ok) {
                   const beforeName = `${currentReq.id}-before.png`;
                   await writeFile(path.join(previewsDir, beforeName), beforePng.pngBytes);
@@ -3508,24 +3591,59 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 }
               }
 
+              // L7 (SETUP.md section 7): portrait pixel-identity baselines for landscape
+              // requests on BUILT-IN targets. Crafted targets use module hash guards instead.
+              let guardPortraitBaseline: Uint8Array | null = null;
+              let guardSamplerBaseline: Uint8Array[] | null = null;
+              const guardFontFlags = await typstFontFlags();
+              const activeNameForGuard = cli.hosted ? "2027" : await resolveActiveConfigName();
+              if (requestOrientation === "landscape" && currentReq.kind === "change" && !isCraftedTarget) {
+                emitRunEvent(run, { type: "progress", pct: 17, stage: "Capturing portrait baseline for pixel-identity guard..." });
+                const guardConfigArg = `config/${activeNameForGuard}.yaml`;
+                const baselinePage = await renderPagePngFromDir(
+                  dataPaths.isRepoDataDir ? repoRoot : repoRoot, // repo root holds the pristine built-ins in both modes
+                  currentReq.profile,
+                  currentReq.targetPage,
+                  guardConfigArg,
+                  guardFontFlags,
+                  "portrait",
+                );
+                const baselineSampler = await renderSamplerPngsFromDir(repoRoot, currentReq.profile, guardConfigArg, guardFontFlags);
+                if (!baselinePage.ok || !baselineSampler.ok) {
+                  throw new Error(`Cannot establish portrait baseline for the pixel-identity guard: ${baselinePage.ok ? baselineSampler.error : baselinePage.error}`.slice(0, 400));
+                }
+                guardPortraitBaseline = baselinePage.pngBytes;
+                guardSamplerBaseline = baselineSampler.pages;
+              }
+
               const targetHint = resolveTargetFileHint(currentReq.targetPage, cfgBefore, craftedManifestBefore);
               const isAnnotationRequest = currentReq.id.startsWith("req-ann-") || currentReq.prompt.includes("Annotated page:");
               const scopedPrompt = [
                 "You are editing the Diary 2027 Typst planner inside this workspace.",
                 "Strict invariants from AGENTS.md and docs/SETUP.md:",
-                "- Page size is 460.8 x 614.4 pt (portrait 3:4). Identical page order across manta and rmpro profiles.",
+                requestOrientation === "portrait"
+                  ? "- Page size is 460.8 x 614.4 pt (portrait 3:4). Identical page order across manta and rmpro profiles."
+                  : "- THIS REQUEST IS LANDSCAPE-SCOPED (SETUP.md section 7): page size 614.4 x 460.8 pt (landscape). Landscape zones: nav 14-34 pt, body 140-410.4 pt, footer 416.4-430.4 pt.",
+                requestOrientation === "landscape"
+                  ? (isCraftedTarget
+                      ? "- Edit ONLY the landscape module of the crafted item (crafted/items/<slug>.landscape.typ); the portrait module is read-only and must remain byte-identical."
+                      : "- Edit ONLY the landscape branch of the target renderer (the `if body-w > body-h` / `f.w > f.h` blocks in pages/*.typ). Every portrait code path must remain byte-identical; a pixel-identity verification enforces this and blocks the change otherwise.")
+                  : "",
                 "- Fonts: Poppins and Noto Sans Mono only. Never Inter, Roboto, or Arial.",
                 "- Tap targets >= 20 pt (7 mm); keep left 40-42.5 pt, top-right 15x15 mm, and bottom 30 pt clear of tap targets.",
                 "- Links must always use semantic Typst labels from lib/nav.typ or lib/adaptive.typ, never page numbers.",
                 "- Do NOT run git commit, git push, or modify web/ files. Only edit Typst templates (pages/, lib/, crafted/items/, profiles/, planner.typ, config/2027.yaml).",
-                "- Do NOT render PNG previews yourself (Diary Studio compiles and renders Before/After PNGs automatically after you finish). Only verify `typst compile --font-path assets/fonts --input profile=rmpro --input mode=sampler planner.typ /tmp/llm-check.pdf` once and summarize concisely.",
+                requestOrientation === "portrait"
+                  ? "- Do NOT render PNG previews yourself (Diary Studio compiles and renders Before/After PNGs automatically after you finish). Only verify `typst compile --font-path assets/fonts --input profile=rmpro --input mode=sampler planner.typ /tmp/llm-check.pdf` once and summarize concisely."
+                  : "- Do NOT render PNG previews yourself. Only verify `typst compile --font-path assets/fonts --input profile=rmpro --input config=config/" + activeNameForGuard + ".yaml --input mode=page --input page_type=" + currentReq.targetPage + " --input orientation=landscape planner.typ /tmp/llm-check.pdf` once and summarize concisely.",
                 "",
                 `Request kind: ${currentReq.kind}`,
                 `Target page: ${currentReq.targetPage} (${targetHint})`,
+                `Orientation: ${requestOrientation}`,
                 `Title: ${currentReq.title}`,
                 `User instruction (iteration ${currentReq.iterations.length + 1}):`,
                 iterPrompt,
-              ].join("\n");
+              ].filter((x) => x !== "").join("\n");
 
               const snapshotTypFiles = async (rootDir: string): Promise<Map<string, string>> => {
                 const map = new Map<string, string>();
@@ -3579,6 +3697,24 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                     run.abortController.signal,
                   );
 
+                  // L7 portrait pixel-identity guard (BUILT-IN landscape requests): verify
+                  // the candidate workspace BEFORE any persistence. Portrait target page
+                  // and the whole portrait sampler must be byte-identical to the baseline.
+                  if (llmRes.exitCode === 0 && !llmRes.aborted && requestOrientation === "landscape" && currentReq.kind === "change" && !isCraftedTarget) {
+                    emitRunEvent(run, { type: "progress", pct: 76, stage: "Verifying portrait pixel-identity (guard)..." });
+                    await mkdir(path.join(wsRoot, "config"), { recursive: true });
+                    await writeFile(path.join(wsRoot, "config", "__guard.yaml"), Bun.YAML.stringify(cfgBefore, null, 2), "utf8");
+                    const candPage = await renderPagePngFromDir(wsRoot, currentReq.profile, currentReq.targetPage, "config/__guard.yaml", guardFontFlags, "portrait");
+                    const candSampler = await renderSamplerPngsFromDir(wsRoot, currentReq.profile, "config/__guard.yaml", guardFontFlags);
+                    if (!candPage.ok || !pngBytesEqual(candPage.ok ? candPage.pngBytes : new Uint8Array(), guardPortraitBaseline!)) {
+                      throw new Error("Portrait pixel-identity guard violated: the target page's PORTRAIT rendering changed during a landscape request. Only the landscape branch may change.");
+                    }
+                    if (!candSampler.ok || candSampler.pages.length !== guardSamplerBaseline!.length || candSampler.pages.some((pg, i) => !pngBytesEqual(pg, guardSamplerBaseline![i]!))) {
+                      throw new Error("Portrait pixel-identity guard violated: a portrait sampler page changed during a landscape request. Only landscape branches may change.");
+                    }
+                    emitRunEvent(run, { type: "log", line: "Portrait pixel-identity guard: PASS (target page + full sampler identical)" });
+                  }
+
                   // Diff POST-run workspace against PRE-run snapshot so every edited template OR crafted item is saved!
                   if (llmRes.exitCode === 0 && !llmRes.aborted) {
                     emitRunEvent(run, { type: "progress", pct: 78, stage: "Saving versioned changes & computing Typst diff..." });
@@ -3593,7 +3729,16 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                       if (diffRec) diffFiles.push(diffRec);
 
                       if (rel.startsWith("crafted/items/") && rel.endsWith(".typ")) {
-                        const slug = rel.slice("crafted/items/".length, -4);
+                        // L7: per-orientation modules. A .landscape.typ change persists as a
+                        // landscape-only operation; landscape requests may never touch the
+                        // portrait module (hash-checked against the pre-run snapshot).
+                        const isLs = rel.endsWith(".landscape.typ");
+                        const slug = isLs
+                          ? rel.slice("crafted/items/".length, -".landscape.typ".length)
+                          : rel.slice("crafted/items/".length, -4);
+                        if (requestOrientation === "landscape" && !isLs) {
+                          throw new Error(`Orientation guard violated: a landscape request modified the portrait module ${rel}`);
+                        }
                         const craftedItem = craftedManifestBefore.items.find((it) => it.slug === slug);
                         if (craftedItem) {
                           const prevVer = craftedItem.activeVersion;
@@ -3609,10 +3754,15 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                               pillLabel: craftedItem.pillLabel,
                               description: craftedItem.description,
                             },
-                            postContent,
+                            isLs ? { landscape: postContent } : { portrait: postContent },
                             iterPrompt,
                             currentReq.title,
                             currentReq.id,
+                            {
+                              orientation: isLs ? "landscape" : "portrait",
+                              baseVersion: prevVer,
+                              previewOrientation: requestOrientation,
+                            },
                           );
                           overlayChanges.push({
                             kind: "crafted",
@@ -3681,6 +3831,48 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   run.abortController.signal,
                 );
                 const postRepoContent = await snapshotTypFiles(repoRoot);
+
+                // L7 portrait pixel-identity guard for BUILT-IN landscape requests in
+                // repo mode: verify candidates BEFORE recording changes; a violation
+                // restores every touched file from the pre-run snapshot.
+                if (llmRes.exitCode === 0 && !llmRes.aborted && requestOrientation === "landscape" && currentReq.kind === "change" && !isCraftedTarget) {
+                  emitRunEvent(run, { type: "progress", pct: 76, stage: "Verifying portrait pixel-identity (guard)..." });
+                  const guardConfigArg = `config/${activeNameForGuard}.yaml`;
+                  const candPage = await renderPagePngFromDir(repoRoot, currentReq.profile, currentReq.targetPage, guardConfigArg, guardFontFlags, "portrait");
+                  const candSampler = await renderSamplerPngsFromDir(repoRoot, currentReq.profile, guardConfigArg, guardFontFlags);
+                  const pageOk = candPage.ok && pngBytesEqual(candPage.pngBytes, guardPortraitBaseline!);
+                  const samplerOk = candSampler.ok && candSampler.pages.length === guardSamplerBaseline!.length && candSampler.pages.every((pg, i) => pngBytesEqual(pg, guardSamplerBaseline![i]!));
+                  if (!pageOk || !samplerOk) {
+                    // Restore every changed .typ file from the pre-run snapshot before failing
+                    let restored = 0;
+                    for (const [rel, preContent] of preRepoContent.entries()) {
+                      if (postRepoContent.get(rel) !== preContent) {
+                        await mkdir(path.dirname(path.join(repoRoot, rel)), { recursive: true });
+                        await writeFile(path.join(repoRoot, rel), preContent, "utf8");
+                        restored++;
+                      }
+                    }
+                    // New files created by the LLM (absent pre-run) are removed
+                    for (const rel of postRepoContent.keys()) {
+                      if (!preRepoContent.has(rel)) {
+                        await rm(path.join(repoRoot, rel), { force: true }).catch(() => undefined);
+                        restored++;
+                      }
+                    }
+                    throw new Error(`Portrait pixel-identity guard violated (repo mode): ${!pageOk ? "the target page's portrait rendering changed" : "a portrait sampler page changed"} during a landscape request. Restored ${restored} file(s); nothing was kept.`);
+                  }
+                  emitRunEvent(run, { type: "log", line: "Portrait pixel-identity guard: PASS (target page + full sampler identical)" });
+                }
+
+                // L7: a landscape request may never modify a portrait crafted module
+                if (requestOrientation === "landscape") {
+                  for (const [rel, postContent] of postRepoContent.entries()) {
+                    if (rel.startsWith("crafted/items/") && !rel.endsWith(".landscape.typ") && preRepoContent.get(rel) !== postContent) {
+                      throw new Error(`Orientation guard violated: a landscape request modified the portrait module ${rel}`);
+                    }
+                  }
+                }
+
                 for (const [rel, postContent] of postRepoContent.entries()) {
                   const preContent = preRepoContent.get(rel);
                   if (preContent === postContent) continue;
@@ -3748,7 +3940,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
 
                 if (compOk && targetToRender && !run.abortController.signal.aborted) {
                   emitRunEvent(run, { type: "progress", pct: 92, stage: "Rendering After preview PNG..." });
-                  const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender);
+                  const afterPng = await renderSinglePagePng(currentReq.profile, targetToRender, undefined, undefined, requestOrientation);
                   if (afterPng.ok && !run.abortController.signal.aborted) {
                     const afterName = `${currentReq.id}-iter${currentReq.iterations.length + 1}.png`;
                     await writeFile(path.join(previewsDir, afterName), afterPng.pngBytes);

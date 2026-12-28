@@ -1281,7 +1281,7 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     expect(lp.y).toBeCloseTo(230.4, 5);
   });
 
-  test("L7 requests record orientation; landscape requests are rejected at run time until L7 part 2", async () => {
+  test("L7 requests record orientation; landscape change passes the run gate, landscape new-page is rejected", async () => {
     const badOrientation = await fetch(`${baseUrl}/api/requests`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1298,15 +1298,51 @@ describe("Diary Studio HTTP API (isolated fixture)", () => {
     const createdBody = (await created.json()) as any;
     expect(createdBody.request.orientation).toBe("landscape");
 
-    // Saved landscape requests cannot run until the per-orientation modules + portrait guard land
+    // L7 part 3: landscape NEW-PAGE requests are rejected at the orientation gate
+    // (before the LLM/busy checks); landscape CHANGE requests pass the gate (202).
+    const newPageLs = await fetch(`${baseUrl}/api/requests`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: "new_page", targetPage: "landscape-ideas", title: "LS page", prompt: "create landscape page", profile: "rmpro", orientation: "landscape" }),
+    });
+    expect(newPageLs.status).toBe(201);
+    const npBody = (await newPageLs.json()) as any;
+    const npRun = await fetch(`${baseUrl}/api/requests/${npBody.request.id}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    expect(npRun.status).toBe(400);
+    const npRunBody = (await npRun.json()) as any;
+    expect(String(npRunBody.error)).toContain("Landscape new-page requests are not supported");
+
+    // Landscape change request passes the orientation gate and starts running;
+    // cancel it immediately so the fixture workspace is freed.
     const runRes = await fetch(`${baseUrl}/api/requests/${createdBody.request.id}/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
-    expect(runRes.status).toBe(400);
-    const runBody = (await runRes.json()) as any;
-    expect(String(runBody.error)).toContain("L7 part 2");
+    expect(runRes.status).toBe(202);
+    const runStart = (await runRes.json()) as any;
+    await fetch(`${baseUrl}/api/runs/${runStart.runId}/cancel`, { method: "POST" }).catch(() => undefined);
+    // The cancelled run must free the workspace (poll the run list briefly)
+    for (let i = 0; i < 20; i++) {
+      await Bun.sleep(200);
+      const busy = await fetch(`${baseUrl}/api/requests`);
+      void busy;
+      const runs = await fetch(`${baseUrl}/api/runs`);
+      void runs;
+      try {
+        const probe = await fetch(`${baseUrl}/api/requests/${createdBody.request.id}/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        if (probe.status !== 409) {
+          await fetch(`${baseUrl}/api/runs/${(await probe.json()).runId}/cancel`, { method: "POST" }).catch(() => undefined);
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
   });
 
   test("POST /api/annotations saves session, composite PNG, inbox copy, and a ready-to-run request", async () => {
