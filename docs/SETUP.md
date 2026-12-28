@@ -211,6 +211,13 @@ The landscape manifest must equal the portrait manifest as an ordered list of `(
 
 Temporary build directories, Studio artifact records, link counts and cache keys are keyed by orientation as well, so one orientation never overwrites the other's records. Landscape PNGs use the same export PPI per profile with swapped pixel dimensions (Manta 2560 x 1920, Paper Pro 2160 x 1620, Nomad 1872 x 1404, iPad 2560 x 1920 at the shared 300 PPI canvas; the iPad panel itself is 264 PPI, so its exports are canvas-native, not screen-native, same as portrait today).
 
+### Landscape interaction exceptions (verify on device)
+
+Two portrait interaction requirements cannot hold in landscape and are explicitly excepted:
+
+1. Year index: 365 individual day targets plus 53 week targets at the 20 pt minimum cannot fit the landscape body area (about 167,200 pt squared of targets against about 148,600 pt squared of body). In landscape the Year index renders 12 readable mini months whose dates are visible but not individually tappable; the month cards, year and section destinations stay tappable at 20 pt minimum. Days remain reachable in the documented three taps: Year, then Month, then day. Portrait keeps the full day and week link set.
+2. Tab row separation: the shipped portrait tab row uses compact 1.5 pt inter-tab gaps (below the 3 mm tap separation guidance in section 4). Landscape keeps parity with the shipped portrait behavior rather than a stricter standard: tab boxes widen to at least 20 pt, gaps stay 1.5 pt. Both orientations carry this exception; confirm on device whether the compact gap causes mis-taps before changing either.
+
 ### Adaptive layout contract
 
 Every page and template renderer works from its frame dict (`f` for templates: `pw, ph, ml, mr, w, top, bot, h`; `ctx` for pages and alternatives: body bounds plus `pw` and `ph`). The rule: `f.w > f.h` selects the landscape arrangement, while row counts, spacing and detail levels must respect `f.h` and `f.bot`. Renderers never assume portrait heights or fixed y offsets from the portrait page.

@@ -60,16 +60,23 @@
   let nav-y = p-pt(prof.zones_pt.nav_top)
   let h = p-pt(prof.zones_pt.nav_bottom - prof.zones_pt.nav_top) // 20 pt = 7 mm
 
+  // Landscape (SETUP.md section 7): the wider nav row widens tab advances so every
+  // rendered box keeps at least the 20 pt tap minimum; portrait values unchanged.
+  let ls = pw > p-pt(prof.page.height_pt)
+  let yr-w = if ls { 34pt } else { 28pt }
+  let m-w = if ls { 24pt } else { 17pt }
+  let sec-w = w => if ls { w + 6pt } else { w }
+
   // Left-aligned calendar zone: 28 + 12*17 = 232 pt (+ 6 pt min gap = 238 pt)
   let cal-items = (
-    (text: str(year), w: 28pt, dest: lbl-year(year), on: active == "year", underline: false),
+    (text: str(year), w: yr-w, dest: lbl-year(year), on: active == "year", underline: false),
   )
   for m in range(1, 13) {
     let is_on = (active == "month" or active == "day") and active-month == m
     let is_ul = active == "week" and active-month == m
     cal-items.push((
       text: MONTH_LETTERS.at(m - 1),
-      w: 17pt,
+      w: m-w,
       dest: lbl-month(year, m),
       on: is_on,
       underline: is_ul,
@@ -78,11 +85,11 @@
 
   // Right-aligned section tabs (flush to pw - nx2, staying clear of top-right 15x15 mm safe zone)
   let sec-items = if nav-tabs != none {
-    nav-tabs.map(nt => (text: nt.text, w: nt.w, dest: nt.dest, on: nt.on, underline: false))
+    nav-tabs.map(nt => (text: nt.text, w: sec-w(nt.w), dest: nt.dest, on: nt.on, underline: false))
   } else {
     (
-      (text: "Projects", w: 52pt, dest: lbl-projects(), on: active == "projects", underline: false),
-      (text: "Areas", w: 42pt, dest: lbl-areas(), on: active == "areas", underline: false),
+      (text: "Projects", w: sec-w(52pt), dest: lbl-projects(), on: active == "projects", underline: false),
+      (text: "Areas", w: sec-w(42pt), dest: lbl-areas(), on: active == "areas", underline: false),
     )
   }
 

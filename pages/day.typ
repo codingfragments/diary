@@ -119,6 +119,46 @@
   let right-x = ml + left-w + gap
   let right-w = body-w - left-w - gap
 
+  // Landscape (SETUP.md section 7): split the schedule into two side-by-side
+  // columns so a full 07:00..24:00 day keeps a comfortable hour pitch, with the
+  // planning rail and the writing area as independent columns.
+  if body-w > body-h {
+    let sched-list = tmpl.left.filter(b => b.type == "schedule")
+    let sched-cfg = if sched-list.len() > 0 { sched-list.at(0) } else { (:) }
+    let h0 = sched-cfg.at("start_hour", default: 7)
+    let h1 = sched-cfg.at("end_hour", default: 24)
+    let mid-h = h0 + calc.ceil((h1 - h0) / 2)
+    let rail-gap = 10pt
+    let sched-w = 120pt
+    let plan-w = 135pt
+    let write-w = body-w - 2 * sched-w - plan-w - 3 * rail-gap
+    // Shared hour pitch derived from the longer half of the day
+    let slot = (body-h - 20pt) / calc.max(1, mid-h - h0)
+    let sched-b-h = 20pt + (h1 - mid-h) * slot
+    schedule-block(prof, ml, body-top, sched-w, body-h, start-hour: h0, end-hour: mid-h,
+      half-hour-ticks: sched-cfg.at("half_hour_ticks", default: true),
+      working-hours: sched-cfg.at("working_hours", default: ()))
+    schedule-block(prof, ml + sched-w + rail-gap, body-top, sched-w, sched-b-h, start-hour: mid-h, end-hour: h1,
+      half-hour-ticks: sched-cfg.at("half_hour_ticks", default: true),
+      working-hours: sched-cfg.at("working_hours", default: ()))
+    let plan-x = ml + 2 * sched-w + 2 * rail-gap + rail-gap
+    let cy = body-top
+    for blk in tmpl.right {
+      if blk.type == "top_priorities" {
+        let cnt = blk.at("count", default: 3)
+        priorities-block(prof, plan-x, cy, plan-w, label-text: blk.at("label", default: "Top 3"), count: cnt, spacing: 24pt)
+        cy += 16pt + cnt * 24pt
+      } else if blk.type == "task_list" {
+        let cnt = blk.at("count", default: 7)
+        task-list-block(prof, plan-x, cy, plan-w, label-text: blk.at("label", default: "Tasks"), count: cnt, spacing: 18.5pt)
+        cy += 18pt + cnt * 18.5pt + 12pt
+      }
+    }
+    let write-x = plan-x + plan-w + rail-gap
+    dot-notes-block(prof, write-x, body-top, write-w, body-h, label-text: "Notes")
+    return
+  }
+
   for blk in tmpl.left {
     if blk.type == "schedule" {
       schedule-block(
@@ -153,6 +193,51 @@
 }
 
 #let body-workday-deep-work(prof, cfg, ml, body-top, body-bot, body-w) = {
+  let dw-body-h = body-bot - body-top
+  // Landscape: priorities/tasks rail left, three full-height focus cards in a
+  // middle column, scratchpad dot grid right.
+  if body-w > dw-body-h {
+    let top-blk-ls = cfg.templates.day_weekday.right.filter(b => b.type == "top_priorities")
+    let top-cnt-ls = if top-blk-ls.len() > 0 { calc.min(3, top-blk-ls.at(0).at("count", default: 3)) } else { 3 }
+    let gap = 12pt
+    let rail-w = 150pt
+    let cards-w = 205pt
+    let scratch-w = body-w - rail-w - cards-w - 2 * gap
+    let rail-x = ml
+    let cards-x = ml + rail-w + gap
+    let scratch-x = cards-x + cards-w + gap
+    priorities-block(prof, rail-x, body-top, rail-w, label-text: "Top Focus Outcomes", count: top-cnt-ls, spacing: 21pt)
+    let tasks-y-ls = body-top + 22pt + top-cnt-ls * 21pt + 12pt
+    task-list-block(prof, rail-x, tasks-y-ls, rail-w, label-text: "Key Tasks", count: 5, spacing: 18pt)
+    place(top + left, dx: cards-x, dy: body-top, section-label(prof, "Focus Timeblocks"))
+    let cards-top-ls = body-top + 15pt
+    let card-gap-ls = 9pt
+    let ch-ls = (body-bot - cards-top-ls - 2 * card-gap-ls) / 3
+    let blocks-ls = (
+      ("BLOCK 1 · MORNING DEEP WORK", "08:00 – 11:30"),
+      ("BLOCK 2 · MIDDAY / COLLAB", "12:30 – 15:00"),
+      ("BLOCK 3 · AFTERNOON BUILD", "15:30 – 18:00"),
+    )
+    for (i, (title, span)) in blocks-ls.enumerate() {
+      let cy = cards-top-ls + i * (ch-ls + card-gap-ls)
+      place(top + left, dx: cards-x, dy: cy,
+        rect(width: cards-w, height: ch-ls, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+      )
+      place(top + left, dx: cards-x + 9pt, dy: cy + 7pt,
+        mono(prof, size: 5.8pt, weight: "bold", color: "ink", tracking: 0.6pt)[#title]
+      )
+      place(top + left, dx: cards-x + cards-w - 58pt, dy: cy + 7pt,
+        box(width: 50pt, align(right, mono(prof, size: 5.4pt, color: "line")[#span]))
+      )
+      let ly = cy + 31pt
+      while ly < cy + ch-ls - 7pt {
+        hrule(prof, cards-x + 9pt, cards-x + cards-w - 9pt, ly, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+        ly += 18pt
+      }
+    }
+    dot-notes-block(prof, scratch-x, body-top, scratch-w, body-bot - body-top, label-text: "Scratchpad & Notes")
+    return
+  }
   // Top full-width priorities strip (y = 140..216 pt)
   let top-blk = cfg.templates.day_weekday.right.filter(b => b.type == "top_priorities")
   let top-cnt = if top-blk.len() > 0 { calc.min(3, top-blk.at(0).at("count", default: 3)) } else { 3 }
@@ -202,6 +287,25 @@
 }
 
 #let body-workday-cornell(prof, cfg, ml, body-top, body-bot, body-w) = {
+  // Landscape: full-height Actions/Cues rail left, broad dotted Notes column
+  // right with the Summary strip underneath the notes column only.
+  if body-w > (body-bot - body-top) {
+    let summary-h-ls = 74pt
+    let cue-w-ls = 150pt
+    let gap-ls = 14pt
+    let notes-x-ls = ml + cue-w-ls + gap-ls
+    let notes-w-ls = body-w - cue-w-ls - gap-ls
+    let main-bot-ls = body-bot - summary-h-ls - 10pt
+    vrule(prof, ml + cue-w-ls + gap-ls / 2, body-top, body-bot, color: "line", width: p-pt(prof.strokes_pt.rule))
+    task-list-block(prof, ml, body-top, cue-w-ls, label-text: "Actions", count: 6, spacing: 18.5pt)
+    let cues-y-ls = body-top + 18pt + 6 * 18.5pt + 14pt
+    let cue-lines-ls = calc.max(1, calc.floor((body-bot - cues-y-ls - 22pt) / 21pt))
+    lined-block(prof, ml, cues-y-ls, cue-w-ls, label-text: "Cues & Decisions", lines: cue-lines-ls, spacing: 21pt, color: "faint")
+    dot-notes-block(prof, notes-x-ls, body-top, notes-w-ls, main-bot-ls - body-top, label-text: "Meeting & Work Notes")
+    hrule(prof, notes-x-ls, notes-x-ls + notes-w-ls, main-bot-ls + 4pt, color: "line", width: p-pt(prof.strokes_pt.rule))
+    lined-block(prof, notes-x-ls, main-bot-ls + 10pt, notes-w-ls, label-text: "Summary & Takeaways", lines: 3, spacing: 19pt, color: "faint")
+    return
+  }
   // Bottom full-width Summary strip (76 pt tall)
   let summary-h = 74pt
   let main-bot = body-bot - summary-h - 10pt
@@ -230,6 +334,35 @@
 
 #let body-workday-reflection(prof, cfg, ml, body-top, body-bot, body-w) = {
   let body-h = body-bot - body-top
+  // Landscape: same four-rail structure as Classic (split schedule, planning,
+  // writing) with the Evening Reflection above the notes area.
+  if body-w > body-h {
+    let sched-list-ls = cfg.templates.day_weekday.left.filter(b => b.type == "schedule")
+    let sched-cfg-ls = if sched-list-ls.len() > 0 { sched-list-ls.at(0) } else { (:) }
+    let h0 = sched-cfg-ls.at("start_hour", default: 7)
+    let h1 = sched-cfg-ls.at("end_hour", default: 24)
+    let mid-h-ls = h0 + calc.ceil((h1 - h0) / 2)
+    let rail-gap = 10pt
+    let sched-w = 120pt
+    let plan-w = 135pt
+    let write-w = body-w - 2 * sched-w - plan-w - 3 * rail-gap
+    let slot-ls = (body-h - 20pt) / calc.max(1, mid-h-ls - h0)
+    let sched-b-h-ls = 20pt + (h1 - mid-h-ls) * slot-ls
+    schedule-block(prof, ml, body-top, sched-w, body-h, start-hour: h0, end-hour: mid-h-ls,
+      half-hour-ticks: sched-cfg-ls.at("half_hour_ticks", default: true),
+      working-hours: sched-cfg-ls.at("working_hours", default: ()))
+    schedule-block(prof, ml + sched-w + rail-gap, body-top, sched-w, sched-b-h-ls, start-hour: mid-h-ls, end-hour: h1,
+      half-hour-ticks: sched-cfg-ls.at("half_hour_ticks", default: true),
+      working-hours: sched-cfg-ls.at("working_hours", default: ()))
+    let plan-x-ls = ml + 2 * sched-w + 3 * rail-gap
+    priorities-block(prof, plan-x-ls, body-top, plan-w, label-text: "Top 3", count: 3, spacing: 22pt)
+    task-list-block(prof, plan-x-ls, body-top + 22pt + 3 * 22pt + 10pt, plan-w, label-text: "Tasks", count: 5, spacing: 18pt)
+    let write-x-ls = plan-x-ls + plan-w + rail-gap
+    let refl-y-ls = body-top
+    lined-block(prof, write-x-ls, refl-y-ls, write-w, label-text: "Evening Reflection", lines: 3, spacing: 20pt, color: "line")
+    dot-notes-block(prof, write-x-ls, refl-y-ls + 20pt + 3 * 20pt + 12pt, write-w, body-bot - refl-y-ls - 20pt - 3 * 20pt - 12pt, label-text: "Notes")
+    return
+  }
   let gap = 16pt
   let left-w = 164pt
   let right-x = ml + left-w + gap
@@ -268,6 +401,25 @@
 
 #let body-weekend-plans-diary(prof, cfg, ml, body-top, body-bot, body-w) = {
   let tmpl = cfg.templates.day_weekend
+  // Landscape: Plans/Tasks rail left, full-height Diary & Notes right.
+  if body-w > (body-bot - body-top) {
+    let gap-ls = 14pt
+    let rail-w-ls = 195pt
+    let diary-w-ls = body-w - rail-w-ls - gap-ls
+    let col-w-ls = rail-w-ls
+    for (idx, blk) in tmpl.top.enumerate() {
+      let bx = if idx == 0 { ml } else { ml + col-w-ls + 0pt }
+      let by = body-top + if idx == 0 { 0pt } else { 110pt }
+      if blk.type == "lined_block" {
+        lined-block(prof, bx, by, col-w-ls, label-text: blk.at("label", default: "Weekend Plans"), lines: blk.at("lines", default: 3), spacing: 24pt)
+      } else if blk.type == "task_list" {
+        task-list-block(prof, bx, by, col-w-ls, label-text: blk.at("label", default: "Tasks"), count: blk.at("count", default: 5), spacing: 18pt)
+      }
+    }
+    let diary-x-ls = ml + rail-w-ls + gap-ls
+    dot-notes-block(prof, diary-x-ls, body-top, diary-w-ls, body-bot - body-top, label-text: "Diary & Notes")
+    return
+  }
   let gap = 16pt
   let col-w = (body-w - gap) / 2
   let top-max-h = 114pt
@@ -325,6 +477,15 @@
 
 #let body-weekend-open-journal(prof, cfg, ml, body-top, body-bot, body-w) = {
   // Compact 3-line Highlights & Gratitude header + ~80% open 5 mm dotted journal
+  // Landscape: Highlights rail left, full-height open journal right.
+  if body-w > (body-bot - body-top) {
+    let gap-ls = 14pt
+    let hl-w-ls = 125pt
+    let journal-w-ls = body-w - hl-w-ls - gap-ls
+    lined-block(prof, ml, body-top, hl-w-ls, label-text: "Highlights & Gratitude", lines: 3, spacing: 21pt, color: "line")
+    dot-notes-block(prof, ml + hl-w-ls + gap-ls, body-top, journal-w-ls, body-bot - body-top, label-text: "Open Journal")
+    return
+  }
   lined-block(prof, ml, body-top, body-w, label-text: "Highlights & Gratitude", lines: 3, spacing: 21pt, color: "line")
   let journal-y = body-top + 22pt + 3 * 21pt + 12pt
   dot-notes-block(prof, ml, journal-y, body-w, body-bot - journal-y, label-text: "Open Journal")

@@ -158,6 +158,90 @@
     let right-x = x0 + left-w + gutter
     let right-w = bw - left-w - gutter
 
+    // Landscape (SETUP.md section 7): dates split across three parallel lists of
+    // up to 11 days (comfortable 24.6 pt pitch), Motto/Tasks/Notes in a right rail.
+    if bw > bh {
+      let num-days-ls = days-in-month(year, month)
+      let rail-w-ls = 165pt
+      let list-area-w = bw - rail-w-ls - gutter
+      let list-gap = 8pt
+      let list-w = (list-area-w - 2 * list-gap) / 3
+      let rows-per-list = calc.max(1, calc.ceil(num-days-ls / 3))
+      let row-h-ls = bh / rows-per-list
+      let start-wd-ls = if ws == "sunday" { 7 } else { 1 }
+      let wknd-fill-ls = if prof.at("color", default: false) { rgb("#f3f5f8") } else { rgb("#f3f3f3") }
+
+      for day-num in range(1, num-days-ls + 1) {
+        let d = datetime(year: year, month: month, day: day-num)
+        let li = calc.floor((day-num - 1) / rows-per-list)
+        let ri = calc.rem(day-num - 1, rows-per-list)
+        let lx = x0 + li * (list-w + list-gap)
+        let ry = y0 + ri * row-h-ls
+        let wd = d.weekday()
+        let wd-short = WEEKDAY_SHORT.at(wd - 1)
+        let is-weekend = wd >= 6
+        let evs = holidays-by-date.at(iso-date(d), default: ())
+        let has-hol = evs.len() > 0
+
+        if is-weekend {
+          place(top + left, dx: lx, dy: ry,
+            rect(width: list-w, height: row-h-ls, fill: wknd-fill-ls, stroke: none)
+          )
+        }
+        if ri > 0 {
+          let is-week-start = wd == start-wd-ls
+          hrule(
+            prof, lx, lx + list-w, ry,
+            color: if is-week-start { "line" } else { "faint" },
+            width: p-pt(if is-week-start { prof.strokes_pt.rule } else { prof.strokes_pt.hairline }),
+          )
+        }
+
+        let num-col = if has-hol { "accent" } else if is-weekend { "mid" } else { "ink" }
+        let wd-col = if has-hol { "accent" } else if is-weekend { "line" } else { "mid" }
+        let day-label = box(
+          width: list-w,
+          height: row-h-ls,
+          inset: (left: 2pt),
+          align(left + horizon,
+            stack(dir: ltr, spacing: 4pt,
+              box(width: 13pt, align(right + horizon,
+                sans(prof, size: 7.4pt, weight: if has-hol { "bold" } else if is-weekend { "regular" } else { "medium" }, color: num-col)[#pad2(day-num)]
+              )),
+              mono(prof, size: 5.8pt, color: wd-col)[#wd-short],
+            )
+          )
+        )
+        place(top + left, dx: lx, dy: ry, safe-link(lbl-day(d), available, day-label))
+
+        if has-hol {
+          let hol-txt = evs.at(0).short
+          place(top + left, dx: lx + 44pt, dy: ry,
+            box(width: list-w - 46pt, height: row-h-ls, clip: true, align(right + horizon,
+              mono(prof, size: 5.2pt, color: "accent")[#hol-txt]
+            ))
+          )
+        }
+      }
+      for li in range(3) {
+        let lx = x0 + li * (list-w + list-gap)
+        hrule(prof, lx, lx + list-w, body-bot, color: "line", width: p-pt(prof.strokes_pt.hairline))
+      }
+      vrule(prof, x0 + list-area-w + gutter / 2, y0, body-bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+
+      // Right rail: Motto + Tasks + full-height Notes
+      let rail-x-ls = x0 + list-area-w + gutter
+      place(top + left, dx: rail-x-ls, dy: y0, section-label(prof, "Motto", color: "accent"))
+      place(top + left, dx: rail-x-ls, dy: y0 + 14pt,
+        rect(width: rail-w-ls, height: 38pt, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+      )
+      let tasks-y-ls = y0 + 66pt
+      task-list-block(prof, rail-x-ls, tasks-y-ls, rail-w-ls, label-text: "Tasks", count: 5, spacing: 20pt)
+      let notes-y-ls = tasks-y-ls + 118pt
+      dot-notes-block(prof, rail-x-ls, notes-y-ls, rail-w-ls, body-bot - notes-y-ls, label-text: "Notes")
+      return
+    }
+
     vrule(prof, x0 + left-w + gutter / 2, y0, body-bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
 
     let num-days = days-in-month(year, month)
@@ -230,11 +314,16 @@
     dot-notes-block(prof, right-x, notes-y, right-w, body-bot - notes-y, label-text: "Notes")
   } else {
   // ---------- BODY TOP: MONTH CALENDAR GRID ----------
+  // Landscape (SETUP.md section 7): full-height calendar on the left, Month
+  // Goals and Notes stacked in a right rail beside it.
+  let ls-m = body-w > (body-bot - body-top)
   let grid-top = body-top
-  let grid-h = 296pt
+  let grid-h = if ls-m { body-bot - grid-top } else { 296pt }
   let wd-h = 15pt
   let wk-w = 20pt
-  let col-w = (body-w - wk-w) / 7
+  let cal-w = if ls-m { body-w * 0.72 } else { body-w }
+  let col-w = (cal-w - wk-w) / 7
+  let grid-right = if ls-m { ml + cal-w } else { pw - mr }
   let num-rows = rows.len()
   let row-h = (grid-h - wd-h) / num-rows
 
@@ -249,7 +338,7 @@
       )
     )
   )
-  hrule(prof, ml, pw - mr, grid-top + wd-h, color: "line", width: p-pt(prof.strokes_pt.rule))
+  hrule(prof, ml, grid-right, grid-top + wd-h, color: "line", width: p-pt(prof.strokes_pt.rule))
 
   // Vertical column separators
   for i in range(7) {
@@ -295,7 +384,7 @@
       )
     }
 
-    hrule(prof, ml, pw - mr, ry + row-h, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    hrule(prof, ml, grid-right, ry + row-h, color: "faint", width: p-pt(prof.strokes_pt.hairline))
   }
 
   // ---------- BODY BOTTOM: GOALS + DOTTED NOTES (from config/2027.yaml) ----------
@@ -309,16 +398,25 @@
     }
   }
 
-  let bot-y = grid-top + grid-h + 12pt
-  let bot-h = body-bot - bot-y
   let gap = 16pt
-  let left-w = body-w * 0.48
-  let right-x = ml + left-w + gap
-  let right-w = body-w - left-w - gap
+  if ls-m {
+    // Right rail: Month Goals at the top, Notes filling the rest
+    let rail-x = ml + cal-w + gap
+    let rail-w = body-w - cal-w - gap
+    let goal-h = 20pt + (goal-lines - 1) * 22pt
+    lined-block(prof, rail-x, body-top, rail-w, label-text: "Month Goals", lines: goal-lines, spacing: 22pt)
+    dot-notes-block(prof, rail-x, body-top + goal-h + 14pt, rail-w, body-bot - body-top - goal-h - 14pt, label-text: notes-lbl)
+  } else {
+    let bot-y = grid-top + grid-h + 12pt
+    let bot-h = body-bot - bot-y
+    let left-w = body-w * 0.48
+    let right-x = ml + left-w + gap
+    let right-w = body-w - left-w - gap
 
-  let goal-spacing = if goal-lines > 1 { calc.min(22pt, (bot-h - 24pt) / (goal-lines - 1)) } else { 22pt }
-  lined-block(prof, ml, bot-y, left-w, label-text: "Month Goals", lines: goal-lines, spacing: goal-spacing)
-  dot-notes-block(prof, right-x, bot-y, right-w, bot-h, label-text: notes-lbl)
+    let goal-spacing = if goal-lines > 1 { calc.min(22pt, (bot-h - 24pt) / (goal-lines - 1)) } else { 22pt }
+    lined-block(prof, ml, bot-y, left-w, label-text: "Month Goals", lines: goal-lines, spacing: goal-spacing)
+    dot-notes-block(prof, right-x, bot-y, right-w, bot-h, label-text: notes-lbl)
+  }
   }
 
   // ---------- FOOTER ----------

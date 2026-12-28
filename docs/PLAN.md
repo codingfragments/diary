@@ -121,10 +121,24 @@ One PR per sub-phase, each stacked on the previous, none merged until the stack 
 
 ### L5: Full landscape diary
 
-- [ ] Adaptive pass over every page family: year, extras (goals, logs, quarters, month variants), month, week, day (workday variants, weekend variants, notes), sections (TOC and item pages), notes pool, hub, crafted hosts
-- [ ] Nav chrome (tab bar, footer, header rules) landscape variants with tap targets at 20 pt minimum
-- [ ] Rendered PNG and safe-zone audit per page family in landscape
-- Acceptance: landscape full diary manifest ordered-equal to portrait, parity across profiles, visual review passed; landscape promoted from experimental
+Done in this pass (P0 families plus chrome, all verified):
+
+- [x] Nav chrome: top-nav tab advances widen in landscape (20 pt+ boxes; compact gap parity with shipped portrait documented as a landscape interaction exception in SETUP.md section 7)
+- [x] Day pages: classic and reflection split the schedule into two side-by-side columns (full hour coverage, shared pitch), planning rail and writing column separate; deep-work rail + focus cards + scratchpad; cornell full-height rail with summary under the notes column; weekend plans-diary rail + full-height diary; open-journal highlights rail + full-height journal; same-as-workday and day notes inherit
+- [x] Week: classic day cards 4 x 2 in landscape; compact-schedule cards 3 x 2 with a full-height NEXT WEEK rail; weekend card days selected by weekday (also fixes the Sunday-start Fri/Sat selection in portrait)
+- [x] Month: classic full-height calendar left + Goals/Notes right rail (rules bounded to the calendar edge); simple-vertical-month splits dates into three parallel lists of up to 11 days with a Motto/Tasks/Notes rail
+- [x] Year: 4 x 3 mini months in landscape with month-level links (documented landscape interaction exception: 365 day targets at 20 pt minimum cannot fit; days stay three taps away via Month pages)
+- [x] Extras P0s: year-goals left/right split, quarter rail + month cards + review/notes, month-habits staggered 20 pt day headers with 16 pt matrix rows, month-review three parallel columns
+- Acceptance (this pass): portrait sampler pixel-identical on manta + rmpro (80 pages, 0 rasters differ) after fixing a landscape test that wrongly fired in portrait (week grid height vs body width); landscape full diary builds 569 pages at 614.4 x 460.8 with manifest parity and ordered identity vs the frozen manifest; 44,500 words per profile audited in-bounds (no word outside the page, below the footer zone, or into the right margin)
+
+Remaining L5 follow-up (P1/P2 polish, none block structural parity):
+
+- [ ] month-fitness (disabled by default): goals/metrics side rail + full-height log
+- [ ] month-gratitude: four columns x eight days for comfortable 20 pt+ day targets
+- [ ] reading-log and tv-log: rebalance column widths for landscape (current 19-row tables fit but stay compact)
+- [ ] Section TOC grids: optional 3 x 8 for full 24-entry pages and notes-12 companion reflow (current 2 x 12 fits at 22.5 pt pitch)
+- [ ] Hub packing guard for many crafted categories (column packing with explicit capacity instead of clip)
+- [ ] Visual human review of the landscape contact sheets (out/contact-sheet-landscape-*.png, out/l5-after-contact.png) before calling landscape layout acceptance final
 
 ### L6: Checks and final verification
 

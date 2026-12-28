@@ -81,6 +81,62 @@
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
+  // Landscape (SETUP.md section 7): Theme + 2 x 2 goal cards left, Quarterly
+  // Milestones + Year-End Reflection right. Portrait keeps the stacked tiers.
+  if body-w > (body-bot - body-top) {
+    let vgap = 14pt
+    let left-w = body-w * 0.575
+    let right-x = ml + left-w + vgap
+    let right-w = body-w - left-w - vgap
+
+    place(top + left, dx: ml, dy: body-top, section-label(prof, "Theme / Word of the Year"))
+    place(top + left, dx: ml, dy: body-top + 13pt,
+      rect(width: left-w, height: 34pt, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "line"), fill: none)
+    )
+    let g-top-ls = body-top + 58pt
+    place(top + left, dx: ml, dy: g-top-ls, section-label(prof, "Big 4 Goals & Outcomes"))
+    let gap-ls = 10pt
+    let cw-ls = (left-w - gap-ls) / 2
+    let ch-ls = 84pt
+    let labels-ls = ("01 · WORK & CRAFT", "02 · HEALTH & ENERGY", "03 · FAMILY & RELATIONSHIPS", "04 · PERSONAL & LEARNING")
+    for i in range(4) {
+      let r = calc.quo(i, 2)
+      let c = calc.rem(i, 2)
+      let cx = ml + c * (cw-ls + gap-ls)
+      let cy = g-top-ls + 14pt + r * (ch-ls + gap-ls)
+      place(top + left, dx: cx, dy: cy,
+        rect(width: cw-ls, height: ch-ls, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+      )
+      place(top + left, dx: cx + 8pt, dy: cy + 7pt, mono(prof, size: 5.8pt, weight: "bold", color: "mid", tracking: 0.6pt)[#labels-ls.at(i)])
+      for l in range(3) {
+        hrule(prof, cx + 8pt, cx + cw-ls - 8pt, cy + 32pt + l * 19pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      }
+    }
+
+    place(top + left, dx: right-x, dy: body-top, section-label(prof, "Quarterly Milestones"))
+    let qgap-ls = 8pt
+    let qw-ls = (right-w - qgap-ls) / 2
+    for q in range(1, 5) {
+      let r = calc.quo(q - 1, 2)
+      let c = calc.rem(q - 1, 2)
+      let qx = right-x + c * (qw-ls + qgap-ls)
+      let qy = body-top + 14pt + r * (20pt + 3 * 18pt + 14pt)
+      place(top + left, dx: qx, dy: qy,
+        safe-link(lbl-quarter(year, q), available,
+          box(width: qw-ls, height: 20pt, align(left + horizon, mono(prof, size: 6.5pt, weight: "bold", color: "accent")[Q#q ›]))
+        )
+      )
+      for l in range(3) {
+        hrule(prof, qx, qx + qw-ls, qy + 30pt + l * 18pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      }
+    }
+    let ref-y-ls = body-top + 14pt + 2 * (20pt + 3 * 18pt + 14pt) + 8pt
+    lined-block(prof, right-x, ref-y-ls, right-w, label-text: "Year-End Reflection", lines: 3, spacing: 18pt, color: "faint")
+
+    page-footer(prof, ((str(year), lbl-year(year)), ("Annual Goals", id)), "Goals", available: available)
+    return
+  }
+
   // Top banner: Word of the Year / Theme
   place(top + left, dx: ml, dy: body-top, section-label(prof, "Theme / Word of the Year"))
   place(top + left, dx: ml, dy: body-top + 13pt,
@@ -336,6 +392,47 @@
   )
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
+  // Landscape (SETUP.md section 7): goals + milestones rail left; month focus
+  // cards, Wins & Lessons and Notes in the wider right area.
+  if body-w > (body-bot - body-top) {
+    let vgap = 14pt
+    let rail-w = 165pt
+    let rail-x = ml
+    let right-x-ls = ml + rail-w + vgap
+    let right-w-ls = body-w - rail-w - vgap
+
+    priorities-block(prof, rail-x, body-top, rail-w, label-text: "Top 3 Quarterly Goals / OKRs", count: 3, spacing: 23pt)
+    task-list-block(prof, rail-x, body-top + 100pt, rail-w, label-text: "Key Milestones", count: 5, spacing: 18pt)
+
+    let mgap-ls = 8pt
+    let mw-ls = (right-w-ls - 2 * mgap-ls) / 3
+    let mh-ls = 112pt
+    for (idx, m) in months-in-q.enumerate() {
+      let mx = right-x-ls + idx * (mw-ls + mgap-ls)
+      place(top + left, dx: mx, dy: body-top,
+        rect(width: mw-ls, height: mh-ls, radius: 6pt, stroke: p-pt(prof.strokes_pt.rule) + p-col(prof, "faint"), fill: none)
+      )
+      place(top + left, dx: mx, dy: body-top,
+        safe-link(lbl-month(year, m), available,
+          box(width: mw-ls, height: 22pt, inset: (x: 8pt), align(left + horizon,
+            mono(prof, size: 6.5pt, weight: "bold", color: "accent")[#upper(MONTH_NAMES.at(m - 1)) ›]
+          ))
+        )
+      )
+      for l in range(4) {
+        hrule(prof, mx + 8pt, mx + mw-ls - 8pt, body-top + 38pt + l * 19pt, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      }
+    }
+    let low-y-ls = body-top + mh-ls + 14pt
+    let wins-w-ls = right-w-ls * 0.45
+    lined-block(prof, right-x-ls, low-y-ls, wins-w-ls, label-text: "Wins & Lessons Learned", lines: 5, spacing: 18pt, color: "faint")
+    let notes-x-ls = right-x-ls + wins-w-ls + vgap
+    dot-notes-block(prof, notes-x-ls, low-y-ls, right-w-ls - wins-w-ls - vgap, body-bot - low-y-ls, label-text: "Notes & Adjustments")
+
+    page-footer(prof, ((str(year), lbl-year(year)), ("Q" + str(q), id)), "Q" + str(q) + " / 4", available: available)
+    return
+  }
+
   // Top: Top 3 Quarterly OKRs / Goals
   priorities-block(prof, ml, body-top, body-w, label-text: "Top 3 Quarterly Goals / OKRs", count: 3, spacing: 23pt)
 
@@ -397,12 +494,16 @@
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
 
   // Matrix: Habit label (86 pt) + 31 day columns + Total (22 pt)
-  let lbl-w = 84pt
+  // Landscape (SETUP.md section 7): 16 pt matrix rows with two staggered 20 pt
+  // day-header rows (odd/even dates) so every day link keeps a 20 x 20 pt area.
+  let ls-hb = body-w > (body-bot - body-top)
+  let hdr-rows = if ls-hb { 2 } else { 1 }
+  let lbl-w = if ls-hb { 76pt } else { 84pt }
   let tot-w = 22pt
   let day-w = (body-w - lbl-w - tot-w) / 31
-  let hdr-h = 18pt
+  let hdr-h = if ls-hb { 9pt + 20pt + 9pt } else { 18pt }
   let n-habits = 10
-  let row-h = 24pt
+  let row-h = if ls-hb { 16pt } else { 24pt }
 
   place(top + left, dx: ml, dy: body-top,
     box(width: lbl-w, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[HABIT]))
@@ -411,16 +512,17 @@
     let dt = datetime(year: year, month: month, day: d)
     let is-we = dt.weekday() >= 6
     let dx = ml + lbl-w + (d - 1) * day-w
-    place(top + left, dx: dx, dy: body-top,
+    let stagger-dy = if hdr-rows == 2 { if calc.rem(d, 2) == 1 { 9pt } else { 29pt } } else { 0pt }
+    place(top + left, dx: dx, dy: body-top + stagger-dy,
       safe-link(lbl-day(dt), available,
-        box(width: day-w, height: hdr-h, align(center + horizon,
+        box(width: day-w, height: if hdr-rows == 2 { 20pt } else { hdr-h }, align(center + horizon,
           mono(prof, size: 4.8pt, weight: if is-we { "bold" } else { "regular" }, color: if is-we { "accent" } else { "mid" })[#d]
         ))
       )
     )
   }
-  place(top + left, dx: ml + lbl-w + 31 * day-w, dy: body-top,
-    box(width: tot-w, height: hdr-h, align(right + horizon, mono(prof, size: 5.5pt, weight: "bold", color: "mid")[TOT]))
+  place(top + left, dx: ml + lbl-w + 31 * day-w, dy: if hdr-rows == 2 { body-top + 9pt } else { body-top },
+    box(width: tot-w, height: if hdr-rows == 2 { 20pt } else { hdr-h }, align(right + horizon, mono(prof, size: 5.5pt, weight: "bold", color: "mid")[TOT]))
   )
   hrule(prof, ml, pw - mr, body-top + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
 
@@ -592,6 +694,28 @@
   place(top + left, dx: hx, dy: 58pt, sans(prof, size: 17pt, weight: "medium", color: "ink")[#MONTH_NAMES.at(month - 1) Review])
   month-companion-pills(prof, year, month, "review", available: available)
   hrule(prof, ml, pw - mr, p-pt(prof.zones_pt.header_bottom), color: "ink", width: p-pt(prof.strokes_pt.heavy))
+
+  // Landscape (SETUP.md section 7): three parallel content columns instead of
+  // three stacked tiers.
+  if body-w > (body-bot - body-top) {
+    let gap-rv = 12pt
+    let cw-rv = (body-w - 2 * gap-rv) / 3
+    lined-block(prof, ml, body-top, cw-rv, label-text: "Biggest Wins & Highlights", lines: 6, spacing: 19pt)
+    let c2-x = ml + cw-rv + gap-rv
+    lined-block(prof, c2-x, body-top, cw-rv, label-text: "What Worked / Gave Energy", lines: 4, spacing: 19pt, color: "faint")
+    lined-block(prof, c2-x, body-top + 104pt, cw-rv, label-text: "What Drained / To Adjust", lines: 4, spacing: 19pt, color: "faint")
+    let c3-x = ml + 2 * (cw-rv + gap-rv)
+    task-list-block(prof, c3-x, body-top, cw-rv, label-text: "Migrate to Next Month", count: 6, spacing: 18.5pt)
+    lined-block(prof, c3-x, body-top + 142pt, cw-rv, label-text: "Next Month Focus", lines: 3, spacing: 20pt)
+    dot-notes-block(prof, c3-x, body-top + 216pt, cw-rv, body-bot - body-top - 216pt, label-text: "Notes")
+    page-footer(
+      prof,
+      ((str(year), lbl-year(year)), (MONTH_NAMES.at(month - 1), lbl-month(year, month)), ("Review", id)),
+      pad2(month) + " / 12",
+      available: available,
+    )
+    return
+  }
 
   // Top: Biggest Wins (4 lines)
   lined-block(prof, ml, body-top, body-w, label-text: "Biggest Wins & Highlights", lines: 4, spacing: 20pt)
