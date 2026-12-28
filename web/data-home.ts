@@ -378,25 +378,49 @@ export async function withTypstOverlay<T>(
       }
       await copyFile(path.join(paths.appRoot, "planner.typ"), path.join(wsDir, "planner.typ"));
 
-      // Overlay user-crafted Typst items and dynamically generated crafted/registry.typ
+      // Overlay user-crafted Typst items and dynamically generated crafted/registry.typ.
+      // L7 (SETUP.md section 7): items may carry per-orientation modules
+      // (<slug>.typ portrait + <slug>.landscape.typ landscape). Seeds may target
+      // either orientation via a "<slug>.landscape" key. The registry dispatches
+      // to landscape modules by full page dimensions when one is PRESENT after
+      // copying and seeding; grandfathered single-file items fall back to the
+      // portrait module in both orientations.
       if (hasCrafted) {
-        await mkdir(path.join(wsDir, "crafted", "items"), { recursive: true });
+        const itemsDir = path.join(wsDir, "crafted", "items");
+        await mkdir(itemsDir, { recursive: true });
         for (const item of craftedManifest.items) {
-          const src = craftedItemFilePath(paths.craftedDir, item.slug);
-          const dst = path.join(wsDir, "crafted", "items", `${item.slug}.typ`);
+          const dstP = path.join(itemsDir, `${item.slug}.typ`);
           try {
-            await copyFile(src, dst);
+            await copyFile(craftedItemFilePath(paths.craftedDir, item.slug, "portrait"), dstP);
           } catch {
             // May be provided via seedCraftedFiles below
           }
+          const dstL = path.join(itemsDir, `${item.slug}.landscape.typ`);
+          try {
+            await copyFile(craftedItemFilePath(paths.craftedDir, item.slug, "landscape"), dstL);
+          } catch {
+            // Landscape module is optional (grandfathered single-file items)
+          }
         }
         if (overlayOpts?.seedCraftedFiles) {
-          for (const [slug, content] of Object.entries(overlayOpts.seedCraftedFiles)) {
-            const dst = path.join(wsDir, "crafted", "items", `${slug}.typ`);
+          for (const [key, content] of Object.entries(overlayOpts.seedCraftedFiles)) {
+            const isLandscape = key.endsWith(".landscape");
+            const slug = isLandscape ? key.slice(0, -".landscape".length) : key;
+            const dst = path.join(itemsDir, isLandscape ? `${slug}.landscape.typ` : `${slug}.typ`);
             await writeFile(dst, content, "utf8");
           }
         }
-        await writeFile(path.join(wsDir, "crafted", "registry.typ"), generateCraftedRegistryTyp(craftedManifest), "utf8");
+        // Presence-based landscape dispatch set, computed AFTER seeding
+        const landscapeSlugs = new Set<string>();
+        for (const item of craftedManifest.items) {
+          try {
+            await stat(path.join(itemsDir, `${item.slug}.landscape.typ`));
+            landscapeSlugs.add(item.slug);
+          } catch {
+            // no dedicated landscape module: portrait fallback
+          }
+        }
+        await writeFile(path.join(wsDir, "crafted", "registry.typ"), generateCraftedRegistryTyp(craftedManifest, landscapeSlugs), "utf8");
       }
 
       // Symlink assets/ if present (fonts, etc.)

@@ -297,13 +297,14 @@ describe("config-utils & normalization", () => {
       profile: "rmpro",
       configName: "2027",
     });
-    expect(tplPrompt).toContain("460.8 x 614.4 pt (portrait, 3:4)");
-    expect(tplPrompt).toContain("614.4 x 460.8 pt (landscape, 4:3)");
-    expect(tplPrompt).toContain("f.w > f.h");
+    expect(tplPrompt).toContain("460.8 x 614.4 pt");
+    expect(tplPrompt).toContain("614.4 x 460.8 pt");
+    expect(tplPrompt).toContain("crafted/items/focus-board.landscape.typ");
+    expect(tplPrompt).toContain("Write BOTH module files from ONE coherent design");
     expect(tplPrompt).toContain("orientation=portrait");
     expect(tplPrompt).toContain("orientation=landscape");
     expect(tplPrompt).toContain("config=config/2027.yaml");
-    expect(tplPrompt).toContain("both orientations");
+    expect(tplPrompt).toContain("BOTH orientations");
     expect(tplPrompt).not.toContain("(portrait 3:4). Must look crisp");
 
     const altPrompt = buildCraftLlmPrompt({
@@ -313,11 +314,45 @@ describe("config-utils & normalization", () => {
       previewPageId: "week-alt:wide-week",
       profile: "nomad",
     });
-    expect(altPrompt).toContain("ctx.pw > ctx.ph");
+    expect(altPrompt).toContain("crafted/items/wide-week.landscape.typ");
     expect(altPrompt).toContain("orientation=portrait");
     expect(altPrompt).toContain("orientation=landscape");
     expect(altPrompt).toContain("profile=nomad");
-    expect(altPrompt).toContain("nomad");
+
+    // L7 orientation-scoped refine contracts
+    const refineLs = buildCraftLlmPrompt({
+      item: { slug: "wide-week", kind: "alternative", slot: "week", title: "Wide Week", pillLabel: "Wide", description: "" },
+      userPrompt: "widen it",
+      isRefine: true,
+      previewPageId: "week-alt:wide-week",
+      profile: "rmpro",
+      operation: "refine-landscape",
+    });
+    expect(refineLs).toContain("Edit ONLY `crafted/items/wide-week.landscape.typ`");
+    expect(refineLs).toContain("do NOT modify it");
+    expect(refineLs).toContain("614.4 x 460.8 pt (landscape)");
+
+    const firstLs = buildCraftLlmPrompt({
+      item: { slug: "wide-week", kind: "alternative", slot: "week", title: "Wide Week", pillLabel: "Wide", description: "" },
+      userPrompt: "adapt it",
+      isRefine: true,
+      previewPageId: "week-alt:wide-week",
+      profile: "rmpro",
+      operation: "first-landscape",
+    });
+    expect(firstLs).toContain("seeded with a copy of the portrait source as DESIGN REFERENCE ONLY");
+    expect(firstLs).toContain("is not a completed refinement");
+
+    const refineP = buildCraftLlmPrompt({
+      item: { slug: "wide-week", kind: "alternative", slot: "week", title: "Wide Week", pillLabel: "Wide", description: "" },
+      userPrompt: "tighten it",
+      isRefine: true,
+      previewPageId: "week-alt:wide-week",
+      profile: "rmpro",
+      operation: "refine-portrait",
+    });
+    expect(refineP).toContain("Edit ONLY `crafted/items/wide-week.typ`");
+    expect(refineP).toContain("Do not create a landscape module if none exists");
 
     const strHour = structuredClone(cfg);
     strHour.templates.day_weekday.left.find((b: any) => b.type === "schedule").start_hour = "7";
@@ -1998,6 +2033,53 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(rolled?.activeVersion).toBe(1);
       expect(await readCraftedItemSource(tmpCraft, "timeblock-week")).toContain("// v1");
 
+      // L7 version lineage: whole-item versions with per-orientation source references.
+      // v1 = portrait-only seed (legacy single-string source) -> no landscape module.
+      // v2 = landscape refine on the grandfathered item -> seeds the landscape module,
+      //      inherits the portrait source reference. v3 = portrait refine -> new portrait
+      //      snapshot, landscape reference inherited. Switching restores BOTH modules.
+      await upsertCraftedItemVersion(
+        tmpCraft,
+        { slug: "lineage-item", kind: "page", cadence: "template", templateGroup: "Structured", title: "Lineage", pillLabel: "Lin", description: "d" },
+        "// portrait v1\n#let render(prof, f) = {}\n",
+        "seed",
+        "v1",
+      );
+      const linV2 = await upsertCraftedItemVersion(
+        tmpCraft,
+        { slug: "lineage-item", kind: "page", cadence: "template", templateGroup: "Structured", title: "Lineage", pillLabel: "Lin", description: "d" },
+        { landscape: "// landscape v2\n#let render(prof, f) = {}\n" },
+        "landscape refine",
+        "v2",
+        null,
+        { orientation: "landscape", baseVersion: 1 },
+      );
+      expect(linV2.versions.at(-1)!.orientation).toBe("landscape");
+      expect(linV2.versions.at(-1)!.sources).toEqual({ portrait: 1, landscape: 2 });
+      const linV3 = await upsertCraftedItemVersion(
+        tmpCraft,
+        { slug: "lineage-item", kind: "page", cadence: "template", templateGroup: "Structured", title: "Lineage", pillLabel: "Lin", description: "d" },
+        { portrait: "// portrait v3\n#let render(prof, f) = {}\n" },
+        "portrait refine",
+        "v3",
+        null,
+        { orientation: "portrait", baseVersion: 2 },
+      );
+      expect(linV3.versions.at(-1)!.sources).toEqual({ portrait: 3, landscape: 2 });
+      // Untouched modules keep their content; switching to v2 restores portrait v1 + landscape v2
+      expect(await readCraftedItemSource(tmpCraft, "lineage-item", undefined, "portrait")).toContain("portrait v3");
+      expect(await readCraftedItemSource(tmpCraft, "lineage-item", undefined, "landscape")).toContain("landscape v2");
+      const switched = await switchCraftedItemVersion(tmpCraft, "lineage-item", 2);
+      expect(switched?.activeVersion).toBe(2);
+      expect(await readCraftedItemSource(tmpCraft, "lineage-item", undefined, "portrait")).toContain("portrait v1");
+      expect(await readCraftedItemSource(tmpCraft, "lineage-item", undefined, "landscape")).toContain("landscape v2");
+      // Switching to the grandfathered v1 REMOVES the landscape module again
+      await switchCraftedItemVersion(tmpCraft, "lineage-item", 1);
+      expect(await readCraftedItemSource(tmpCraft, "lineage-item", undefined, "landscape")).toBeNull();
+      expect(await readCraftedItemSource(tmpCraft, "lineage-item", undefined, "portrait")).toContain("portrait v1");
+      // Versioned reads: landscape falls back to the portrait snapshot on legacy versions
+      expect(await readCraftedItemSource(tmpCraft, "lineage-item", 1, "landscape")).toContain("portrait v1");
+
       await upsertCraftedItemVersion(
         tmpCraft,
         {
@@ -2033,6 +2115,21 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(regTyp).toContain('#import "items/timeblock-week.typ" as c_timeblock_week');
       expect(regTyp).toContain('#import "items/budget-pulse.typ" as c_budget_pulse');
       expect(regTyp).toContain('#import "items/sprint-retro.typ" as c_sprint_retro');
+
+      // L7 registry dispatch (SETUP.md section 7): landscape modules dispatch by full
+      // page dimensions; absent landscape modules keep the unconditional portrait branch.
+      const regLs = generateCraftedRegistryTyp(manifest, new Set(["timeblock-week", "sprint-retro"]));
+      expect(regLs).toContain('#import "items/timeblock-week.landscape.typ" as ls_c_timeblock_week');
+      expect(regLs).toContain('#import "items/sprint-retro.landscape.typ" as ls_c_sprint_retro');
+      expect(regLs).toContain('if ctx.pw > ctx.ph { return ls_c_timeblock_week.render(prof, cfg, ctx) }; return c_timeblock_week.render(prof, cfg, ctx)');
+      expect(regLs).toContain('if f.pw > f.ph { return ls_c_sprint_retro.render(prof, f) }; return c_sprint_retro.render(prof, f)');
+      // budget-pulse has no landscape module: legacy unconditional dispatch, no ls_ import
+      expect(regLs).not.toContain("ls_c_budget_pulse");
+      expect(regLs).toContain('return c_budget_pulse.render(prof, cfg, ctx)');
+      // Alias collision guard: a real slug ending in -landscape must never collide with a generated ls_ alias
+      const regLegacy = generateCraftedRegistryTyp(manifest);
+      expect(regLegacy).toContain('return c_timeblock_week.render(prof, cfg, ctx)');
+      expect(regLegacy).not.toContain("ls_");
 
       // Validate config + breakdown with crafted context
       const liveCfg = normalizeConfig(Bun.YAML.parse(await readFile(path.join(SRC_REPO, "config", "2027.yaml"), "utf8")));
@@ -2087,7 +2184,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
 
   test("embedded LLM crafts Week alternative + Monthly companion, refines, verifies adaptive nav & safe zones, and prunes on delete", async () => {
     const userHome = await mkdtemp(path.join(os.tmpdir(), "diary-craft-e2e-"));
-    let mockToolPayload = { path: "", content: "" };
+    let mockToolQueue: Array<{ path: string; content: string }> = [];
     let gwCalls = 0;
 
     // Mock Direct AI Gateway server returning tool_calls to write the exact crafted Typst file
@@ -2099,7 +2196,8 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
           const body = (await req.json()) as any;
           gwCalls += 1;
           const hasToolMsg = Array.isArray(body.messages) && body.messages.some((m: any) => m.role === "tool");
-          if (!hasToolMsg) {
+          if (mockToolQueue.length > 0) {
+            const payload = mockToolQueue.shift()!;
             return new Response(
               JSON.stringify({
                 choices: [
@@ -2114,7 +2212,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
                           type: "function",
                           function: {
                             name: "write_file",
-                            arguments: JSON.stringify(mockToolPayload),
+                            arguments: JSON.stringify(payload),
                           },
                         },
                       ],
@@ -2125,6 +2223,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
               { headers: { "Content-Type": "application/json" } },
             );
           }
+          void hasToolMsg;
           return new Response(
             JSON.stringify({
               choices: [
@@ -2171,18 +2270,21 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
     };
 
     try {
-      // 1. Craft a Week Layout Alternative via embedded LLM
-      mockToolPayload = {
-        path: "crafted/items/timeblock-week.typ",
-        content: [
+      // 1. Craft a Week Layout Alternative via embedded LLM (L7: BOTH orientation modules)
+      const tbWeekBody = (label: string) =>
+        [
           '#import "../../lib/components.typ": p-pt, p-col, sans, mono, hrule, section-label, lined-block, dot-notes-block',
+          `// ${label} module`,
           "#let render(prof, cfg, ctx) = {",
-          '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Weekly Timeblocks (v1)", lines: 5, spacing: 20pt)',
+          `  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Weekly Timeblocks (v1)", lines: 5, spacing: 20pt)`,
           '  dot-notes-block(prof, ctx.ml, ctx.body_top + 135pt, ctx.body_w, ctx.body_h - 140pt, label-text: "Weekly Focus Grid")',
           "}",
           "",
-        ].join("\n"),
-      };
+        ].join("\n");
+      mockToolQueue = [
+        { path: "crafted/items/timeblock-week.typ", content: tbWeekBody("portrait") },
+        { path: "crafted/items/timeblock-week.landscape.typ", content: tbWeekBody("landscape") },
+      ];
       const craftWkRes = await fetch(`${u}/api/crafted/craft`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2204,18 +2306,20 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(craftWkDone.config.options.week_variant).toBe("timeblock-week");
       expect(craftWkDone.afterPreviewUrl).toContain("/api/previews/crafted-timeblock-week-v1.png");
 
-      // 2. Refine Week alternative (v1 -> v2) and verify Before/After previews + version rollback
-      mockToolPayload = {
-        path: "crafted/items/timeblock-week.typ",
-        content: [
-          '#import "../../lib/components.typ": p-pt, p-col, sans, mono, hrule, section-label, lined-block, dot-notes-block',
-          "#let render(prof, cfg, ctx) = {",
-          '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Weekly Timeblocks (v2)", lines: 6, spacing: 19pt)',
-          '  dot-notes-block(prof, ctx.ml, ctx.body_top + 150pt, ctx.body_w, ctx.body_h - 155pt, label-text: "Deep Work Notes")',
-          "}",
-          "",
-        ].join("\n"),
-      };
+      // 2. Refine Week alternative (v1 -> v2, portrait module only) and verify Before/After previews + version rollback
+      mockToolQueue = [
+        {
+          path: "crafted/items/timeblock-week.typ",
+          content: [
+            '#import "../../lib/components.typ": p-pt, p-col, sans, mono, hrule, section-label, lined-block, dot-notes-block',
+            "#let render(prof, cfg, ctx) = {",
+            '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Weekly Timeblocks (v2)", lines: 6, spacing: 19pt)',
+            '  dot-notes-block(prof, ctx.ml, ctx.body_top + 150pt, ctx.body_w, ctx.body_h - 155pt, label-text: "Deep Work Notes")',
+            "}",
+            "",
+          ].join("\n"),
+        },
+      ];
       const refRes = await fetch(`${u}/api/crafted/timeblock-week/refine`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2236,18 +2340,22 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(swRes.status).toBe(200);
       expect(((await swRes.json()) as any).item.activeVersion).toBe(1);
 
-      // 3. Craft a Monthly Companion Page + seed extra Yearly/Diary/Weekly/Template pages to stress adaptive nav & hub!
-      mockToolPayload = {
-        path: "crafted/items/budget-pulse.typ",
-        content: [
+      // 3. Craft a Monthly Companion Page (L7: BOTH orientation modules)
+      //    + seed extra Yearly/Diary/Weekly/Template pages to stress adaptive nav & hub!
+      const budgetBody = (label: string) =>
+        [
           '#import "../../lib/components.typ": lined-block, dot-notes-block',
+          `// ${label} module`,
           "#let render(prof, cfg, ctx) = {",
           '  lined-block(prof, ctx.ml, ctx.body_top, ctx.body_w, label-text: "Monthly Budget Check-In", lines: 6, spacing: 20pt)',
           '  dot-notes-block(prof, ctx.ml, ctx.body_top + 155pt, ctx.body_w, ctx.body_h - 160pt, label-text: "Notes & Adjustments")',
           "}",
           "",
-        ].join("\n"),
-      };
+        ].join("\n");
+      mockToolQueue = [
+        { path: "crafted/items/budget-pulse.typ", content: budgetBody("portrait") },
+        { path: "crafted/items/budget-pulse.landscape.typ", content: budgetBody("landscape") },
+      ];
       const craftMoRes = await fetch(`${u}/api/crafted/craft`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

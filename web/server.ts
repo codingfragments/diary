@@ -97,6 +97,7 @@ import {
 import {
   buildCraftLlmPrompt,
   buildCraftedValidationContext,
+  craftedItemFilePath,
   craftedItemRelPath,
   craftedPreviewPageId,
   deleteCraftedItem,
@@ -2274,9 +2275,47 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             const placeholderStub = isTemplate
               ? `// Placeholder stub for crafted template '${targetSpec.slug}'\n#let render(prof, f) = {}\n`
               : `// Placeholder stub for crafted page/alternative '${targetSpec.slug}'\n#let render(prof, cfg, ctx) = {}\n`;
-            const preExistingSource = isRefine
-              ? (await readCraftedItemSource(dataPaths.craftedDir, targetSpec.slug)) ?? placeholderStub
+
+            // L7 (SETUP.md section 7): per-orientation modules. Initial craft writes BOTH
+            // (portrait + landscape) from one design; refine edits ONLY the requested
+            // orientation's module; the first landscape refine seeds the landscape module
+            // from the portrait source (which itself stays untouched).
+            const hasPersistentLandscape = await (async () => {
+              try {
+                await stat(craftedItemFilePath(dataPaths.craftedDir, targetSpec.slug, "landscape"));
+                return true;
+              } catch {
+                return false;
+              }
+            })();
+            const craftOperation: "initial" | "refine-portrait" | "refine-landscape" | "first-landscape" = isRefine
+              ? orientation === "landscape"
+                ? hasPersistentLandscape
+                  ? "refine-landscape"
+                  : "first-landscape"
+                : "refine-portrait"
+              : "initial";
+
+            const prePortraitSource = isRefine
+              ? (await readCraftedItemSource(dataPaths.craftedDir, targetSpec.slug, undefined, "portrait")) ?? placeholderStub
               : placeholderStub;
+            const seedMap: Record<string, string> = {};
+            if (craftOperation === "initial") {
+              seedMap[targetSpec.slug] = placeholderStub;
+              seedMap[`${targetSpec.slug}.landscape`] = placeholderStub;
+            } else if (craftOperation === "first-landscape") {
+              // Seed the landscape module with the portrait source as design reference
+              seedMap[`${targetSpec.slug}.landscape`] = prePortraitSource;
+            }
+
+            // Sibling hash guards: the module this operation must NOT touch stays
+            // byte-identical from before the LLM run to after it (checked in the overlay).
+            const guardedPortraitHash = craftOperation === "refine-landscape" || craftOperation === "first-landscape"
+              ? await sha256File(craftedItemFilePath(dataPaths.craftedDir, targetSpec.slug, "portrait"))
+              : null;
+            const guardedLandscapeHash = craftOperation === "refine-portrait" && hasPersistentLandscape
+              ? await sha256File(craftedItemFilePath(dataPaths.craftedDir, targetSpec.slug, "landscape"))
+              : null;
 
             const promptText = buildCraftLlmPrompt({
               item: targetSpec,
@@ -2286,9 +2325,11 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
               previewPageId,
               profile,
               configName: activeName,
+              operation: craftOperation,
             });
 
-            let generatedSource: string | null = null;
+            let generatedPortrait: string | null = null;
+            let generatedLandscape: string | null = null;
             let llmOutput = "";
 
             await withTypstOverlay(
@@ -2317,15 +2358,61 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   throw new Error(`Embedded LLM exited with code ${llmRes.exitCode}: ${llmRes.output.slice(-400)}`);
                 }
 
-                const targetAbs = path.join(wsRoot, craftedItemRelPath(targetSpec.slug));
-                let postSource = "";
-                try {
-                  postSource = await readFile(targetAbs, "utf8");
-                } catch {
-                  throw new Error(`Embedded LLM did not write ${craftedItemRelPath(targetSpec.slug)}`);
-                }
-                if (!postSource.trim() || postSource === placeholderStub) {
-                  throw new Error(`Embedded LLM left ${craftedItemRelPath(targetSpec.slug)} unchanged from placeholder`);
+                const portraitAbs = path.join(wsRoot, craftedItemRelPath(targetSpec.slug, "portrait"));
+                const landscapeAbs = path.join(wsRoot, craftedItemRelPath(targetSpec.slug, "landscape"));
+                const readModule = async (abs: string, label: string): Promise<string> => {
+                  try {
+                    return await readFile(abs, "utf8");
+                  } catch {
+                    throw new Error(`Embedded LLM did not write ${label}`);
+                  }
+                };
+                const readOptional = async (abs: string): Promise<string | null> => {
+                  try {
+                    return await readFile(abs, "utf8");
+                  } catch {
+                    return null;
+                  }
+                };
+
+                if (craftOperation === "initial") {
+                  const postP = await readModule(portraitAbs, craftedItemRelPath(targetSpec.slug, "portrait"));
+                  const postL = await readModule(landscapeAbs, craftedItemRelPath(targetSpec.slug, "landscape"));
+                  if (!postP.trim() || postP === placeholderStub || !postL.trim() || postL === placeholderStub) {
+                    throw new Error("Embedded LLM left a module unchanged from the placeholder stub");
+                  }
+                  generatedPortrait = postP;
+                  generatedLandscape = postL;
+                } else if (craftOperation === "refine-portrait") {
+                  const postP = await readModule(portraitAbs, craftedItemRelPath(targetSpec.slug, "portrait"));
+                  if (!postP.trim() || postP === placeholderStub) {
+                    throw new Error(`Embedded LLM left ${craftedItemRelPath(targetSpec.slug, "portrait")} unchanged from placeholder`);
+                  }
+                  // Sibling guard: the landscape module (when present) must be untouched
+                  if (guardedLandscapeHash !== null) {
+                    const overlayLs = await readOptional(landscapeAbs);
+                    const overlayLsHash = overlayLs === null ? null : crypto.createHash("sha256").update(overlayLs, "utf8").digest("hex");
+                    if (overlayLsHash !== guardedLandscapeHash) {
+                      throw new Error("Orientation guard violated: the landscape module was modified during a portrait refinement");
+                    }
+                  }
+                  generatedPortrait = postP;
+                } else {
+                  // refine-landscape | first-landscape
+                  const postL = await readModule(landscapeAbs, craftedItemRelPath(targetSpec.slug, "landscape"));
+                  if (!postL.trim() || postL === placeholderStub) {
+                    throw new Error(`Embedded LLM left ${craftedItemRelPath(targetSpec.slug, "landscape")} unchanged from placeholder`);
+                  }
+                  if (craftOperation === "first-landscape" && postL === prePortraitSource) {
+                    throw new Error("First landscape refinement left the seeded portrait copy unchanged; it must be reworked into a landscape layout");
+                  }
+                  // Sibling guard: the portrait module must be untouched
+                  const overlayP = await readOptional(portraitAbs);
+                  const overlayPHash = overlayP === null ? null : crypto.createHash("sha256").update(overlayP, "utf8").digest("hex");
+                  if (overlayPHash !== guardedPortraitHash) {
+                    throw new Error("Orientation guard violated: the portrait module was modified during a landscape refinement");
+                  }
+                  generatedLandscape = postL;
                 }
 
                 // Verify Typst compiles cleanly on the mandatory matrix:
@@ -2369,20 +2456,20 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                     }
                   }
                 }
-                generatedSource = postSource;
               },
               undefined,
               {
                 craftedManifestOverride: prospectiveManifest,
-                seedCraftedFiles: { [targetSpec.slug]: preExistingSource },
+                seedCraftedFiles: seedMap,
               },
             );
 
-            if (!generatedSource) {
+            if (generatedPortrait === null && generatedLandscape === null) {
               throw new Error("Crafted source was not produced");
             }
 
             emitRunEvent(run, { type: "progress", pct: 88, stage: "Saving versioned crafted item..." });
+            const baseVersion = existingItem ? existingItem.activeVersion : null;
             const savedItem = await upsertCraftedItemVersion(
               dataPaths.craftedDir,
               {
@@ -2395,9 +2482,19 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 pillLabel: targetSpec.pillLabel,
                 description: targetSpec.description,
               },
-              generatedSource,
+              craftOperation === "initial"
+                ? { portrait: generatedPortrait!, landscape: generatedLandscape! }
+                : craftOperation === "refine-portrait"
+                  ? { portrait: generatedPortrait! }
+                  : { landscape: generatedLandscape! },
               targetSpec.prompt,
               llmOutput.split("\n").find((l) => l.trim().length > 0) || targetSpec.prompt,
+              null,
+              {
+                orientation: craftOperation === "initial" ? "both" : craftOperation === "refine-portrait" ? "portrait" : "landscape",
+                baseVersion,
+                previewOrientation: orientation,
+              },
             );
 
             // Auto-enable newly crafted item in the active config when requested
@@ -2432,12 +2529,22 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             }
 
             const { manifest: nextManifest, ctx: nextCtx } = await getCraftedContext();
-            const craftedDiffRec = computeUnifiedDiff(
-              craftedItemRelPath(savedItem.slug),
-              isRefine ? preExistingSource : undefined,
-              generatedSource,
-            );
-            const craftedDiffFiles = craftedDiffRec ? [craftedDiffRec] : [];
+            // Diffs: initial craft shows BOTH added modules; refine shows only the
+            // orientation-specific module that changed (SETUP.md section 7).
+            const craftedDiffFiles = [];
+            if (craftOperation === "initial") {
+              const dP = computeUnifiedDiff(craftedItemRelPath(savedItem.slug, "portrait"), undefined, generatedPortrait!);
+              const dL = computeUnifiedDiff(craftedItemRelPath(savedItem.slug, "landscape"), undefined, generatedLandscape!);
+              if (dP) craftedDiffFiles.push(dP);
+              if (dL) craftedDiffFiles.push(dL);
+            } else if (craftOperation === "refine-portrait") {
+              const dP = computeUnifiedDiff(craftedItemRelPath(savedItem.slug, "portrait"), prePortraitSource, generatedPortrait!);
+              if (dP) craftedDiffFiles.push(dP);
+            } else {
+              const preL = craftOperation === "first-landscape" ? prePortraitSource : undefined;
+              const dL = computeUnifiedDiff(craftedItemRelPath(savedItem.slug, "landscape"), preL, generatedLandscape!);
+              if (dL) craftedDiffFiles.push(dL);
+            }
             terminal = {
               type: "done",
               stage: isRefine ? `Refined '${savedItem.title}' (v${savedItem.activeVersion})` : `Crafted '${savedItem.title}' (v${savedItem.activeVersion})`,
