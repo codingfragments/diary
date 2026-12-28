@@ -3164,6 +3164,10 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
     expect(names).toContain("templates-2027-all-manta-individual.zip");
     expect(names).toContain("templates-2027-all-manta-individual-png.zip");
     expect(names).toContain("manifest.json");
+    // Landscape template variants ship in the kit by default (SETUP.md section 7)
+    expect(names).toContain("templates-2027-all-manta-no-header-landscape.pdf");
+    expect(names).toContain("templates-2027-all-manta-individual-landscape.zip");
+    expect(names).toContain("templates-2027-all-manta-individual-png-landscape.zip");
 
     // Download Complete Kit Bundle ZIP and verify every nested artifact is present and valid
     const kitRes = await fetch(`${baseUrl}${b.artifacts[0].url}`);
@@ -3173,6 +3177,7 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
     expect(kitFiles.has("templates-2027-all-manta-no-header.pdf")).toBe(true);
     expect(kitFiles.has("templates-2027-all-manta-individual.zip")).toBe(true);
     expect(kitFiles.has("templates-2027-all-manta-individual-png.zip")).toBe(true);
+    expect(kitFiles.has("templates-2027-all-manta-individual-png-landscape.zip")).toBe(true);
     expect(kitFiles.has("manifest.json")).toBe(true);
 
     // Verify nested individual templates PDF ZIP contains all 22 built-in headerless PDFs
@@ -3198,6 +3203,31 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
       expect(dv.getUint32(20, false)).toBe(2560);
     }
 
+    // Landscape PNG ZIP: 22 members with -manta-landscape.png names at 2560x1920
+    const indivPngsLs = readZipArchive(kitFiles.get("templates-2027-all-manta-individual-png-landscape.zip")!);
+    expect(indivPngsLs.size).toBe(22);
+    for (const [fn, bytes] of indivPngsLs) {
+      expect(fn.endsWith("-manta-landscape.png")).toBe(true);
+      expect(bytes[0]).toBe(0x89);
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      expect(dv.getUint32(16, false)).toBe(2560);
+      expect(dv.getUint32(20, false)).toBe(1920);
+    }
+
+    // Build orientation validation (SETUP.md section 7): full mode rejects landscape/both
+    const badOrient = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "full", profiles: ["rmpro"], orientation: "landscape" }),
+    });
+    expect(badOrient.status).toBe(400);
+    const badOrientValue = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "templates-all", profiles: ["rmpro"], orientation: "diagonal" }),
+    });
+    expect(badOrientValue.status).toBe(400);
+
     // Standalone `templates-all` mode ALSO outputs the individual PNGs ZIP (1620x2160 native for rmpro)
     const tplRes = await fetch(`${baseUrl}/api/build`, {
       method: "POST",
@@ -3214,6 +3244,32 @@ describe("Hosted multi-user Docker mode (queue, waitlist, rate limit, preview ca
     const rmDv = new DataView(firstRmproPng.buffer, firstRmproPng.byteOffset, firstRmproPng.byteLength);
     expect(rmDv.getUint32(16, false)).toBe(1620);
     expect(rmDv.getUint32(20, false)).toBe(2160);
+
+    // Default both also produced the landscape PNG ZIP (2160x1620 native for rmpro)
+    const pngArtLs = tplBody.build.artifacts.find((a: any) => a.filename === "templates-2027-all-rmpro-individual-png-landscape.zip");
+    expect(pngArtLs).toBeTruthy();
+    const rmproPngZipLs = readZipArchive(new Uint8Array(await (await fetch(`${baseUrl}${pngArtLs.url}`)).arrayBuffer()));
+    expect(rmproPngZipLs.size).toBe(22);
+    const firstRmproPngLs = rmproPngZipLs.keys().next().value!;
+    expect(firstRmproPngLs.endsWith("-rmpro-landscape.png")).toBe(true);
+    const rmLsBytes = rmproPngZipLs.values().next().value!;
+    const rmLsDv = new DataView(rmLsBytes.buffer, rmLsBytes.byteOffset, rmLsBytes.byteLength);
+    expect(rmLsDv.getUint32(16, false)).toBe(2160);
+    expect(rmLsDv.getUint32(20, false)).toBe(1620);
+
+    // Explicit portrait-only selection omits landscape artifacts entirely
+    const tplResPortrait = await fetch(`${baseUrl}/api/build`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "templates-all", profiles: ["rmpro"], orientation: "portrait" }),
+    });
+    expect(tplResPortrait.status).toBe(200);
+    const tplPortraitBody = (await tplResPortrait.json()) as any;
+    const portraitNames = tplPortraitBody.build.artifacts.map((a: any) => a.filename);
+    expect(portraitNames).toContain("templates-2027-all-rmpro-individual-png.zip");
+    expect(portraitNames.some((n: string) => n.includes("landscape"))).toBe(false);
+    expect(tplPortraitBody.build.linkCounts["rmpro-landscape"]).toBeUndefined();
+    expect(tplPortraitBody.build.linkCounts["rmpro"]).toBe(0);
 
     // Every finished build job also supports on-demand GET /api/builds/:id/bundle.zip ("Download All as one ZIP")
     const tplAllZipRes = await fetch(`${baseUrl}/api/builds/${tplBody.build.id}/bundle.zip`);

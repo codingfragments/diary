@@ -112,11 +112,12 @@ One PR per sub-phase, each stacked on the previous, none merged until the stack 
 
 ### L4: Exports and orientation packaging
 
-- [ ] `--orientation both|portrait|landscape` (default both) in CLI and Studio for templates, templates-all and all modes, following SETUP.md section 7 naming
-- [ ] Temporary directories, archive members, artifact records, manifests and link counts keyed by orientation
-- [ ] Full diary landscape PDFs included once L5 lands; until then full exports stay portrait-only
-- [ ] Native PPI landscape PNGs (Manta 2560 x 1920, Paper Pro 2160 x 1620, Nomad 1872 x 1404, iPad 2732 x 2048)
-- Acceptance: orientation selection, distinct artifact names, archive contents, PNG dimensions, cancellation and cleanup tests in `web/server.test.ts`
+- [x] `--orientation both|portrait|landscape` (default both) in CLI and Studio for templates, templates-all and all modes, following SETUP.md section 7 naming; explicit landscape/both rejected with 400 for full and sampler until L5; kit diary stays portrait exactly once per profile
+- [x] Temporary directories, archive members, artifact records, manifests and link counts keyed by orientation (portrait keys unchanged; landscape keys suffixed, template families in kit builds namespaced `templates-<profile>-landscape`)
+- [x] Full diary landscape PDFs deferred to L5 as planned; full exports stay portrait-only
+- [x] Native PPI landscape PNGs (Manta 2560 x 1920, Paper Pro 2160 x 1620, Nomad 1872 x 1404, iPad 2560 x 1920 at the shared 300 PPI canvas; SETUP.md corrected: iPad exports are canvas-native, not screen-native, same as portrait today)
+- [x] Studio build modal gains a Template orientation select (Both / Portrait / Landscape, disabled for full and sampler); selection travels via URL (`buildOrientation`), build request payload, and the estimate copy; `justfile` passes `--orientation` through `build-all`, `templates`, `templates-all`
+- Acceptance: CLI end-to-end both-orientation build verified (names, 22 members per ZIP, IHDR dims, no leftover scratch files, full+landscape rejected); web tests cover kit landscape membership, landscape IHDR, portrait-only selection (no landscape artifacts, no landscape link-count keys), and 400s for invalid or unsupported orientations; the 2 pre-existing fixture failures unchanged
 
 ### L5: Full landscape diary
 

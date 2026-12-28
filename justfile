@@ -75,8 +75,9 @@ sampler-landscape:
     @ls -lh {{out_dir}}/planner-2027-sampler-*-landscape.pdf {{out_dir}}/contact-sheet-landscape-*.png
 
 # Build Complete Kit (Full Diary + Combined Headerless Templates + Individual Templates ZIPs + Complete Bundle ZIP)
-build-all config="2027" profiles="manta,rmpro,ipad":
-    bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode all --out {{out_dir}}
+# orientation: both|portrait|landscape for the template exports (the kit diary stays portrait until L5)
+build-all config="2027" profiles="manta,rmpro,ipad" orientation="both":
+    bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode all --orientation {{orientation}} --out {{out_dir}}
 
 # Build full 2027 planner for both profiles with strict link checks, manifest parity, geometry/safe-zone verification, and freeze guard
 build config="config/2027.yaml":
@@ -148,12 +149,13 @@ backup dest="$HOME/Backups/diary-2027":
     ls -lh "$target"
 
 # Export enabled templates as standalone headerless PDFs + individual PDFs ZIP + native-resolution PNGs ZIP
-templates config="2027" profiles="manta,rmpro,ipad":
-    bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode templates --out {{out_dir}}
+# orientation: both|portrait|landscape (default both, SETUP.md section 7)
+templates config="2027" profiles="manta,rmpro,ipad" orientation="both":
+    bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode templates --orientation {{orientation}} --out {{out_dir}}
 
 # Export ALL templates as standalone headerless PDFs + individual PDFs ZIP + native-resolution PNGs ZIP, even when disabled in diary
-templates-all config="2027" profiles="manta,rmpro,ipad":
-    bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode templates-all --out {{out_dir}}
+templates-all config="2027" profiles="manta,rmpro,ipad" orientation="both":
+    bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode templates-all --orientation {{orientation}} --out {{out_dir}}
 
 # Render PNG previews for any PDF (usage: just preview out/calibration.pdf out/cal)
 preview pdf prefix dpi=preview_dpi:

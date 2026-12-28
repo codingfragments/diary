@@ -99,6 +99,11 @@ export function parseStudioUrl(pathname, search = "") {
 
   const rawBuildMode = qs.get("buildMode");
   const buildMode = rawBuildMode && VALID_BUILD_MODES.has(rawBuildMode) ? rawBuildMode : DEFAULT_BUILD_MODE;
+  const rawBuildOrientation = qs.get("buildOrientation");
+  const buildOrientation =
+    rawBuildOrientation === "portrait" || rawBuildOrientation === "landscape" || rawBuildOrientation === "both"
+      ? rawBuildOrientation
+      : "both";
 
   let buildProfiles = null;
   if (qs.has("buildProfiles")) {
@@ -182,6 +187,7 @@ export function parseStudioUrl(pathname, search = "") {
     fbStatus,
     modal,
     buildMode,
+    buildOrientation,
     buildProfiles,
     annTool,
     annColor,
@@ -286,6 +292,9 @@ export function buildStudioUrl(ui, opts = {}) {
     if (modal === "build") {
       if (ui.buildMode && ui.buildMode !== DEFAULT_BUILD_MODE && VALID_BUILD_MODES.has(ui.buildMode)) {
         qs.set("buildMode", ui.buildMode);
+      }
+      if (ui.buildOrientation && ui.buildOrientation !== "both") {
+        qs.set("buildOrientation", ui.buildOrientation);
       }
       if (Array.isArray(ui.buildProfiles) && !sameProfileSelection(ui.buildProfiles, defaultBuildProfiles)) {
         qs.set("buildProfiles", ui.buildProfiles.length > 0 ? ui.buildProfiles.join(",") : "none");

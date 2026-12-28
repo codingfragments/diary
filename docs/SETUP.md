@@ -209,7 +209,7 @@ The landscape manifest must equal the portrait manifest as an ordered list of `(
 | Individual PNGs ZIP | `templates-2027-all-rmpro-individual-png.zip` (`kanban-rmpro.png`) | `templates-2027-all-rmpro-individual-png-landscape.zip` (`kanban-rmpro-landscape.png`) |
 | Manifest | `manifest-rmpro.json` | `manifest-rmpro-landscape.json` |
 
-Temporary build directories, Studio artifact records, link counts and cache keys are keyed by orientation as well, so one orientation never overwrites the other's records. Landscape PNGs use the same native PPI per profile with swapped pixel dimensions (Manta 2560 x 1920, Paper Pro 2160 x 1620, Nomad 1872 x 1404, iPad 2732 x 2048).
+Temporary build directories, Studio artifact records, link counts and cache keys are keyed by orientation as well, so one orientation never overwrites the other's records. Landscape PNGs use the same export PPI per profile with swapped pixel dimensions (Manta 2560 x 1920, Paper Pro 2160 x 1620, Nomad 1872 x 1404, iPad 2560 x 1920 at the shared 300 PPI canvas; the iPad panel itself is 264 PPI, so its exports are canvas-native, not screen-native, same as portrait today).
 
 ### Adaptive layout contract
 

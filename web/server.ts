@@ -20,6 +20,25 @@ const CRC_TABLE = (() => {
   }
   return t;
 })();
+// Parse and validate the build orientation selection (SETUP.md section 7):
+// template-producing modes (templates, templates-all, all) default to both and
+// accept any explicit value; full and sampler stay portrait until L5.
+function parseBuildOrientation(
+  body: { orientation?: unknown },
+  mode: "all" | "full" | "sampler" | "templates" | "templates-all",
+): { ok: true; value: "both" | "portrait" | "landscape" } | { ok: false; error: string } {
+  const tplProducing = mode === "templates" || mode === "templates-all" || mode === "all";
+  if (body.orientation === undefined) return { ok: true, value: tplProducing ? "both" : "portrait" };
+  const v = String(body.orientation);
+  if (v !== "both" && v !== "portrait" && v !== "landscape") {
+    return { ok: false, error: "Invalid orientation: must be 'both', 'portrait' or 'landscape'" };
+  }
+  if (!tplProducing && v !== "portrait") {
+    return { ok: false, error: "Landscape or both orientation is not supported for full and sampler builds yet (landscape full diary ships in phase L5)" };
+  }
+  return { ok: true, value: v };
+}
+
 // Crafted Before/After snapshot filename convention (SETUP.md section 7):
 // portrait keeps the historical names; landscape gets a -landscape suffix so one
 // orientation never overwrites the other's snapshots.
@@ -987,7 +1006,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     return { ok: true, restoredFiles: snap.touchedFiles };
   }
 
-  // Shared PDF build execution used by synchronous POST /api/build and streaming POST /api/build/start
+  // Shared PDF build execution used by synchronous POST /api/build and streaming POST /api/build/start.
+  // orientationSel selects the template export orientations (SETUP.md section 7): the full
+  // diary and sampler stay portrait in L4; the landscape full diary ships in L5.
   async function executePdfBuild(
     mode: "all" | "full" | "sampler" | "templates" | "templates-all",
     profiles: string[],
@@ -997,14 +1018,27 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     onBeginFinalize?: () => void,
     extraProfiles?: Record<string, string>,
     downloadToken?: string,
+    orientationSel: "both" | "portrait" | "landscape" = "both",
   ): Promise<{ ok: true; build: BuildRecord } | { ok: false; status: number; error: string; log?: string }> {
+    const isAllKit = mode === "all";
+    const isTplExport = mode === "templates" || mode === "templates-all";
+    if (!isTplExport && !isAllKit && orientationSel === "landscape") {
+      return {
+        ok: false,
+        status: 400,
+        error: "Landscape orientation is not supported for full and sampler builds yet (landscape full diary ships in phase L5).",
+      };
+    }
     const { manifest: craftedManifest, ctx: craftedCtx } = cli.hosted
       ? { manifest: { schemaVersion: 1 as const, items: [] }, ctx: undefined }
       : await getCraftedContext();
-    const isAllKit = mode === "all";
-    const isTplExport = mode === "templates" || mode === "templates-all";
     const primaryTypstMode = isAllKit ? "full" : mode;
     const includeTemplatesExport = isTplExport || isAllKit;
+    const tplOrientations: Array<"portrait" | "landscape"> = includeTemplatesExport
+      ? orientationSel === "both"
+        ? ["portrait", "landscape"]
+        : [orientationSel]
+      : [];
     const tplSlugs =
       mode === "templates-all" || isAllKit
         ? mergedTemplateCatalog(craftedManifest).map((t) => t.slug)
@@ -1047,46 +1081,40 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           }
           const prof = profiles[idx]!;
           const basePct = 10 + Math.round(idx * perProfWeight);
-          const pdfName = isTplExport
-            ? `templates-${cfgToUse.year}-${mode === "templates-all" ? "all" : "enabled"}-${prof}-no-header.pdf`
-            : `diary-${cfgToUse.year}-${primaryTypstMode}-${prof}.pdf`;
-          const pdfPath = path.join(bdir, pdfName);
 
-          onProgress?.(basePct, `Compiling ${prof} (${primaryTypstMode})...`, `typst compile --input profile=${prof} --input mode=${primaryTypstMode} planner.typ`);
-          const comp = await runCmd(
-            [
-              "typst",
-              "compile",
-              ...fontFlags,
-              "--input",
-              `profile=${prof}`,
-              "--input",
-              `config=${cfgRel}`,
-              "--input",
-              `mode=${primaryTypstMode}`,
-              "planner.typ",
-              pdfPath,
-            ],
-            workRoot,
-            180_000,
-            signal,
-          );
-          logs.push(`[typst compile ${prof}/${primaryTypstMode}] exit=${comp.exitCode}`);
-          if (comp.stderr.trim()) logs.push(comp.stderr.trim());
-          if (comp.aborted) {
-            return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-          }
-          if (comp.exitCode !== 0) {
-            return { ok: false as const, status: 500, error: `Typst compile failed for ${prof}`, log: logs.join("\n") };
-          }
+          if (!isTplExport) {
+            // ---- Primary diary / sampler document (portrait; the landscape full diary ships in L5) ----
+            const pdfName = `diary-${cfgToUse.year}-${primaryTypstMode}-${prof}.pdf`;
+            const pdfPath = path.join(bdir, pdfName);
 
-          let parsedManifest: Array<{ id: string; page: number }> = [];
-          if (isTplExport) {
-            parsedManifest = tplSlugs.map((slug, i) => ({
-              id: `template-bare-${slug}`,
-              page: i + 1,
-            }));
-          } else {
+            onProgress?.(basePct, `Compiling ${prof} (${primaryTypstMode})...`, `typst compile --input profile=${prof} --input mode=${primaryTypstMode} planner.typ`);
+            const comp = await runCmd(
+              [
+                "typst",
+                "compile",
+                ...fontFlags,
+                "--input",
+                `profile=${prof}`,
+                "--input",
+                `config=${cfgRel}`,
+                "--input",
+                `mode=${primaryTypstMode}`,
+                "planner.typ",
+                pdfPath,
+              ],
+              workRoot,
+              180_000,
+              signal,
+            );
+            logs.push(`[typst compile ${prof}/${primaryTypstMode}] exit=${comp.exitCode}`);
+            if (comp.stderr.trim()) logs.push(comp.stderr.trim());
+            if (comp.aborted) {
+              return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+            }
+            if (comp.exitCode !== 0) {
+              return { ok: false as const, status: 500, error: `Typst compile failed for ${prof}`, log: logs.join("\n") };
+            }
+
             onProgress?.(
               basePct + Math.round(perProfWeight * 0.4),
               `Extracting ${prof} manifest & counting links...`,
@@ -1117,280 +1145,338 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             if (ev.exitCode !== 0) {
               return { ok: false as const, status: 500, error: `Manifest extraction failed for ${prof}`, log: ev.stderr };
             }
-            parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
-          }
-          manifests[prof] = parsedManifest;
+            const parsedManifest = JSON.parse(ev.stdout) as Array<{ id: string; page: number }>;
+            manifests[prof] = parsedManifest;
 
-          const st = await stat(pdfPath);
-          linkCounts[prof] = await countPdfLinks(pdfPath);
-          onProgress?.(
-            basePct + Math.round(perProfWeight * 0.8),
-            `Verified ${prof} (${parsedManifest.length} pages, ${linkCounts[prof]} links)`,
-            `${prof}: ${parsedManifest.length} pages, ${linkCounts[prof]} links (${Math.round(st.size / 1024)} KB)`,
-          );
-
-          artifacts.push({
-            filename: pdfName,
-            label: isTplExport
-              ? `${profLabel(prof)} Combined Templates PDF (No Header)`
-              : isAllKit
+            const st = await stat(pdfPath);
+            linkCounts[prof] = await countPdfLinks(pdfPath);
+            onProgress?.(
+              basePct + Math.round(perProfWeight * 0.8),
+              `Verified ${prof} (${parsedManifest.length} pages, ${linkCounts[prof]} links)`,
+              `${prof}: ${parsedManifest.length} pages, ${linkCounts[prof]} links (${Math.round(st.size / 1024)} KB)`,
+            );
+            artifacts.push({
+              filename: pdfName,
+              label: isAllKit
                 ? `${profLabel(prof)} Full Diary PDF`
                 : `${profLabel(prof)} PDF (${mode})`,
-            sizeBytes: st.size,
-            url: `/api/builds/${buildId}/${pdfName}`,
-            kind: "pdf",
-          });
-
-          // For `all` mode, ALSO compile the combined headerless templates PDF for this device
-          if (isAllKit) {
-            const tplPdfName = `templates-${cfgToUse.year}-all-${prof}-no-header.pdf`;
-            const tplPdfPath = path.join(bdir, tplPdfName);
-            onProgress?.(
-              basePct + Math.round(perProfWeight * 0.62),
-              `Compiling ${prof} combined headerless templates...`,
-              `Compiling ${tplPdfName} (${tplSlugs.length} templates)...`,
-            );
-            const tplComp = await runCmd(
-              [
-                "typst",
-                "compile",
-                ...fontFlags,
-                "--input",
-                `profile=${prof}`,
-                "--input",
-                `config=${cfgRel}`,
-                "--input",
-                "mode=templates-all",
-                "planner.typ",
-                tplPdfPath,
-              ],
-              workRoot,
-              120_000,
-              signal,
-            );
-            if (tplComp.aborted || signal?.aborted) {
-              return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-            }
-            if (tplComp.exitCode !== 0) {
-              logs.push(tplComp.stderr.trim());
-              return { ok: false as const, status: 500, error: `Templates compile failed for ${prof}`, log: logs.join("\n") };
-            }
-            const tStat = await stat(tplPdfPath);
-            artifacts.push({
-              filename: tplPdfName,
-              label: `${profLabel(prof)} Combined Templates PDF (No Header)`,
-              sizeBytes: tStat.size,
-              url: `/api/builds/${buildId}/${tplPdfName}`,
+              sizeBytes: st.size,
+              url: `/api/builds/${buildId}/${pdfName}`,
               kind: "pdf",
             });
+
+            if (mode === "sampler") {
+              onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
+              const prevPrefix = path.join(bdir, `prev-${prof}`);
+              const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], workRoot, 60_000, signal);
+              if (ppm.aborted || signal?.aborted) {
+                return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+              }
+              if (ppm.exitCode === 0) {
+                const prevFiles = (await readdir(bdir))
+                  .filter((f) => f.startsWith(`prev-${prof}-`) && f.endsWith(".png"))
+                  .sort()
+                  .map((f) => path.join(bdir, f));
+                if (prevFiles.length > 0) {
+                  const csName = `contact-sheet-${prof}.png`;
+                  const csPath = path.join(bdir, csName);
+                  const csRes = await renderTypstContactSheet(repoRoot, prevFiles, csPath, 4, signal);
+                  await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
+                  if ((!csRes.ok && csRes.aborted) || signal?.aborted) {
+                    return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                  }
+                  if (!csRes.ok) {
+                    logs.push(`WARNING: native Typst contact sheet failed for ${prof}: ${csRes.error}`);
+                  }
+                  if (csRes.ok) {
+                    const csStat = await stat(csPath);
+                    artifacts.push({
+                      filename: csName,
+                      label: `${profLabel(prof)} Contact Sheet`,
+                      sizeBytes: csStat.size,
+                      url: `/api/builds/${buildId}/${csName}`,
+                      kind: "png",
+                    });
+                  }
+                }
+              }
+            }
           }
 
           if (includeTemplatesExport) {
-            onProgress?.(
-              basePct + Math.round(perProfWeight * 0.8),
-              `Packaging individual ${prof} template PDFs into ZIP...`,
-              `Compiling ${tplSlugs.length} individual headerless PDFs for ${prof}...`,
-            );
-            const indivDir = path.join(bdir, `indiv-${prof}`);
-            await mkdir(indivDir, { recursive: true });
-            try {
-              for (const slug of tplSlugs) {
-                if (signal?.aborted) {
-                  return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-                }
-                const singlePdf = path.join(indivDir, `${slug}-${prof}.pdf`);
-                const sc = await runCmd(
-                  [
-                    "typst",
-                    "compile",
-                    ...fontFlags,
-                    "--input",
-                    `profile=${prof}`,
-                    "--input",
-                    `config=${cfgRel}`,
-                    "--input",
-                    "mode=page",
-                    "--input",
-                    `page_type=tpl-bare:${slug}`,
-                    "planner.typ",
-                    singlePdf,
-                  ],
-                  workRoot,
-                  60_000,
-                  signal,
-                );
-                if (sc.aborted || signal?.aborted) {
-                  return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-                }
-                if (sc.exitCode !== 0) {
-                  return { ok: false as const, status: 500, error: `Failed compiling individual template ${slug} (${prof})`, log: sc.stderr };
-                }
+            // ---- Template exports: one pass per selected orientation (SETUP.md section 7) ----
+            for (const tplOrientation of tplOrientations) {
+              if (signal?.aborted) {
+                return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
               }
-              const zipName = `templates-${cfgToUse.year}-${mode === "templates-all" || isAllKit ? "all" : "enabled"}-${prof}-individual.zip`;
-              const zipPath = path.join(bdir, zipName);
-              // Bundle ZIP creation via pure-Bun ZIP writer (no python3 runtime dependency)
-              try {
-                const files = (await readdir(indivDir)).filter((f) => f.endsWith(".pdf")).sort();
-                const bufs: Buffer[] = [];
-                const central: Buffer[] = [];
-                let offset = 0;
-                for (const fn of files) {
-                  const data = await readFile(path.join(indivDir, fn));
-                  const nameBuf = Buffer.from(fn, "utf8");
-                  const crc = crc32(data);
-                  const compressed = zlibDeflateRaw(data);
-                  const lh = Buffer.alloc(30);
-                  lh.writeUInt32LE(0x04034b50, 0);
-                  lh.writeUInt16LE(20, 4); // version needed
-                  lh.writeUInt16LE(0x0800, 6); // UTF-8 flag
-                  lh.writeUInt16LE(8, 8); // deflate
-                  lh.writeUInt32LE(crc, 14);
-                  lh.writeUInt32LE(compressed.length, 18);
-                  lh.writeUInt32LE(data.length, 22);
-                  lh.writeUInt16LE(nameBuf.length, 26);
-                  bufs.push(lh, nameBuf, compressed);
-                  const ch = Buffer.alloc(46);
-                  ch.writeUInt32LE(0x02014b50, 0);
-                  ch.writeUInt16LE(20, 4);
-                  ch.writeUInt16LE(20, 6);
-                  ch.writeUInt16LE(0x0800, 8);
-                  ch.writeUInt16LE(8, 10);
-                  ch.writeUInt32LE(crc, 16);
-                  ch.writeUInt32LE(compressed.length, 20);
-                  ch.writeUInt32LE(data.length, 24);
-                  ch.writeUInt16LE(nameBuf.length, 28);
-                  ch.writeUInt32LE(offset, 42);
-                  central.push(ch, nameBuf);
-                  offset += 30 + nameBuf.length + compressed.length;
-                }
-                const cdStart = offset;
-                const eocd = Buffer.alloc(22);
-                eocd.writeUInt32LE(0x06054b50, 0);
-                eocd.writeUInt16LE(files.length, 8);
-                eocd.writeUInt16LE(files.length, 10);
-                eocd.writeUInt32LE(central.reduce((s, b) => s + b.length, 0), 12);
-                eocd.writeUInt32LE(cdStart, 16);
-                const out = Buffer.concat([...bufs, ...central, eocd]);
-                await writeFile(zipPath, out);
-              } catch (zipErr: any) {
-                return { ok: false as const, status: 500, error: `Failed creating template ZIP (${prof}): ${zipErr?.message ?? zipErr}`, log: logs.join("\n") };
-              }
-              const zStat = await stat(zipPath);
-              artifacts.push({
-                filename: zipName,
-                label: `${profLabel(prof)} Individual PDFs (ZIP)`,
-                sizeBytes: zStat.size,
-                url: `/api/builds/${buildId}/${zipName}`,
-                kind: "zip",
-              });
-            } finally {
-              await rm(indivDir, { recursive: true, force: true }).catch(() => undefined);
-            }
+              const sfx = tplOrientation === "landscape" ? "-landscape" : "";
+              const orientLabel = tplOrientation === "landscape" ? " (Landscape)" : "";
+              const scopeName = mode === "templates" ? "enabled" : "all";
+              const tplTypstMode = mode === "templates" ? "templates" : "templates-all";
 
-            // ALSO render all single templates as native-resolution headerless PNGs in a ZIP (Supernote MyStyle / tablet templates)
-            const pngPpi = nativeTemplatePpi(prof);
-            const pngTypstMode = mode === "templates" ? "templates" : "templates-all";
-            onProgress?.(
-              basePct + Math.round(perProfWeight * 0.88),
-              `Packaging individual ${prof} template PNGs into ZIP (${tplSlugs.length} files)...`,
-              `Rendering ${tplSlugs.length} native-resolution PNG templates for ${prof} (${pngPpi} PPI)...`,
-            );
-            const indivPngDir = path.join(bdir, `indiv-png-${prof}`);
-            await mkdir(indivPngDir, { recursive: true });
-            try {
-              const pc = await runCmd(
+              // 1. Combined headerless templates PDF (the primary document for standalone template modes)
+              const tplPdfName = `templates-${cfgToUse.year}-${scopeName}-${prof}-no-header${sfx}.pdf`;
+              const tplPdfPath = path.join(bdir, tplPdfName);
+              onProgress?.(
+                basePct + Math.round(perProfWeight * 0.5),
+                `Compiling ${prof} combined headerless templates${sfx}...`,
+                `Compiling ${tplPdfName} (${tplSlugs.length} templates, ${tplOrientation})...`,
+              );
+              const tplComp = await runCmd(
                 [
                   "typst",
                   "compile",
                   ...fontFlags,
-                  "--format",
-                  "png",
-                  "--ppi",
-                  String(pngPpi),
                   "--input",
                   `profile=${prof}`,
                   "--input",
                   `config=${cfgRel}`,
                   "--input",
-                  `mode=${pngTypstMode}`,
+                  `mode=${tplTypstMode}`,
+                  "--input",
+                  `orientation=${tplOrientation}`,
                   "planner.typ",
-                  path.join(indivPngDir, "page-{0p}.png"),
+                  tplPdfPath,
                 ],
                 workRoot,
                 120_000,
                 signal,
               );
-              if (pc.aborted || signal?.aborted) {
+              logs.push(`[typst compile ${prof}/${tplTypstMode}${sfx}] exit=${tplComp.exitCode}`);
+              if (tplComp.stderr.trim()) logs.push(tplComp.stderr.trim());
+              if (tplComp.aborted || signal?.aborted) {
                 return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
               }
-              if (pc.exitCode !== 0) {
-                logs.push(pc.stderr.trim());
-                return { ok: false as const, status: 500, error: `Failed rendering template PNGs (${prof})`, log: logs.join("\n") };
+              if (tplComp.exitCode !== 0) {
+                return { ok: false as const, status: 500, error: `Templates compile failed for ${prof} (${tplOrientation})`, log: logs.join("\n") };
               }
-              const renderedPngs = (await readdir(indivPngDir))
-                .filter((f) => f.endsWith(".png"))
-                .sort((a, b) => Number.parseInt(a.replace(/\D+/g, ""), 10) - Number.parseInt(b.replace(/\D+/g, ""), 10));
-              if (renderedPngs.length !== tplSlugs.length) {
-                return {
-                  ok: false as const,
-                  status: 500,
-                  error: `Template PNG count mismatch for ${prof}: expected ${tplSlugs.length}, got ${renderedPngs.length}`,
-                  log: logs.join("\n"),
-                };
-              }
-              const pngZipEntries: Array<{ name: string; data: Uint8Array }> = [];
-              for (let ti = 0; ti < tplSlugs.length; ti++) {
-                const pngData = new Uint8Array(await readFile(path.join(indivPngDir, renderedPngs[ti]!)));
-                pngZipEntries.push({ name: `${tplSlugs[ti]}-${prof}.png`, data: pngData });
-              }
-              const pngZipName = `templates-${cfgToUse.year}-${mode === "templates-all" || isAllKit ? "all" : "enabled"}-${prof}-individual-png.zip`;
-              const pngZipPath = path.join(bdir, pngZipName);
-              const pngZipBytes = createZipArchive(pngZipEntries);
-              await writeFile(pngZipPath, pngZipBytes);
+              const tStat = await stat(tplPdfPath);
+              // Synthetic manifest for headerless template pages (they deliberately carry no anchors)
+              const mkey = isTplExport ? `${prof}${sfx}` : `templates-${prof}${sfx}`;
+              manifests[mkey] = tplSlugs.map((slug, i) => ({
+                id: `template-bare-${slug}`,
+                page: i + 1,
+              }));
+              linkCounts[mkey] = await countPdfLinks(tplPdfPath);
               artifacts.push({
-                filename: pngZipName,
-                label: `${profLabel(prof)} Individual PNGs (ZIP)`,
-                sizeBytes: pngZipBytes.length,
-                url: `/api/builds/${buildId}/${pngZipName}`,
-                kind: "zip",
+                filename: tplPdfName,
+                label: `${profLabel(prof)} Combined Templates PDF (No Header)${orientLabel}`,
+                sizeBytes: tStat.size,
+                url: `/api/builds/${buildId}/${tplPdfName}`,
+                kind: "pdf",
               });
-            } finally {
-              await rm(indivPngDir, { recursive: true, force: true }).catch(() => undefined);
-            }
-          }
 
-          if (mode === "sampler" || isTplExport) {
-            onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof} contact sheet...`, `Rendering contact sheet for ${prof}...`);
-            const prevPrefix = path.join(bdir, `prev-${prof}`);
-            const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", pdfPath, prevPrefix], workRoot, 60_000, signal);
-            if (ppm.aborted || signal?.aborted) {
-              return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
-            }
-            if (ppm.exitCode === 0) {
-              const prevFiles = (await readdir(bdir))
-                .filter((f) => f.startsWith(`prev-${prof}-`) && f.endsWith(".png"))
-                .sort()
-                .map((f) => path.join(bdir, f));
-              if (prevFiles.length > 0) {
-                const csName = `contact-sheet-${prof}.png`;
-                const csPath = path.join(bdir, csName);
-                const csRes = await renderTypstContactSheet(repoRoot, prevFiles, csPath, 4, signal);
-                await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
-                if ((!csRes.ok && csRes.aborted) || signal?.aborted) {
+              // 2. Individual single-page headerless PDFs ZIP
+              onProgress?.(
+                basePct + Math.round(perProfWeight * 0.8),
+                `Packaging individual ${prof} template PDFs${sfx} into ZIP...`,
+                `Compiling ${tplSlugs.length} individual headerless PDFs for ${prof}${sfx}...`,
+              );
+              const indivDir = path.join(bdir, `indiv-${prof}${sfx}`);
+              await mkdir(indivDir, { recursive: true });
+              try {
+                for (const slug of tplSlugs) {
+                  if (signal?.aborted) {
+                    return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                  }
+                  const singlePdf = path.join(indivDir, `${slug}-${prof}${sfx}.pdf`);
+                  const sc = await runCmd(
+                    [
+                      "typst",
+                      "compile",
+                      ...fontFlags,
+                      "--input",
+                      `profile=${prof}`,
+                      "--input",
+                      `config=${cfgRel}`,
+                      "--input",
+                      "mode=page",
+                      "--input",
+                      `page_type=tpl-bare:${slug}`,
+                      "--input",
+                      `orientation=${tplOrientation}`,
+                      "planner.typ",
+                      singlePdf,
+                    ],
+                    workRoot,
+                    60_000,
+                    signal,
+                  );
+                  if (sc.aborted || signal?.aborted) {
+                    return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                  }
+                  if (sc.exitCode !== 0) {
+                    return { ok: false as const, status: 500, error: `Failed compiling individual template ${slug} (${prof}${sfx})`, log: sc.stderr };
+                  }
+                }
+                const zipName = `templates-${cfgToUse.year}-${scopeName}-${prof}-individual${sfx}.zip`;
+                const zipPath = path.join(bdir, zipName);
+                // Bundle ZIP creation via pure-Bun ZIP writer (no python3 runtime dependency)
+                try {
+                  const files = (await readdir(indivDir)).filter((f) => f.endsWith(".pdf")).sort();
+                  const bufs: Buffer[] = [];
+                  const central: Buffer[] = [];
+                  let offset = 0;
+                  for (const fn of files) {
+                    const data = await readFile(path.join(indivDir, fn));
+                    const nameBuf = Buffer.from(fn, "utf8");
+                    const crc = crc32(data);
+                    const compressed = zlibDeflateRaw(data);
+                    const lh = Buffer.alloc(30);
+                    lh.writeUInt32LE(0x04034b50, 0);
+                    lh.writeUInt16LE(20, 4); // version needed
+                    lh.writeUInt16LE(0x0800, 6); // UTF-8 flag
+                    lh.writeUInt16LE(8, 8); // deflate
+                    lh.writeUInt32LE(crc, 14);
+                    lh.writeUInt32LE(compressed.length, 18);
+                    lh.writeUInt32LE(data.length, 22);
+                    lh.writeUInt16LE(nameBuf.length, 26);
+                    bufs.push(lh, nameBuf, compressed);
+                    const ch = Buffer.alloc(46);
+                    ch.writeUInt32LE(0x02014b50, 0);
+                    ch.writeUInt16LE(20, 4);
+                    ch.writeUInt16LE(20, 6);
+                    ch.writeUInt16LE(0x0800, 8);
+                    ch.writeUInt16LE(8, 10);
+                    ch.writeUInt32LE(crc, 16);
+                    ch.writeUInt32LE(compressed.length, 20);
+                    ch.writeUInt32LE(data.length, 24);
+                    ch.writeUInt16LE(nameBuf.length, 28);
+                    ch.writeUInt32LE(offset, 42);
+                    central.push(ch, nameBuf);
+                    offset += 30 + nameBuf.length + compressed.length;
+                  }
+                  const cdStart = offset;
+                  const eocd = Buffer.alloc(22);
+                  eocd.writeUInt32LE(0x06054b50, 0);
+                  eocd.writeUInt16LE(files.length, 8);
+                  eocd.writeUInt16LE(files.length, 10);
+                  eocd.writeUInt32LE(central.reduce((s, b) => s + b.length, 0), 12);
+                  eocd.writeUInt32LE(cdStart, 16);
+                  const out = Buffer.concat([...bufs, ...central, eocd]);
+                  await writeFile(zipPath, out);
+                } catch (zipErr: any) {
+                  return { ok: false as const, status: 500, error: `Failed creating template ZIP (${prof}${sfx}): ${zipErr?.message ?? zipErr}`, log: logs.join("\n") };
+                }
+                const zStat = await stat(zipPath);
+                artifacts.push({
+                  filename: zipName,
+                  label: `${profLabel(prof)} Individual PDFs (ZIP)${orientLabel}`,
+                  sizeBytes: zStat.size,
+                  url: `/api/builds/${buildId}/${zipName}`,
+                  kind: "zip",
+                });
+              } finally {
+                await rm(indivDir, { recursive: true, force: true }).catch(() => undefined);
+              }
+
+              // 3. Individual native-resolution headerless PNGs ZIP (Supernote MyStyle / tablet templates)
+              const pngPpi = nativeTemplatePpi(prof);
+              onProgress?.(
+                basePct + Math.round(perProfWeight * 0.88),
+                `Packaging individual ${prof} template PNGs${sfx} into ZIP (${tplSlugs.length} files)...`,
+                `Rendering ${tplSlugs.length} native-resolution PNG templates for ${prof}${sfx} (${pngPpi} PPI)...`,
+              );
+              const indivPngDir = path.join(bdir, `indiv-png-${prof}${sfx}`);
+              await mkdir(indivPngDir, { recursive: true });
+              try {
+                const pc = await runCmd(
+                  [
+                    "typst",
+                    "compile",
+                    ...fontFlags,
+                    "--format",
+                    "png",
+                    "--ppi",
+                    String(pngPpi),
+                    "--input",
+                    `profile=${prof}`,
+                    "--input",
+                    `config=${cfgRel}`,
+                    "--input",
+                    `mode=${tplTypstMode}`,
+                    "--input",
+                    `orientation=${tplOrientation}`,
+                    "planner.typ",
+                    path.join(indivPngDir, "page-{0p}.png"),
+                  ],
+                  workRoot,
+                  120_000,
+                  signal,
+                );
+                if (pc.aborted || signal?.aborted) {
                   return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
                 }
-                if (!csRes.ok) {
-                  logs.push(`WARNING: native Typst contact sheet failed for ${prof}: ${csRes.error}`);
+                if (pc.exitCode !== 0) {
+                  logs.push(pc.stderr.trim());
+                  return { ok: false as const, status: 500, error: `Failed rendering template PNGs (${prof}${sfx})`, log: logs.join("\n") };
                 }
-                if (csRes.ok) {
-                  const csStat = await stat(csPath);
-                  artifacts.push({
-                    filename: csName,
-                    label: `${profLabel(prof)} Contact Sheet`,
-                    sizeBytes: csStat.size,
-                    url: `/api/builds/${buildId}/${csName}`,
-                    kind: "png",
-                  });
+                const renderedPngs = (await readdir(indivPngDir))
+                  .filter((f) => f.endsWith(".png"))
+                  .sort((a, b) => Number.parseInt(a.replace(/\D+/g, ""), 10) - Number.parseInt(b.replace(/\D+/g, ""), 10));
+                if (renderedPngs.length !== tplSlugs.length) {
+                  return {
+                    ok: false as const,
+                    status: 500,
+                    error: `Template PNG count mismatch for ${prof}${sfx}: expected ${tplSlugs.length}, got ${renderedPngs.length}`,
+                    log: logs.join("\n"),
+                  };
+                }
+                const pngZipEntries: Array<{ name: string; data: Uint8Array }> = [];
+                for (let ti = 0; ti < tplSlugs.length; ti++) {
+                  const pngData = new Uint8Array(await readFile(path.join(indivPngDir, renderedPngs[ti]!)));
+                  pngZipEntries.push({ name: `${tplSlugs[ti]}-${prof}${sfx}.png`, data: pngData });
+                }
+                const pngZipName = `templates-${cfgToUse.year}-${scopeName}-${prof}-individual-png${sfx}.zip`;
+                const pngZipPath = path.join(bdir, pngZipName);
+                const pngZipBytes = createZipArchive(pngZipEntries);
+                await writeFile(pngZipPath, pngZipBytes);
+                artifacts.push({
+                  filename: pngZipName,
+                  label: `${profLabel(prof)} Individual PNGs (ZIP)${orientLabel}`,
+                  sizeBytes: pngZipBytes.length,
+                  url: `/api/builds/${buildId}/${pngZipName}`,
+                  kind: "zip",
+                });
+              } finally {
+                await rm(indivPngDir, { recursive: true, force: true }).catch(() => undefined);
+              }
+
+              // 4. Contact sheet for standalone template modes (one per orientation)
+              if (isTplExport) {
+                onProgress?.(basePct + Math.round(perProfWeight * 0.9), `Rendering ${prof}${sfx} contact sheet...`, `Rendering contact sheet for ${prof}${sfx}...`);
+                const prevPrefix = path.join(bdir, `prev-${prof}${sfx}`);
+                const ppm = await runCmd(["pdftoppm", "-r", "120", "-png", tplPdfPath, prevPrefix], workRoot, 60_000, signal);
+                if (ppm.aborted || signal?.aborted) {
+                  return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                }
+                if (ppm.exitCode === 0) {
+                  const prevFiles = (await readdir(bdir))
+                    .filter((f) => f.startsWith(`prev-${prof}${sfx}-`) && f.endsWith(".png"))
+                    .sort()
+                    .map((f) => path.join(bdir, f));
+                  if (prevFiles.length > 0) {
+                    const csName = `contact-sheet-${prof}${sfx}.png`;
+                    const csPath = path.join(bdir, csName);
+                    const csRes = await renderTypstContactSheet(repoRoot, prevFiles, csPath, 4, signal);
+                    await Promise.all(prevFiles.map((f) => rm(f, { force: true })));
+                    if ((!csRes.ok && csRes.aborted) || signal?.aborted) {
+                      return { ok: false as const, status: 499, error: "Build cancelled by user", log: logs.join("\n") };
+                    }
+                    if (!csRes.ok) {
+                      logs.push(`WARNING: native Typst contact sheet failed for ${prof}${sfx}: ${csRes.error}`);
+                    }
+                    if (csRes.ok) {
+                      const csStat = await stat(csPath);
+                      artifacts.push({
+                        filename: csName,
+                        label: `${profLabel(prof)} Contact Sheet${orientLabel}`,
+                        sizeBytes: csStat.size,
+                        url: `/api/builds/${buildId}/${csName}`,
+                        kind: "png",
+                      });
+                    }
+                  }
                 }
               }
             }
@@ -1412,7 +1498,12 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     onProgress?.(90, "Verifying manifest invariants & profile parity...", "Checking manifest sequence, uniqueness, and profile parity...");
 
     const firstProf = profiles[0]!;
-    const firstManifest = manifests[firstProf] ?? [];
+    // Primary document family per orientation (standalone template builds key by
+    // profile + orientation; diary and sampler builds key by profile alone).
+    const primaryKeys: string[] = isTplExport
+      ? tplOrientations.map((o) => `${firstProf}${o === "landscape" ? "-landscape" : ""}`)
+      : [firstProf];
+    const firstManifest = manifests[primaryKeys[0]!] ?? [];
     if (firstManifest.length === 0) {
       return { ok: false, status: 500, error: "Generated manifest is empty", log: logs.join("\n") };
     }
@@ -1436,11 +1527,14 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     }
 
     let parityOk = true;
-    const firstJson = JSON.stringify(firstManifest);
-    for (const prof of profiles.slice(1)) {
-      if (JSON.stringify(manifests[prof]) !== firstJson) {
-        parityOk = false;
-        logs.push(`ERROR: Manifest parity mismatch between ${firstProf} and ${prof}!`);
+    for (let ki = 0; ki < primaryKeys.length; ki++) {
+      const keyJson = JSON.stringify(manifests[primaryKeys[ki]!]);
+      const orientSfx = isTplExport ? (tplOrientations[ki] === "landscape" ? "-landscape" : "") : "";
+      for (const prof of profiles.slice(1)) {
+        if (JSON.stringify(manifests[`${prof}${orientSfx}`]) !== keyJson) {
+          parityOk = false;
+          logs.push(`ERROR: Manifest parity mismatch between ${firstProf} and ${prof} (${primaryKeys[ki]})!`);
+        }
       }
     }
     if (!parityOk) {
@@ -2840,6 +2934,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             profiles?: string[];
             profilesData?: Record<string, Record<string, unknown>>;
             config?: unknown;
+            orientation?: string;
           };
           const mode: "all" | "full" | "sampler" | "templates" | "templates-all" =
             body.mode === "all"
@@ -2851,6 +2946,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   : body.mode === "templates-all"
                     ? "templates-all"
                     : "full";
+          const orientationSel = parseBuildOrientation(body, mode);
+          if (!orientationSel.ok) return jsonRes({ error: orientationSel.error }, 400);
+
           const defaults = await loadBuiltinHostedDefaults();
           const builtinNames = new Set(defaults.profileList.map((p) => p.name));
           const extraProfiles: Record<string, string> = {};
@@ -2927,6 +3025,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   },
                   Object.keys(extraProfiles).length > 0 ? extraProfiles : undefined,
                   capToken,
+                  orientationSel.value,
                 );
                 terminalEvent = !res.ok
                   ? { type: "error", error: res.error, line: res.log }
@@ -2962,6 +3061,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
             mode?: "all" | "full" | "sampler" | "templates" | "templates-all";
             profiles?: string[];
             config?: unknown;
+            orientation?: string;
           };
           const mode: "all" | "full" | "sampler" | "templates" | "templates-all" =
             body.mode === "all"
@@ -2973,6 +3073,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                   : body.mode === "templates-all"
                     ? "templates-all"
                     : "full";
+          const orientationSel = parseBuildOrientation(body, mode);
+          if (!orientationSel.ok) return jsonRes({ error: orientationSel.error }, 400);
+
           const requestedProfiles = Array.isArray(body.profiles) && body.profiles.length > 0 ? body.profiles : ["manta", "rmpro"];
           const knownProfs = new Set((await listAllProfiles(dataPaths)).map((p) => p.name));
           const profiles = [...new Set(requestedProfiles)].filter((p) => knownProfs.has(p));
@@ -2989,7 +3092,7 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           }
 
           if (!isAsync) {
-            const res = await executePdfBuild(mode, profiles, cfgToUse);
+            const res = await executePdfBuild(mode, profiles, cfgToUse, undefined, undefined, undefined, undefined, undefined, orientationSel.value);
             if (!res.ok) return jsonRes({ error: res.error, log: res.log }, res.status);
             return jsonRes({ ok: true, build: res.build });
           }
@@ -3012,6 +3115,9 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
                 () => {
                   run.finalizing = true;
                 },
+                undefined,
+                undefined,
+                orientationSel.value,
               );
               terminalEvent = !res.ok
                 ? { type: "error", error: res.error, line: res.log }

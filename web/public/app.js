@@ -87,6 +87,7 @@ const state = {
   focusedProfile: null,
   buildModalOpen: false,
   buildMode: DEFAULT_BUILD_MODE,
+  buildOrientation: "both",
   buildProfiles: null,
   craftModalOpen: false,
   craftRefiningSlug: null,
@@ -566,6 +567,7 @@ function getCurrentUiStateForUrl() {
     fbStatus: fbFilterEl?.value || DEFAULT_FB_STATUS,
     modal,
     buildMode: buildModeEl?.value || state.buildMode || DEFAULT_BUILD_MODE,
+    buildOrientation: $("#build-orientation")?.value || state.buildOrientation || "both",
     buildProfiles: state.buildModalOpen ? getSelectedBuildProfilesFromDom() : state.buildProfiles,
     annTool: ANN.tool,
     annColor: ANN.color,
@@ -651,7 +653,11 @@ function openBuildModal({ historyMode = "push" } = {}) {
   if (state.buildMode && $("#build-mode")) {
     $("#build-mode").value = state.buildMode;
   }
+  if ($("#build-orientation")) {
+    $("#build-orientation").value = state.buildOrientation || "both";
+  }
   updateBuildEstimate();
+  updateBuildOrientationVisibility();
   if (Array.isArray(state.buildProfiles)) {
     applyBuildProfilesToDom(state.buildProfiles);
   }
@@ -749,21 +755,44 @@ function markDirty() {
   schedulePreview();
 }
 
+function updateBuildOrientationVisibility() {
+  const mode = $("#build-mode")?.value || state.buildMode || DEFAULT_BUILD_MODE;
+  const sel = $("#build-orientation");
+  if (sel) {
+    const tplProducing = mode === "templates" || mode === "templates-all" || mode === "all";
+    sel.disabled = !tplProducing;
+    sel.parentElement?.classList.toggle("muted", !tplProducing);
+    sel.title = tplProducing
+      ? "Orientation of the template exports. The kit diary stays portrait."
+      : "Portrait only until the landscape diary layouts land (L5)";
+  }
+}
+
 function updateBuildEstimate() {
   if (!state.config) return;
+  updateBuildOrientationVisibility();
   const bd = computeClientBreakdown(state.config);
   const mode = $("#build-mode")?.value || state.buildMode || DEFAULT_BUILD_MODE;
+  const orientSel = $("#build-orientation")?.value || state.buildOrientation || "both";
+  const orientText =
+    mode === "templates" || mode === "templates-all" || mode === "all"
+      ? orientSel === "both"
+        ? " in portrait + landscape"
+        : orientSel === "landscape"
+          ? " in landscape"
+          : " in portrait"
+      : "";
   const tplTotal = (state.templateCatalog || []).length || 22;
   const enabledTpl = bd.enabled_tpl_count || 0;
   const est = $("#build-estimate");
   const btn = $("#btn-run-build");
   if (est) {
     if (mode === "all") {
-      est.textContent = `Complete Kit: ${bd.total} diary pages + ${tplTotal} templates (combined PDF, individual PDF & native PNG ZIPs + Complete Bundle ZIP)`;
+      est.textContent = `Complete Kit: ${bd.total} diary pages + ${tplTotal} templates${orientText} (combined PDF, individual PDF & native PNG ZIPs + Complete Bundle ZIP)`;
     } else if (mode === "templates-all") {
-      est.textContent = `All ${tplTotal} templates: combined headerless PDF + individual PDFs ZIP + native-resolution PNGs ZIP`;
+      est.textContent = `All ${tplTotal} templates${orientText}: combined headerless PDF + individual PDFs ZIP + native-resolution PNGs ZIP`;
     } else if (mode === "templates") {
-      est.textContent = `${enabledTpl} enabled template(s): combined headerless PDF + individual PDFs ZIP + native-resolution PNGs ZIP`;
+      est.textContent = `${enabledTpl} enabled template(s)${orientText}: combined headerless PDF + individual PDFs ZIP + native-resolution PNGs ZIP`;
     } else if (mode === "sampler") {
       est.textContent = `Sampler: 1 page per active type + contact sheets`;
     } else {
@@ -5432,6 +5461,8 @@ async function applyUrlState(parsed, { isInitial = false } = {}) {
     // 7. Build modal options
     state.buildMode = parsed.buildMode || DEFAULT_BUILD_MODE;
     if ($("#build-mode")) $("#build-mode").value = state.buildMode;
+    state.buildOrientation = parsed.buildOrientation || "both";
+    if ($("#build-orientation")) $("#build-orientation").value = state.buildOrientation;
     updateBuildEstimate();
     if (Array.isArray(parsed.buildProfiles)) {
       const validNames = new Set((state.profileList || []).map((p) => p.name));
@@ -6126,6 +6157,11 @@ function wireEvents() {
   $("#btn-open-build").addEventListener("click", () => openBuildModal({ historyMode: "push" }));
   $("#btn-close-build").addEventListener("click", () => closeBuildModal({ historyMode: "push" }));
   $("#build-backdrop").addEventListener("click", () => closeBuildModal({ historyMode: "push" }));
+  $("#build-orientation")?.addEventListener("change", (e) => {
+    state.buildOrientation = e.target.value || "both";
+    updateBuildEstimate();
+    syncUrlFromState("replace");
+  });
   $("#build-mode").addEventListener("change", (e) => {
     state.buildMode = e.target.value;
     updateBuildEstimate();
@@ -6230,6 +6266,9 @@ function wireEvents() {
 
     try {
       const reqBody = { mode, profiles, config: state.config };
+      if (mode === "templates" || mode === "templates-all" || mode === "all") {
+        reqBody.orientation = $("#build-orientation")?.value || state.buildOrientation || "both";
+      }
       if (state.studio.hosted) {
         const profilesData = {};
         for (const pn of profiles) {
