@@ -75,6 +75,63 @@ justfile               renders all profiles, sampler, manifest parity, PNG previ
 - New projects go into reserved spare pages, never inserted.
 - Re-render, verify manifest, replace the PDF on the device only if the device keeps annotations by page index. Test this once with a throwaway copy first.
 
+## Phase 7: Landscape mode (L0 to L6, stacked PRs)
+
+One PR per sub-phase, each stacked on the previous, none merged until the stack is accepted. CI only triggers on PRs targeting `main`, so every stacked PR runs its acceptance checks locally before the next one starts. Never run `just freeze` inside this stack (it would rewrite the frozen manifest).
+
+### L0: Docs (this is the spec, see SETUP.md section 7)
+
+- [x] Landscape section in `docs/SETUP.md`: orientation input, geometry, provisional zones, profile override block, logical pagination invariance, canonical export naming, adaptive layout contract, LLM dual-orientation craft contract, acceptance split
+- [x] Decisions and triage findings recorded in `docs/SUMMARY.md`
+
+### L1: Orientation plumbing
+
+- [ ] `lib/orientation.typ` with `prof-landscape(prof)`: swap page dims, deep-merge nested `landscape:` overrides, fallbacks for absent and partial blocks, bottom zones translated to preserve bottom clearance
+- [ ] `planner.typ`: read and assert `orientation=portrait|landscape`, resolve the effective profile exactly once; portrait default byte-identical to today
+- [ ] Fix `tpl-geom()` embedded frame to derive from zones (`nav_bottom + 14` top, `footer_bottom - 2` bottom), preserving the current portrait 48/582 values
+- [ ] `landscape:` blocks in all four built-in profiles, provisional values, verify markers
+- [ ] `validateProfile()` landscape validation in `web/config-utils.ts` plus tests (absent, partial, valid, malformed)
+- [ ] Structural parity: landscape sampler and full compiles on all profiles, ordered `(id, page)` manifest equality vs portrait, separate `manifest-<profile>-landscape.json`, cross-profile parity diffs, physical PDF page count check
+- Acceptance: `just check`, `just build`, freeze check pass unchanged; portrait default equals explicit portrait; landscape geometry smoke tests; absent and partial override tests green
+
+### L2: Templates adaptive re-layout
+
+- [ ] All 22 built-in templates adapt via frame (`f.w > f.h`), including both Slides variants; Kanban widens from its 4-column portrait baseline
+- [ ] Verified in all three host frames: `tpl-bare:` standalone, `tpl:` diary section, section item pages
+- [ ] Portrait regression: template previews unchanged vs pre-L2
+- Acceptance: landscape PNG previews of every template reviewed on all profiles before stacking
+
+### L3: LLM Studio dual-orientation craft
+
+- [ ] `buildCraftLlmPrompt` states both frame sizes and the branch-on-frame rule for both signatures (`render(prof, f)` and `render(prof, cfg, ctx)`)
+- [ ] Craft flow verification: 4 mandatory compiles (manta, rmpro) x (portrait, landscape) plus the selected profile when different; failure blocks save
+- [ ] Orientation aware preview page ids and preview cache keys for crafted items
+- [ ] Annotator popup, general revision prompt and coordinate overlays stay portrait-only (documented scope)
+- Acceptance: craft and refine runs verified in both orientations; existing portrait craft behavior unchanged
+
+### L4: Exports and orientation packaging
+
+- [ ] `--orientation both|portrait|landscape` (default both) in CLI and Studio for templates, templates-all and all modes, following SETUP.md section 7 naming
+- [ ] Temporary directories, archive members, artifact records, manifests and link counts keyed by orientation
+- [ ] Full diary landscape PDFs included once L5 lands; until then full exports stay portrait-only
+- [ ] Native PPI landscape PNGs (Manta 2560 x 1920, Paper Pro 2160 x 1620, Nomad 1872 x 1404, iPad 2732 x 2048)
+- Acceptance: orientation selection, distinct artifact names, archive contents, PNG dimensions, cancellation and cleanup tests in `web/server.test.ts`
+
+### L5: Full landscape diary
+
+- [ ] Adaptive pass over every page family: year, extras (goals, logs, quarters, month variants), month, week, day (workday variants, weekend variants, notes), sections (TOC and item pages), notes pool, hub, crafted hosts
+- [ ] Nav chrome (tab bar, footer, header rules) landscape variants with tap targets at 20 pt minimum
+- [ ] Rendered PNG and safe-zone audit per page family in landscape
+- Acceptance: landscape full diary manifest ordered-equal to portrait, parity across profiles, visual review passed; landscape promoted from experimental
+
+### L6: Checks and final verification
+
+- [ ] `scripts/verify_pdf.py` parameterized by orientation (page size, safe zones, filenames) plus Nomad coverage
+- [ ] `just check` extended with landscape sampler/templates compile, links check, parity
+- [ ] Parity fixtures: 7 pinned sections, unpinned section, 24/25 section entries, 30/31 templates, weekday notes on, Sunday week start, crafted pages
+- [ ] Minimum link dimension audit recorded separately from pre-existing portrait exceptions
+- Acceptance: full profile x orientation matrix renders clean; frozen portrait guard untouched
+
 ## Long-Term Roadmap (M1 to M4)
 
 Agreed architectural decisions:

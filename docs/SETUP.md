@@ -45,7 +45,9 @@ Corners: measured on device. Paper Pro places its toolbar toggle in the top-left
 
 Week count: 53. `week_start` is configurable (`monday` default, or `sunday`). Under ISO Monday start, 1 to 3 Jan 2027 fall in ISO week 2026-W53 (`week-2026-W53`), followed by 2027 ISO weeks 01 to 52 (W52 ending Sun 2 Jan 2028). Under Sunday start, weeks run Sunday to Saturday anchored to Jan 1 (`week-2027-W01` starting Sun 27 Dec 2026 through `week-2027-W53` starting Sun 26 Dec 2027), owned by the month of their start Sunday (with week 1 owned by January).
 
-Exact total: 1 + 1 + 36 + 1 + 24 + 12 + 53 + 365 + 1 + 30 = **524 pages**.
+Exact total: 1 + 1 + 36 + 1 + 24 + 12 + 53 + 365 + 1 + 30 = **524 pages** (Phase 1 spec).
+
+The shipped architecture (unified `sections[]`, extras, optional Templates section, crafted pages) superseded this Phase 1 table. The canonical frozen full build is **569 pages** (`manifest.frozen.json`, see PLAN.md phase 6). Treat this table as history, not as the current page list.
 
 Page order (frozen at `v2027.0`):
 
@@ -154,3 +156,77 @@ Baseline values tuned from calibration photos on the e-paper devices (stored in 
 | `hour_height_mm` | 10 (verified comfortable) | 10 (verified comfortable) | 10 (rmpro baseline) |
 
 Fonts for all: Poppins Light, Regular, Medium; Noto Sans Mono Regular and Bold. Avoid Inter, Roboto and Arial.
+
+## 7. Landscape orientation
+
+Landscape is a second rendering of the same source: same page types, same labels, same page order, only geometry and layout adapt. It is delivered as standalone template exports (Templates modes) plus one complete full diary PDF per profile. The frozen portrait build and its manifest are never touched.
+
+### Orientation input
+
+`--input orientation=portrait|landscape` for `planner.typ`, default `portrait`. It is independent of `mode` and orthogonal to profile and config. `both` exists only at the CLI and Studio layer, where it expands to two separate compilations; it never reaches Typst.
+
+### Geometry
+
+Landscape page size: 614.4 x 460.8 pt (216.8 x 162.6 mm), 4:3. Dimensions are produced by swapping the loaded profile's `width_pt` and `height_pt`; renderers never hardcode either page size. 1 pt on page = 1 pt on device, same as portrait.
+
+### Zones (absolute coordinates, provisional)
+
+Landscape zones are absolute y coordinates measured from the landscape page top edge. They are NOT rotated or scaled portrait values: the top zones keep their positions and the bottom zones translate by the change in page height, preserving the 30.4 pt bottom clearance and the 20 pt footer tap targets. Navigation stays a horizontal bar at the top.
+
+| Zone | Portrait | Landscape |
+|---|---:|---:|
+| nav_top | 14 | 14 |
+| nav_bottom | 34 | 34 |
+| header_top | 50 | 50 |
+| header_bottom | 130 | 130 |
+| body_top | 140 | 140 |
+| body_bottom | 564 | 410.4 |
+| footer_top | 570 | 416.4 |
+| footer_bottom | 584 | 430.4 |
+
+No device has been calibrated in landscape yet. All landscape toolbar, corner and edge assumptions are unverified; a landscape calibration pass on device is required before any "verify" marker is removed here (same rule as section 1).
+
+### Profile override block
+
+Profiles may carry a `landscape:` block. Each nested dictionary (`margins_pt`, `nav_inset_pt`, `zones_pt`) merges field by field into the portrait values; a partial block never erases sibling fields. A profile without the block (or with a partial one) falls back to: swapped page dimensions, portrait margins and nav insets kept, and bottom zones translated to preserve their distance from the bottom edge.
+
+Initial provisional values: rmpro and ipad keep margins and nav insets 42.5/24 with nav insets 42.5/42.5; manta and nomad keep 40/24 with nav insets 40/24. Validation (in Studio `validateProfile` and as Typst asserts, since raw `just build` bypasses Studio): positive dimensions, ordered zones, nav height at least 20 pt, footer clearance, and a positive body height.
+
+### Logical pagination invariance
+
+Landscape changes visual arrangement only: columns, rows, spacing, label widths. It never changes page count, page membership or label order. Index capacities stay fixed (Templates index: one page up to 30 entries, then 24 per page; section TOC: 12 or 24 per page; header partitioning: 6 pinned or 5 plus Others). Landscape may render these pages in more columns, never in fewer pages.
+
+The landscape manifest must equal the portrait manifest as an ordered list of `(id, page)` records for the same config and crafted registry, and the physical PDF page count must equal the manifest length. Landscape manifests are separate files (`manifest-<profile>-landscape.json`). The portrait `manifest.frozen.json` and freeze guard are untouched.
+
+### Export naming (canonical)
+
+| Artifact | Portrait | Landscape |
+|---|---|---|
+| Full diary (just) | `planner-2027-rmpro.pdf` | `planner-2027-rmpro-landscape.pdf` |
+| Full diary (Studio/CLI) | `diary-2027-full-rmpro.pdf` | `diary-2027-full-rmpro-landscape.pdf` |
+| Templates no-header PDF | `templates-2027-all-rmpro-no-header.pdf` | `templates-2027-all-rmpro-no-header-landscape.pdf` |
+| Individual PDFs ZIP | `templates-2027-all-rmpro-individual.zip` (`kanban-rmpro.pdf`) | `templates-2027-all-rmpro-individual-landscape.zip` (`kanban-rmpro-landscape.pdf`) |
+| Individual PNGs ZIP | `templates-2027-all-rmpro-individual-png.zip` (`kanban-rmpro.png`) | `templates-2027-all-rmpro-individual-png-landscape.zip` (`kanban-rmpro-landscape.png`) |
+| Manifest | `manifest-rmpro.json` | `manifest-rmpro-landscape.json` |
+
+Temporary build directories, Studio artifact records, link counts and cache keys are keyed by orientation as well, so one orientation never overwrites the other's records. Landscape PNGs use the same native PPI per profile with swapped pixel dimensions (Manta 2560 x 1920, Paper Pro 2160 x 1620, Nomad 1872 x 1404, iPad 2732 x 2048).
+
+### Adaptive layout contract
+
+Every page and template renderer works from its frame dict (`f` for templates: `pw, ph, ml, mr, w, top, bot, h`; `ctx` for pages and alternatives: body bounds plus `pw` and `ph`). The rule: `f.w > f.h` selects the landscape arrangement, while row counts, spacing and detail levels must respect `f.h` and `f.bot`. Renderers never assume portrait heights or fixed y offsets from the portrait page.
+
+Templates must work in all three host frames: standalone export (`tpl-bare:`, inset 20 pt), diary Templates section (`tpl:`, nav at top, footer zone bottom), and section item pages (reduced height under the section header). Known baselines: Kanban is 4 columns in portrait; both Slides variants (plain and dotted) need landscape arrangements; the paper grids derive from the frame and adapt freely.
+
+### LLM dual-orientation craft contract
+
+The two existing crafted signatures stay: templates use `render(prof, f)`, alternatives and diary pages use `render(prof, cfg, ctx)`. `ctx` already carries `pw`, `ph` and body bounds. Every newly crafted item must look intentional in BOTH orientations and branch on the frame dimensions; the craft prompt states both frame sizes and forbids hardcoded portrait-only coordinates.
+
+Studio verification for a craft run compiles the preview page 4 times: (manta, rmpro) x (portrait, landscape), plus the selected profile when it is neither. Crafted items crafted before this contract are grandfathered portrait-only; their landscape export is best effort until refined.
+
+The annotator popup, the general revision prompt and preview coordinate overlays stay portrait-only until their coordinate systems and cache keys are orientation aware; that work is explicitly out of scope until the landscape diary layouts are accepted.
+
+### Acceptance split
+
+Structural parity (required from the plumbing phase on): clean compiles on all profiles, landscape manifest ordered-equal to portrait manifest, cross-profile parity, physical page count matches manifest.
+
+Layout acceptance (required before the landscape full diary is called done): rendered PNG review per page family in landscape, link and safe-zone geometry audit. Until then, landscape full-diary output is experimental and full exports do not default to both orientations; the Templates exports may ship both once their layouts pass review.

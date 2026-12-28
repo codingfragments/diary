@@ -88,6 +88,31 @@ Page order and page count stay identical across profiles.
 - Replace editable starter names in `config/2027.yaml` (6 projects, 5 areas) and add any personal fixed dates before `v2027.0` freeze.
 - Whether Manta's bottom page bar is normally kept visible (currently assumed visible, with footer at y = 570 to 584 pt).
 
+## Landscape mode (Dec 2026, PLAN.md phase 7)
+
+Decisions (all confirmed by the user):
+
+1. Scope: landscape template variants ship as standalone exports (no-header PDFs, individual PDF ZIPs, native PPI PNG ZIPs) with a `-landscape` suffix, plus one complete full diary landscape PDF per profile as a separate deliverable. The frozen portrait 569-page manifest is never touched.
+2. Built-in templates use adaptive re-layout: each renderer branches on the frame (`f.w > f.h`), no rotated-canvas shortcut. Most structured templates need real re-layout work.
+3. LLM Studio gets a dual-orientation contract: one crafted `render()` that must look intentional in portrait AND landscape; verification compiles (manta, rmpro) x (portrait, landscape).
+4. Packaging: `--orientation both|portrait|landscape`, default both, `-landscape` suffix naming per SETUP.md section 7.
+
+Triage findings folded into the plan (astra review of phases 0 and 1):
+
+- `tpl-geom()` embedded frame hardcodes 582 pt bottom; must derive from zones in L1 (portrait values preserved).
+- Landscape zones are absolute y coordinates with translated bottom zones, never rotated or scaled portrait values (table in SETUP.md section 7).
+- Manifest identity means ordered `(id, page)` record equality plus physical PDF page count, not just label lists; `freeze_check.py` permits appends so it is not an equality checker.
+- A clean compile and identical manifest do not prove landscape usability: page families keep absolute `place()` positions that can overflow invisibly. Acceptance is split into structural parity (L1) and layout acceptance (L5).
+- Templates must work in three host frames: standalone, diary Templates section, and section item pages (shortest frame).
+- Logical pagination is invariant: landscape never changes page count, index capacities or header partitioning.
+- `prof-landscape()` lives in a new `lib/orientation.typ`; orientation is an input, not a build mode.
+- CI only triggers on PRs targeting main, so each stacked PR runs its checks locally; never run `just freeze` in this stack.
+
+Open questions:
+
+- Landscape toolbar and corner geometry on every device is unverified; a landscape calibration pass on device is needed before removing verify markers in SETUP.md section 7.
+- Whether Manta's bottom page bar keeps its position and height in landscape is unknown.
+
 ## Long-term architecture decisions
 
 - **Single local user home (`~/.local/cf-diary/`):** stores personal `configs/`, `profiles/`, private `templates/`, `annotations/`, `requests/`, `builds/`, and `feedback.json`, overriding read-only bundled defaults via an ephemeral Typst overlay so `brew`/`mise` upgrades never overwrite user data.
