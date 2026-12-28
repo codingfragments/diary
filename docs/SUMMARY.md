@@ -4,14 +4,14 @@ What we discussed and decided so far. Facts carry their source or are marked as 
 
 ## Goal
 
-A custom, hyperlinked 2027 planner and diary for e-paper devices:
+A custom, hyperlinked 2027 planner and diary for e-paper devices plus one color tablet (iPad Pro running GoodNotes):
 
 - Templates built for my own workflow, not a generic store planner.
 - Full year coverage.
 - Navigation: year > month > week > day, plus projects and areas of interest.
 - One source, rendered per device, tuned for each device's screen.
 
-Target devices: Supernote Manta and reMarkable Paper Pro.
+Target devices: Supernote Manta, reMarkable Paper Pro, and iPad Pro running GoodNotes.
 
 ## Feasibility
 
@@ -23,13 +23,13 @@ Yes, as a hyperlinked PDF opened as a document.
 
 ## Device facts
 
-| | Supernote Manta | reMarkable Paper Pro |
-|---|---|---|
-| Screen | 10.7", 1920 x 2560, 300 PPI, mono | 11.8", 1620 x 2160, 229 PPI, color |
-| Aspect | 3:4 | 3:4 |
-| Source | supernote.com | from memory, not checked this session |
+| | Supernote Manta | reMarkable Paper Pro | iPad Pro (GoodNotes) |
+|---|---|---|---|
+| Screen | 10.7", 1920 x 2560, 300 PPI, mono | 11.8", 1620 x 2160, 229 PPI, color | 12.9" (2048 x 2732) or 13" M4 (2064 x 2752), 264 PPI, sRGB color |
+| Aspect | 3:4 | 3:4 | 3:4 |
+| Source | supernote.com | from memory, not checked this session | apple.com spec sheets, not verified on device |
 
-Both are 3:4, so one page geometry serves both. Page size: 460.8 x 614.4 pt (162.6 x 216.8 mm).
+All are 3:4, so one page geometry serves all. Page size: 460.8 x 614.4 pt (162.6 x 216.8 mm). The iPad Pro screens are exactly 3:4, so the same page fills them edge-to-edge with no letterboxing. GoodNotes follows internal PDF links, and its toolbars are translucent overlays that hide in full-screen mode, so the rmpro clearances are safe there.
 
 ## Tooling decision
 
@@ -65,15 +65,15 @@ Sample: Friday 15 January 2027 (ISO week 02) and week 02 (11 to 17 Jan). Files i
 
 Updated from Phase 2 calibration photos (`out/calibration.pdf` on both devices):
 
-| Setting | Manta | Paper Pro | Why |
-|---|---|---|---|
-| Faint gray | #b4b4b4 | #b8bcc8 | On both panels #ddd/#eee hairlines wash out; #ccc is borderline on Paper Pro |
-| Dot grid | #b0b0b0, r=0.65 pt | #a8aebd, r=0.65 pt | #c8c8c8 at 0.55 pt nearly disappears on Paper Pro and is too faint on Manta |
-| Line weight | 0.4 pt | 0.5 pt | 300 PPI Manta resolves 0.4 pt crisply; 229 PPI Paper Pro needs 0.5 pt for gray rules |
-| Left margin | 40 pt (14 mm) | 42.5 pt (15 mm) | Both devices open their vertical toolbar on the left (11 mm Manta, 12 mm Paper Pro), overlaying the page |
-| Top-right & bottom | Bottom 30 pt clear | Top-right 15 x 15 mm clear | Manta has a ~10 mm bottom page bar; Paper Pro has a top-right close (`x`) button |
-| Accent | none (#111111) | #1e66f5 (Latte blue) | Confirmed clean and legible on Paper Pro color panel |
-| Hour height | 10 mm | 10 mm | Verified comfortable for writing on all devices |
+| Setting | Manta | Paper Pro | iPad (GoodNotes) | Why |
+|---|---|---|---|---|
+| Faint gray | #b4b4b4 | #b8bcc8 | #b8bcc8 (rmpro baseline) | On both e-paper panels #ddd/#eee hairlines wash out; #ccc is borderline on Paper Pro. Backlit sRGB renders hairlines more crisply; revisit after on-device calibration |
+| Dot grid | #b0b0b0, r=0.65 pt | #a8aebd, r=0.65 pt | #a8aebd, r=0.65 pt (rmpro baseline) | #c8c8c8 at 0.55 pt nearly disappears on Paper Pro and is too faint on Manta |
+| Line weight | 0.4 pt | 0.5 pt | 0.5 pt (rmpro baseline) | 300 PPI Manta resolves 0.4 pt crisply; 229 PPI Paper Pro needs 0.5 pt for gray rules |
+| Left margin | 40 pt (14 mm) | 42.5 pt (15 mm) | 42.5 pt (mirrors rmpro) | Both e-paper devices open their vertical toolbar on the left (11 mm Manta, 12 mm Paper Pro), overlaying the page. GoodNotes tool rail is a translucent overlay, so rmpro clearance is safe |
+| Top-right & bottom | Bottom 30 pt clear | Top-right 15 x 15 mm clear | Mirrors rmpro | Manta has a ~10 mm bottom page bar; Paper Pro has a top-right close (`x`) button. GoodNotes bars are translucent overlays that hide in full-screen mode |
+| Accent | none (#111111) | #1e66f5 (Latte blue) | #1e66f5 (Latte blue) | Confirmed clean and legible on Paper Pro color panel; same accent keeps cross-device consistency |
+| Hour height | 10 mm | 10 mm | 10 mm | Verified comfortable for writing on all devices |
 
 Page order and page count stay identical across profiles.
 

@@ -30,14 +30,19 @@ sampler:
     rm -f {{out_dir}}/prev-sampler-*.png {{out_dir}}/contact-sheet-*.png
     typst compile {{font_flags}} --input profile=manta --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-manta.pdf
     typst compile {{font_flags}} --input profile=rmpro --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-rmpro.pdf
+    typst compile {{font_flags}} --input profile=ipad --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-ipad.pdf
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input mode=sampler > {{out_dir}}/manifest-sampler-manta.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input mode=sampler > {{out_dir}}/manifest-sampler-rmpro.json
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=ipad --input mode=sampler > {{out_dir}}/manifest-sampler-ipad.json
     @diff -u {{out_dir}}/manifest-sampler-manta.json {{out_dir}}/manifest-sampler-rmpro.json || { echo "ERROR: Manta and Paper Pro sampler manifests differ!"; exit 1; }
-    @echo "Sampler manifest parity OK (manta == rmpro)"
+    @diff -u {{out_dir}}/manifest-sampler-manta.json {{out_dir}}/manifest-sampler-ipad.json || { echo "ERROR: Manta and iPad sampler manifests differ!"; exit 1; }
+    @echo "Sampler manifest parity OK (manta == rmpro == ipad)"
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-manta.pdf {{out_dir}}/prev-sampler-manta
     pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-rmpro.pdf {{out_dir}}/prev-sampler-rmpro
+    pdftoppm -r {{preview_dpi}} -png {{out_dir}}/planner-2027-sampler-ipad.pdf {{out_dir}}/prev-sampler-ipad
     bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-manta.png {{out_dir}}/prev-sampler-manta-*.png
     bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-rmpro.png {{out_dir}}/prev-sampler-rmpro-*.png
+    bun run web/contact-sheet.ts {{out_dir}}/contact-sheet-ipad.png {{out_dir}}/prev-sampler-ipad-*.png
     @ls -lh {{out_dir}}/planner-2027-sampler-*.pdf {{out_dir}}/contact-sheet-*.png
 
 # Watch planner.typ sampler mode for a profile (default: rmpro)
@@ -46,7 +51,7 @@ watch-sampler profile="rmpro":
     typst watch {{font_flags}} --input profile={{profile}} --input mode=sampler planner.typ {{out_dir}}/planner-2027-sampler-{{profile}}.pdf
 
 # Build Complete Kit (Full Diary + Combined Headerless Templates + Individual Templates ZIPs + Complete Bundle ZIP)
-build-all config="2027" profiles="manta,rmpro":
+build-all config="2027" profiles="manta,rmpro,ipad":
     bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode all --out {{out_dir}}
 
 # Build full 2027 planner for both profiles with strict link checks, manifest parity, geometry/safe-zone verification, and freeze guard
@@ -54,16 +59,19 @@ build config="config/2027.yaml":
     @mkdir -p {{out_dir}}
     typst compile {{font_flags}} --input profile=manta --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-manta.pdf
     typst compile {{font_flags}} --input profile=rmpro --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-rmpro.pdf
+    typst compile {{font_flags}} --input profile=ipad --input config={{config}} --input mode=full planner.typ {{out_dir}}/planner-2027-ipad.pdf
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=manta --input config={{config}} --input mode=full > {{out_dir}}/manifest-manta.json
     typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=rmpro --input config={{config}} --input mode=full > {{out_dir}}/manifest-rmpro.json
+    typst eval {{font_flags}} 'query(<planner-page>).map(it => (id: it.value.id, page: it.location().page()))' --in planner.typ --input profile=ipad --input config={{config}} --input mode=full > {{out_dir}}/manifest-ipad.json
     @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-rmpro.json || { echo "ERROR: Manta and Paper Pro manifests differ!"; exit 1; }
+    @diff -u {{out_dir}}/manifest-manta.json {{out_dir}}/manifest-ipad.json || { echo "ERROR: Manta and iPad manifests differ!"; exit 1; }
     @cp {{out_dir}}/manifest-manta.json {{out_dir}}/manifest.json
-    @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro")'
+    @python3 -c 'import json; m = json.load(open("{{out_dir}}/manifest.json")); n = len(m); assert n > 0, "Empty manifest"; assert [x["page"] for x in m] == list(range(1, n + 1)), "Page numbering gap/overflow detected!"; assert len({x["id"] for x in m}) == n, "Duplicate page label detected!"; print(f"Full manifest OK: {n} unique labels, exact 1..{n} page sequence, manta == rmpro == ipad")'
     @python3 scripts/verify_pdf.py {{out_dir}}
     @if [ "{{config}}" = "config/2027.yaml" ] && [ -f manifest.frozen.json ]; then \
         python3 scripts/freeze_check.py manifest.frozen.json {{out_dir}}/manifest.json; \
     fi
-    @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json
+    @ls -lh {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/planner-2027-ipad.pdf {{out_dir}}/manifest.json
 
 # Run deep PDF verification on built full PDFs (geometry, link rects, toolbar/corner/bottom-bar safe zones, parity)
 verify:
@@ -86,19 +94,19 @@ backup dest="$HOME/Backups/diary-2027":
     @ts="$(date +%Y%m%d-%H%M%S)"; \
     target="{{dest}}/$ts"; \
     mkdir -p "$target"; \
-    cp {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/manifest.json config/2027.yaml "$target/"; \
+    cp {{out_dir}}/planner-2027-manta.pdf {{out_dir}}/planner-2027-rmpro.pdf {{out_dir}}/planner-2027-ipad.pdf {{out_dir}}/manifest.json config/2027.yaml "$target/"; \
     [ -f manifest.frozen.json ] && cp manifest.frozen.json "$target/" || true; \
     cp -R profiles "$target/profiles"; \
-    (cd "$target" && shasum -a 256 planner-2027-manta.pdf planner-2027-rmpro.pdf manifest.json > SHA256SUMS.txt); \
+    (cd "$target" && shasum -a 256 planner-2027-manta.pdf planner-2027-rmpro.pdf planner-2027-ipad.pdf manifest.json > SHA256SUMS.txt); \
     echo "Backup created at $target"; \
     ls -lh "$target"
 
 # Export enabled templates as standalone headerless PDFs + individual PDFs ZIP + native-resolution PNGs ZIP
-templates config="2027" profiles="manta,rmpro":
+templates config="2027" profiles="manta,rmpro,ipad":
     bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode templates --out {{out_dir}}
 
 # Export ALL templates as standalone headerless PDFs + individual PDFs ZIP + native-resolution PNGs ZIP, even when disabled in diary
-templates-all config="2027" profiles="manta,rmpro":
+templates-all config="2027" profiles="manta,rmpro,ipad":
     bun run web/cli.ts build --config {{config}} --profile {{profiles}} --mode templates-all --out {{out_dir}}
 
 # Render PNG previews for any PDF (usage: just preview out/calibration.pdf out/cal)
@@ -135,6 +143,7 @@ check: check-fonts check-docs calibration sampler test-web
     @just check-links {{out_dir}}/calibration.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-manta.pdf
     @just check-links {{out_dir}}/planner-2027-sampler-rmpro.pdf
+    @just check-links {{out_dir}}/planner-2027-sampler-ipad.pdf
 
 # Start Diary 2027 Studio web app on http://127.0.0.1:4270 (LLM OFF by default; uses ~/.local/cf-diary)
 studio port="4270":

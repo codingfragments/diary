@@ -137,20 +137,20 @@ Every page reaches the year index in one tap and any day in at most three taps: 
 
 ## 6. Profiles
 
-Baseline values tuned from calibration photos on both devices (stored in `profiles/manta.yaml` and `profiles/rmpro.yaml`).
+Baseline values tuned from calibration photos on the e-paper devices (stored in `profiles/manta.yaml` and `profiles/rmpro.yaml`). The iPad profile (`profiles/ipad.yaml`, iPad Pro running GoodNotes) mirrors the Paper Pro values: its screen is exactly 3:4 at 264 PPI, so the shared 460.8 x 614.4 pt page fills it edge-to-edge, GoodNotes toolbars are translucent overlays that hide in full-screen mode, and it is a color panel. Not yet calibrated with on-device photos.
 
-| Key | Manta | Paper Pro |
-|---|---|---|
-| `color` | false | true |
-| `ink` | #111111 | #1f2330 |
-| `mid` | #666666 | #6c6f85 |
-| `line` | #909090 | #8c90a4 |
-| `faint` | #b4b4b4 (visible on 300 PPI mono; #ddd/#eee wash out) | #b8bcc8 (#ccc hairline barely visible; #ddd/#eee wash out) |
-| `accent` | #111111 | #1e66f5 (Catppuccin Latte blue, verified crisp) |
-| `line_weight` | 0.4 pt | 0.5 pt (0.3 to 0.4 pt look faint in gray) |
-| `dot_color` / `dot_radius` | #b0b0b0 / 0.65 pt | #a8aebd / 0.65 pt (#c8c8c8 0.55 pt nearly invisible) |
-| `margin_left` / `margin_right` | 40 pt (14 mm) / 24 pt (8.5 mm) | 42.5 pt (15 mm) / 24 pt (8.5 mm), top nav inset 42.5 pt right |
-| `margin_bottom` | 30 pt (10.6 mm, clears bottom bar) | 30 pt (unified footer zone) |
-| `hour_height_mm` | 10 (verified comfortable) | 10 (verified comfortable) |
+| Key | Manta | Paper Pro | iPad (GoodNotes) |
+|---|---|---|---|
+| `color` | false | true | true |
+| `ink` | #111111 | #1f2330 | #1f2330 |
+| `mid` | #666666 | #6c6f85 | #6c6f85 |
+| `line` | #909090 | #8c90a4 | #8c90a4 |
+| `faint` | #b4b4b4 (visible on 300 PPI mono; #ddd/#eee wash out) | #b8bcc8 (#ccc hairline barely visible; #ddd/#eee wash out) | #b8bcc8 (rmpro baseline; backlit sRGB renders hairlines more crisply) |
+| `accent` | #111111 | #1e66f5 (Catppuccin Latte blue, verified crisp) | #1e66f5 (same as Paper Pro for consistency) |
+| `line_weight` | 0.4 pt | 0.5 pt (0.3 to 0.4 pt look faint in gray) | 0.5 pt (rmpro baseline) |
+| `dot_color` / `dot_radius` | #b0b0b0 / 0.65 pt | #a8aebd / 0.65 pt (#c8c8c8 0.55 pt nearly invisible) | #a8aebd / 0.65 pt (rmpro baseline) |
+| `margin_left` / `margin_right` | 40 pt (14 mm) / 24 pt (8.5 mm) | 42.5 pt (15 mm) / 24 pt (8.5 mm), top nav inset 42.5 pt right | 42.5 pt / 24 pt, nav insets mirror rmpro (GoodNotes tool rail is a translucent overlay) |
+| `margin_bottom` | 30 pt (10.6 mm, clears bottom bar) | 30 pt (unified footer zone) | 30 pt (unified footer zone) |
+| `hour_height_mm` | 10 (verified comfortable) | 10 (verified comfortable) | 10 (rmpro baseline) |
 
-Fonts for both: Poppins Light, Regular, Medium; Noto Sans Mono Regular and Bold. Avoid Inter, Roboto and Arial.
+Fonts for all: Poppins Light, Regular, Medium; Noto Sans Mono Regular and Bold. Avoid Inter, Roboto and Arial.
