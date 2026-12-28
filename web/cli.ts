@@ -37,7 +37,7 @@ Usage:
 
 Commands:
   studio   Start the local Diary Studio web app (default: ~/.local/cf-diary)
-  build    Build PDFs headlessly (--config 2027 --profile manta,rmpro --mode all|full|sampler|templates|templates-all --out out)
+  build    Build PDFs headlessly (--config 2027 --profile manta,rmpro --mode all|full|sampler|templates|templates-all --orientation both|portrait|landscape --out out)
   export   Export customized crafted pages, template overrides, profiles & optional configs to a portable .zip bundle
   import   Import a customization .zip bundle (--dry-run, --conflict version|skip|overwrite, --config ..., --rename-config old=new)
   init     Initialize user data home (~/.local/cf-diary) with starter 2027 config
@@ -161,6 +161,7 @@ async function cmdBuild(appRoot: string, args: string[]) {
   const fCfg = extractFlag(rest, "--config"); rest = fCfg.rest;
   const fProf = extractFlag(rest, "--profile"); rest = fProf.rest;
   const fMode = extractFlag(rest, "--mode"); rest = fMode.rest;
+  const fOrient = extractFlag(rest, "--orientation"); rest = fOrient.rest;
   const fOut = extractFlag(rest, "--out"); rest = fOut.rest;
   if (rest.length > 0) throw new Error(`Unknown build flags: ${rest.join(" ")}`);
 
@@ -174,8 +175,17 @@ async function cmdBuild(appRoot: string, args: string[]) {
   if (!["all", "full", "sampler", "templates", "templates-all"].includes(mode)) {
     throw new Error(`Invalid --mode '${mode}' (expected all|full|sampler|templates|templates-all)`);
   }
+  const orientationSel = fOrient.value === null ? "both" : fOrient.value;
+  if (!["both", "portrait", "landscape"].includes(orientationSel)) {
+    throw new Error(`Invalid --orientation '${orientationSel}' (expected both|portrait|landscape)`);
+  }
+  const tplProducing = mode === "templates" || mode === "templates-all" || mode === "all";
+  if (!tplProducing && orientationSel !== "portrait") {
+    throw new Error(`--orientation ${orientationSel} is not supported for mode '${mode}' yet (landscape full diary ships in phase L5)`);
+  }
+
   const allProfs = await listAllProfiles(paths);
-  const profNames = fProf.value !== null ? fProf.value.split(",").map((s) => s.trim()).filter(Boolean) : ["manta", "rmpro"];
+  const profNames = fProf.value !== null ? [...new Set(fProf.value.split(",").map((s) => s.trim()).filter(Boolean))] : ["manta", "rmpro"];
   if (profNames.length === 0) throw new Error("--profile must specify at least one profile name");
   const knownSet = new Set(allProfs.map((p) => p.name));
   for (const pn of profNames) {
@@ -209,149 +219,167 @@ async function cmdBuild(appRoot: string, args: string[]) {
       throw new Error("Config has no enabled_templates; select at least one or use --mode templates-all / all");
     }
 
+    const tplOrientations: Array<"portrait" | "landscape"> = includeTemplatesExport
+      ? orientationSel === "both"
+        ? ["portrait", "landscape"]
+        : [orientationSel]
+      : [];
+
     for (const prof of profNames) {
-      const primaryMode = mode === "all" ? "full" : mode;
-      const pdfName = isTplExport
-        ? `templates-${cfg.year}-${tplScope}-${prof}-no-header.pdf`
-        : `diary-${cfg.year}-${cfgName}-${primaryMode}-${prof}.pdf`;
-      const outPdf = path.join(outDir, pdfName);
-      const argv = [
-        "typst",
-        "compile",
-        ...fontFlags,
-        "--input",
-        `profile=${prof}`,
-        "--input",
-        `config=config/${cfgName}.yaml`,
-        "--input",
-        `mode=${primaryMode}`,
-        "planner.typ",
-        outPdf,
-      ];
-      const r = Bun.spawnSync(argv, { cwd: workRoot, stdout: "inherit", stderr: "inherit" });
-      if (r.exitCode !== 0) {
-        throw new Error(`typst compile failed for profile '${prof}' (exit ${r.exitCode})`);
-      }
-      console.log(`Built ${outPdf}`);
-
-      if (mode === "all") {
-        kitEntries.push({ name: pdfName, data: new Uint8Array(await readFile(outPdf)) });
-
-        const tplPdfName = `templates-${cfg.year}-all-${prof}-no-header.pdf`;
-        const tplOutPdf = path.join(outDir, tplPdfName);
-        const tr = Bun.spawnSync(
-          [
-            "typst",
-            "compile",
-            ...fontFlags,
-            "--input",
-            `profile=${prof}`,
-            "--input",
-            `config=config/${cfgName}.yaml`,
-            "--input",
-            "mode=templates-all",
-            "planner.typ",
-            tplOutPdf,
-          ],
-          { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
-        );
-        if (tr.exitCode !== 0) throw new Error(`templates-all compile failed for '${prof}'`);
-        console.log(`Built ${tplOutPdf}`);
-        kitEntries.push({ name: tplPdfName, data: new Uint8Array(await readFile(tplOutPdf)) });
+      if (!isTplExport) {
+        // Primary diary / sampler document (portrait; the landscape full diary ships in L5)
+        const primaryMode = mode === "all" ? "full" : mode;
+        const pdfName = `diary-${cfg.year}-${primaryMode}-${prof}.pdf`;
+        const outPdf = path.join(outDir, pdfName);
+        const argv = [
+          "typst",
+          "compile",
+          ...fontFlags,
+          "--input",
+          `profile=${prof}`,
+          "--input",
+          `config=config/${cfgName}.yaml`,
+          "--input",
+          `mode=${primaryMode}`,
+          "planner.typ",
+          outPdf,
+        ];
+        const r = Bun.spawnSync(argv, { cwd: workRoot, stdout: "inherit", stderr: "inherit" });
+        if (r.exitCode !== 0) {
+          throw new Error(`typst compile failed for profile '${prof}' (exit ${r.exitCode})`);
+        }
+        console.log(`Built ${outPdf}`);
+        if (mode === "all") kitEntries.push({ name: pdfName, data: new Uint8Array(await readFile(outPdf)) });
       }
 
       if (includeTemplatesExport) {
-        // 1. Individual single-page headerless PDFs ZIP
-        const indivEntries: Array<{ name: string; data: Uint8Array }> = [];
-        for (const slug of tplSlugs) {
-          const singleOut = path.join(outDir, `.tmp-${slug}-${prof}.pdf`);
-          const sr = Bun.spawnSync(
-            [
-              "typst",
-              "compile",
-              ...fontFlags,
-              "--input",
-              `profile=${prof}`,
-              "--input",
-              `config=config/${cfgName}.yaml`,
-              "--input",
-              "mode=page",
-              "--input",
-              `page_type=tpl-bare:${slug}`,
-              "planner.typ",
-              singleOut,
-            ],
-            { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
-          );
-          if (sr.exitCode !== 0) throw new Error(`template '${slug}' compile failed for '${prof}'`);
-          indivEntries.push({ name: `${slug}-${prof}.pdf`, data: new Uint8Array(await readFile(singleOut)) });
-          await Bun.file(singleOut).delete().catch(() => undefined);
-        }
-        const zipName = `templates-${cfg.year}-${tplScope}-${prof}-individual.zip`;
-        const zipPath = path.join(outDir, zipName);
-        const zipBytes = createZipArchive(indivEntries);
-        await writeFile(zipPath, zipBytes);
-        console.log(`Built ${zipPath}`);
-        if (mode === "all") kitEntries.push({ name: zipName, data: zipBytes });
+        // Template exports: one pass per selected orientation (SETUP.md section 7)
+        const scopeName = mode === "templates" ? "enabled" : "all";
+        const tplTypstMode = mode === "templates" ? "templates" : "templates-all";
 
-        // 2. Individual native-resolution headerless PNGs ZIP
-        const pngDir = path.join(outDir, `.tmp-png-${prof}`);
-        await mkdir(pngDir, { recursive: true });
-        try {
-          const ppi = nativeTemplatePpi(prof);
-          const pngMode = mode === "templates" ? "templates" : "templates-all";
-          const pr = Bun.spawnSync(
+        for (const tplOrientation of tplOrientations) {
+          const sfx = tplOrientation === "landscape" ? "-landscape" : "";
+
+          // 1. Combined headerless templates PDF
+          const tplPdfName = `templates-${cfg.year}-${scopeName}-${prof}-no-header${sfx}.pdf`;
+          const tplOutPdf = path.join(outDir, tplPdfName);
+          const tr = Bun.spawnSync(
             [
               "typst",
               "compile",
               ...fontFlags,
-              "--format",
-              "png",
-              "--ppi",
-              String(ppi),
               "--input",
               `profile=${prof}`,
               "--input",
               `config=config/${cfgName}.yaml`,
               "--input",
-              `mode=${pngMode}`,
+              `mode=${tplTypstMode}`,
+              "--input",
+              `orientation=${tplOrientation}`,
               "planner.typ",
-              path.join(pngDir, "page-{0p}.png"),
+              tplOutPdf,
             ],
             { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
           );
-          if (pr.exitCode !== 0) throw new Error(`template PNG render failed for '${prof}'`);
-          const { readdir, rm } = await import("node:fs/promises");
-          const renderedPngs = (await readdir(pngDir))
-            .filter((f) => f.endsWith(".png"))
-            .sort((a, b) => Number.parseInt(a.replace(/\D+/g, ""), 10) - Number.parseInt(b.replace(/\D+/g, ""), 10));
-          if (renderedPngs.length !== tplSlugs.length) {
-            throw new Error(`template PNG count mismatch for '${prof}': expected ${tplSlugs.length}, got ${renderedPngs.length}`);
+          if (tr.exitCode !== 0) throw new Error(`templates compile failed for '${prof}' (${tplOrientation})`);
+          console.log(`Built ${tplOutPdf}`);
+          if (mode === "all") kitEntries.push({ name: tplPdfName, data: new Uint8Array(await readFile(tplOutPdf)) });
+
+          // 2. Individual single-page headerless PDFs ZIP
+          const indivEntries: Array<{ name: string; data: Uint8Array }> = [];
+          for (const slug of tplSlugs) {
+            const singleOut = path.join(outDir, `.tmp-${slug}-${prof}${sfx}.pdf`);
+            const sr = Bun.spawnSync(
+              [
+                "typst",
+                "compile",
+                ...fontFlags,
+                "--input",
+                `profile=${prof}`,
+                "--input",
+                `config=config/${cfgName}.yaml`,
+                "--input",
+                "mode=page",
+                "--input",
+                `page_type=tpl-bare:${slug}`,
+                "--input",
+                `orientation=${tplOrientation}`,
+                "planner.typ",
+                singleOut,
+              ],
+              { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
+            );
+            if (sr.exitCode !== 0) throw new Error(`template '${slug}' compile failed for '${prof}' (${tplOrientation})`);
+            indivEntries.push({ name: `${slug}-${prof}${sfx}.pdf`, data: new Uint8Array(await readFile(singleOut)) });
+            await Bun.file(singleOut).delete().catch(() => undefined);
           }
-          const pngEntries: Array<{ name: string; data: Uint8Array }> = [];
-          for (let ti = 0; ti < tplSlugs.length; ti++) {
-            pngEntries.push({
-              name: `${tplSlugs[ti]}-${prof}.png`,
-              data: new Uint8Array(await readFile(path.join(pngDir, renderedPngs[ti]!))),
-            });
+          const zipName = `templates-${cfg.year}-${scopeName}-${prof}-individual${sfx}.zip`;
+          const zipPath = path.join(outDir, zipName);
+          const zipBytes = createZipArchive(indivEntries);
+          await writeFile(zipPath, zipBytes);
+          console.log(`Built ${zipPath}`);
+          if (mode === "all") kitEntries.push({ name: zipName, data: zipBytes });
+
+          // 3. Individual native-resolution headerless PNGs ZIP
+          const pngDir = path.join(outDir, `.tmp-png-${prof}${sfx}`);
+          await mkdir(pngDir, { recursive: true });
+          try {
+            const ppi = nativeTemplatePpi(prof);
+            const pr = Bun.spawnSync(
+              [
+                "typst",
+                "compile",
+                ...fontFlags,
+                "--format",
+                "png",
+                "--ppi",
+                String(ppi),
+                "--input",
+                `profile=${prof}`,
+                "--input",
+                `config=config/${cfgName}.yaml`,
+                "--input",
+                `mode=${tplTypstMode}`,
+                "--input",
+                `orientation=${tplOrientation}`,
+                "planner.typ",
+                path.join(pngDir, "page-{0p}.png"),
+              ],
+              { cwd: workRoot, stdout: "inherit", stderr: "inherit" },
+            );
+            if (pr.exitCode !== 0) throw new Error(`template PNG render failed for '${prof}' (${tplOrientation})`);
+            const { readdir, rm } = await import("node:fs/promises");
+            const renderedPngs = (await readdir(pngDir))
+              .filter((f) => f.endsWith(".png"))
+              .sort((a, b) => Number.parseInt(a.replace(/\D+/g, ""), 10) - Number.parseInt(b.replace(/\D+/g, ""), 10));
+            if (renderedPngs.length !== tplSlugs.length) {
+              throw new Error(`template PNG count mismatch for '${prof}${sfx}': expected ${tplSlugs.length}, got ${renderedPngs.length}`);
+            }
+            const pngEntries: Array<{ name: string; data: Uint8Array }> = [];
+            for (let ti = 0; ti < tplSlugs.length; ti++) {
+              pngEntries.push({
+                name: `${tplSlugs[ti]}-${prof}${sfx}.png`,
+                data: new Uint8Array(await readFile(path.join(pngDir, renderedPngs[ti]!))),
+              });
+            }
+            const pngZipName = `templates-${cfg.year}-${scopeName}-${prof}-individual-png${sfx}.zip`;
+            const pngZipPath = path.join(outDir, pngZipName);
+            const pngZipBytes = createZipArchive(pngEntries);
+            await writeFile(pngZipPath, pngZipBytes);
+            console.log(`Built ${pngZipPath}`);
+            if (mode === "all") kitEntries.push({ name: pngZipName, data: pngZipBytes });
+            await rm(pngDir, { recursive: true, force: true }).catch(() => undefined);
+          } catch (err) {
+            const { rm } = await import("node:fs/promises");
+            await rm(pngDir, { recursive: true, force: true }).catch(() => undefined);
+            throw err;
           }
-          const pngZipName = `templates-${cfg.year}-${tplScope}-${prof}-individual-png.zip`;
-          const pngZipPath = path.join(outDir, pngZipName);
-          const pngZipBytes = createZipArchive(pngEntries);
-          await writeFile(pngZipPath, pngZipBytes);
-          console.log(`Built ${pngZipPath}`);
-          if (mode === "all") kitEntries.push({ name: pngZipName, data: pngZipBytes });
-          await rm(pngDir, { recursive: true, force: true }).catch(() => undefined);
-        } catch (err) {
-          const { rm } = await import("node:fs/promises");
-          await rm(pngDir, { recursive: true, force: true }).catch(() => undefined);
-          throw err;
         }
       }
     }
 
     if (mode === "all" && kitEntries.length > 0) {
-      const kitName = `diary-${cfg.year}-${cfgName}-complete-bundle.zip`;
+      const kitName = `diary-${cfg.year}-complete-bundle.zip`;
       const kitPath = path.join(outDir, kitName);
       await writeFile(kitPath, createZipArchive(kitEntries));
       console.log(`Built ${kitPath}`);
