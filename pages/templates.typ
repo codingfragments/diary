@@ -1,12 +1,20 @@
-// Dedicated Templates Section (18 opt-in templates, ALL disabled by default):
-//   11 Structured: meeting-notes, one-on-one, future-log, brain-dump, eisenhower,
-//                  finance, mood-sleep, travel, kanban, decision-journal, home-maintenance
-//    7 Simple Paper: paper-dotted, paper-lined, paper-blank, paper-hexagonal,
-//                    paper-storybook, paper-slides, paper-isometric
+// Dedicated Templates Section (22 opt-in templates, ALL disabled by default):
+//   13 Structured: project-overview, area-overview, meeting-notes, one-on-one,
+//                  future-log, brain-dump, eisenhower, finance, mood-sleep, travel,
+//                  kanban, decision-journal, home-maintenance
+//    9 Simple Paper: paper-dotted, paper-lined, paper-blank, paper-hexagonal,
+//                    paper-storybook, paper-storybook-dotted, paper-slides,
+//                    paper-slides-dotted, paper-isometric
 //
 // Two render modes:
 //   headerless: false -> Diary Templates section (top header nav ONLY, no footer)
 //   headerless: true  -> Standalone Template Export (NO header nav, NO footer, pure full-page canvas)
+//
+// Landscape (SETUP.md section 7): every renderer is frame driven. `f.w > f.h`
+// selects the landscape arrangement; row counts and block heights derive from
+// f.h / f.bot so content never extends past the frame in ANY host (standalone,
+// diary section, or section item page). Portrait paths keep their original fixed
+// values byte-identically.
 
 #import "../lib/calendar.typ": pad2
 #import "../lib/nav.typ": lbl-week, lbl-templates-index, lbl-template, page-anchor, safe-link
@@ -80,6 +88,23 @@
       available: available,
     )
   }
+}
+
+// Landscape fit helpers (SETUP.md section 7 adaptive layout contract).
+// lined-block places its last rule at 20 + (n-1)*spacing from the block origin;
+// task-list-block's last checkbox + rule land at 23.5 + (n-1)*spacing. These
+// derive the maximum count that fits a given height with a 4 pt bottom inset.
+#let tpl-fit-lines(h, spacing: 19pt) = calc.max(1, 1 + calc.floor((h - 24pt) / spacing))
+#let tpl-fit-tasks(h, spacing: 19pt) = calc.max(1, 1 + calc.floor((h - 27.5pt) / spacing))
+
+// Shared Slides / Storyboard grid geometry: 2 cols x 3 rows portrait,
+// 3 cols x 2 rows landscape, exact 16:9 frames in both.
+#let slide-grid(f, cgap: 14pt, rgap: 12pt) = {
+  let cols = if f.w > f.h { 3 } else { 2 }
+  let rows = if f.w > f.h { 2 } else { 3 }
+  let cw = (f.w - (cols - 1) * cgap) / cols
+  let slot-h = (f.h - (rows - 1) * rgap) / rows
+  (cols: cols, rows: rows, cw: cw, slot-h: slot-h, slide-h: cw * 9 / 16)
 }
 
 #let tpl-title-bar(prof, f, title, subtitle: none) = {
@@ -173,7 +198,7 @@
   }
 }
 
-// ---------- STRUCTURED TEMPLATES (11) ----------
+// ---------- STRUCTURED TEMPLATES (13) ----------
 
 #let render-meeting-notes(prof, f) = {
   let y = f.top
@@ -183,14 +208,28 @@
   lined-block(prof, f.ml, y, cw, label-text: "Date & Meeting Title", lines: 2, spacing: 19pt)
   lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Attendees", lines: 2, spacing: 19pt)
 
-  let mid-y = y + 66pt
-  let notes-h = (f.bot - mid-y) * 0.56
-  dot-notes-block(prof, f.ml, mid-y, f.w, notes-h, label-text: "Agenda & Discussion Notes")
+  if f.w > f.h {
+    // Landscape: meta row on top, then 60/40 split (discussion dots left,
+    // Decisions and Action Items stacked right, counts derived from the frame)
+    let mid-y = y + 66pt
+    let left-w = f.w * 0.60
+    let right-w = f.w - left-w - gap
+    dot-notes-block(prof, f.ml, mid-y, left-w, f.bot - mid-y, label-text: "Agenda & Discussion Notes")
+    let rx = f.ml + left-w + gap
+    let half-h = (f.bot - mid-y - 10pt) / 2
+    lined-block(prof, rx, mid-y, right-w, label-text: "Decisions Made", lines: tpl-fit-lines(half-h - 5pt, spacing: 19pt), spacing: 19pt, color: "faint")
+    let act-y = mid-y + half-h + 5pt
+    task-list-block(prof, rx, act-y, right-w, label-text: "Action Items (Owner · Due)", count: tpl-fit-tasks(f.bot - act-y, spacing: 18pt), spacing: 18pt)
+  } else {
+    let mid-y = y + 66pt
+    let notes-h = (f.bot - mid-y) * 0.56
+    dot-notes-block(prof, f.ml, mid-y, f.w, notes-h, label-text: "Agenda & Discussion Notes")
 
-  let bot-y = mid-y + notes-h + 10pt
-  hrule(prof, f.ml, f.pw - f.mr, bot-y - 4pt, color: "line", width: p-pt(prof.strokes_pt.rule))
-  lined-block(prof, f.ml, bot-y + 2pt, cw, label-text: "Decisions Made", lines: 5, spacing: 19pt, color: "faint")
-  task-list-block(prof, f.ml + cw + gap, bot-y + 2pt, cw, label-text: "Action Items (Owner · Due)", count: 6, spacing: 18pt)
+    let bot-y = mid-y + notes-h + 10pt
+    hrule(prof, f.ml, f.pw - f.mr, bot-y - 4pt, color: "line", width: p-pt(prof.strokes_pt.rule))
+    lined-block(prof, f.ml, bot-y + 2pt, cw, label-text: "Decisions Made", lines: 5, spacing: 19pt, color: "faint")
+    task-list-block(prof, f.ml + cw + gap, bot-y + 2pt, cw, label-text: "Action Items (Owner · Due)", count: 6, spacing: 18pt)
+  }
 }
 
 #let render-one-on-one(prof, f) = {
@@ -200,28 +239,50 @@
   lined-block(prof, f.ml, y, cw, label-text: "Person & Role", lines: 1, spacing: 18pt)
   lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Date", lines: 1, spacing: 18pt)
 
-  let y2 = y + 46pt
-  lined-block(prof, f.ml, y2, cw, label-text: "Their Topics / Agenda", lines: 5, spacing: 19pt, color: "faint")
-  lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "My Topics / Updates", lines: 5, spacing: 19pt, color: "faint")
+  if f.w > f.h {
+    // Landscape: three columns 30/40/30. Outer columns stack topics over
+    // follow-ups; the middle column is a full-height discussion canvas.
+    let y2 = y + 46pt
+    let inner = f.w - 2 * gap
+    let c1 = inner * 0.30
+    let c2 = inner * 0.40
+    let c3 = inner - c1 - c2
+    let x2 = f.ml + c1 + gap
+    let x3 = x2 + c2 + gap
+    let col-h = f.bot - y2
+    let half-h = (col-h - 24pt) / 2
+    lined-block(prof, f.ml, y2, c1, label-text: "Their Topics / Agenda", lines: 5, spacing: 19pt, color: "faint")
+    task-list-block(prof, f.ml, y2 + half-h + 12pt, c1, label-text: "My Follow-Ups", count: tpl-fit-tasks(f.bot - (y2 + half-h + 12pt), spacing: 18pt), spacing: 18pt)
+    dot-notes-block(prof, x2, y2, c2, col-h, label-text: "Discussion, Feedback & Context")
+    lined-block(prof, x3, y2, c3, label-text: "My Topics / Updates", lines: 5, spacing: 19pt, color: "faint")
+    task-list-block(prof, x3, y2 + half-h + 12pt, c3, label-text: "Their Follow-Ups", count: tpl-fit-tasks(f.bot - (y2 + half-h + 12pt), spacing: 18pt), spacing: 18pt)
+  } else {
+    let y2 = y + 46pt
+    lined-block(prof, f.ml, y2, cw, label-text: "Their Topics / Agenda", lines: 5, spacing: 19pt, color: "faint")
+    lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "My Topics / Updates", lines: 5, spacing: 19pt, color: "faint")
 
-  let y3 = y2 + 122pt
-  let notes-h = 184pt
-  dot-notes-block(prof, f.ml, y3, f.w, notes-h, label-text: "Discussion, Feedback & Context")
+    let y3 = y2 + 122pt
+    let notes-h = 184pt
+    dot-notes-block(prof, f.ml, y3, f.w, notes-h, label-text: "Discussion, Feedback & Context")
 
-  let y4 = y3 + notes-h + 12pt
-  task-list-block(prof, f.ml, y4, cw, label-text: "My Follow-Ups", count: 5, spacing: 18pt)
-  task-list-block(prof, f.ml + cw + gap, y4, cw, label-text: "Their Follow-Ups", count: 5, spacing: 18pt)
+    let y4 = y3 + notes-h + 12pt
+    task-list-block(prof, f.ml, y4, cw, label-text: "My Follow-Ups", count: 5, spacing: 18pt)
+    task-list-block(prof, f.ml + cw + gap, y4, cw, label-text: "Their Follow-Ups", count: 5, spacing: 18pt)
+  }
 }
 
 #let render-future-log(prof, f) = {
   tpl-title-bar(prof, f, "Future Log", subtitle: "6-MONTH HORIZON")
   let y = f.top + 32pt
   let gap = 10pt
-  let cw = (f.w - gap) / 2
-  let ch = (f.bot - y - 2 * gap) / 3
+  // Landscape: 3 columns x 2 rows (wider month cells); portrait: 2 x 3
+  let cols = if f.w > f.h { 3 } else { 2 }
+  let rows = calc.quo(6, cols)
+  let cw = (f.w - (cols - 1) * gap) / cols
+  let ch = (f.bot - y - (rows - 1) * gap) / rows
   for i in range(6) {
-    let r = calc.quo(i, 2)
-    let c = calc.rem(i, 2)
+    let r = calc.quo(i, cols)
+    let c = calc.rem(i, cols)
     let cx = f.ml + c * (cw + gap)
     let cy = y + r * (ch + gap)
     place(top + left, dx: cx, dy: cy,
@@ -242,16 +303,29 @@
 #let render-brain-dump(prof, f) = {
   tpl-title-bar(prof, f, "Brain Dump & Inbox", subtitle: "CAPTURE THEN TRIAGE")
   let y = f.top + 32pt
-  let top-h = (f.bot - y) * 0.56
-  dot-notes-block(prof, f.ml, y, f.w, top-h, label-text: "Free Capture")
+  if f.w > f.h {
+    // Landscape: Free Capture (34%) left, three triage lists right,
+    // task counts derived from the frame height
+    let gap = 10pt
+    let cap-w = f.w * 0.34
+    let tri-w = (f.w - cap-w - 3 * gap) / 3
+    dot-notes-block(prof, f.ml, y, cap-w, f.bot - y, label-text: "Free Capture")
+    let cnt = tpl-fit-tasks(f.bot - y, spacing: 19pt)
+    for (i, lbl) in ("Do Soon", "Waiting For", "Someday").enumerate() {
+      task-list-block(prof, f.ml + cap-w + gap + i * (tri-w + gap), y, tri-w, label-text: lbl, count: cnt, spacing: 19pt)
+    }
+  } else {
+    let top-h = (f.bot - y) * 0.56
+    dot-notes-block(prof, f.ml, y, f.w, top-h, label-text: "Free Capture")
 
-  let bot-y = y + top-h + 12pt
-  hrule(prof, f.ml, f.pw - f.mr, bot-y - 5pt, color: "line", width: p-pt(prof.strokes_pt.rule))
-  let gap = 10pt
-  let cw = (f.w - 2 * gap) / 3
-  task-list-block(prof, f.ml, bot-y + 2pt, cw, label-text: "Do Soon", count: 8, spacing: 19pt)
-  task-list-block(prof, f.ml + cw + gap, bot-y + 2pt, cw, label-text: "Waiting For", count: 8, spacing: 19pt)
-  task-list-block(prof, f.ml + 2 * (cw + gap), bot-y + 2pt, cw, label-text: "Someday", count: 8, spacing: 19pt)
+    let bot-y = y + top-h + 12pt
+    hrule(prof, f.ml, f.pw - f.mr, bot-y - 5pt, color: "line", width: p-pt(prof.strokes_pt.rule))
+    let gap = 10pt
+    let cw = (f.w - 2 * gap) / 3
+    task-list-block(prof, f.ml, bot-y + 2pt, cw, label-text: "Do Soon", count: 8, spacing: 19pt)
+    task-list-block(prof, f.ml + cw + gap, bot-y + 2pt, cw, label-text: "Waiting For", count: 8, spacing: 19pt)
+    task-list-block(prof, f.ml + 2 * (cw + gap), bot-y + 2pt, cw, label-text: "Someday", count: 8, spacing: 19pt)
+  }
 }
 
 #let render-eisenhower(prof, f) = {
@@ -291,119 +365,241 @@
 #let render-finance(prof, f) = {
   tpl-title-bar(prof, f, "Finance & Budget", subtitle: "BILLS · EXPENSES · SAVINGS")
   let y = f.top + 32pt
-  let gap = 14pt
-  let cw = (f.w - gap) / 2
-  // Top: Recurring Bills (left) + Savings & Goals (right)
-  task-list-block(prof, f.ml, y, cw, label-text: "Recurring Bills / Subscriptions", count: 6, spacing: 18pt)
-  lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Budget Targets & Savings", lines: 6, spacing: 18pt, color: "faint")
+  if f.w > f.h {
+    // Landscape: 36/64 split. Bills + Savings stacked left, expense table
+    // full height right with Description absorbing the spare width and
+    // row counts derived for a comfortable writing pitch.
+    let gap = 14pt
+    let left-w = f.w * 0.36
+    let right-w = f.w - left-w - gap
+    let rx = f.ml + left-w + gap
+    let half-h = (f.bot - y - 12pt) / 2
+    task-list-block(prof, f.ml, y, left-w, label-text: "Recurring Bills / Subscriptions", count: 6, spacing: 18pt)
+    lined-block(prof, f.ml, y + half-h + 6pt, left-w, label-text: "Budget Targets & Savings", lines: 6, spacing: 18pt, color: "faint")
 
-  // Bottom: Expense Log Table
-  let tbl-y = y + 136pt
-  let hdr-h = 15pt
-  let c-date = 44pt
-  let c-item = 160pt
-  let c-cat = 72pt
-  let c-amt = f.w - c-date - c-item - c-cat
-
-  place(top + left, dx: f.ml, dy: tbl-y,
-    stack(dir: ltr,
-      box(width: c-date, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DATE])),
-      box(width: c-item, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DESCRIPTION])),
-      box(width: c-cat, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[CATEGORY])),
-      box(width: c-amt, height: hdr-h, align(right + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[AMOUNT])),
+    let tbl-y = y
+    let hdr-h = 15pt
+    let c-date = 44pt
+    let c-cat = 72pt
+    let c-amt = 64pt
+    let c-item = right-w - c-date - c-cat - c-amt
+    place(top + left, dx: rx, dy: tbl-y,
+      stack(dir: ltr,
+        box(width: c-date, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DATE])),
+        box(width: c-item, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DESCRIPTION])),
+        box(width: c-cat, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[CATEGORY])),
+        box(width: c-amt, height: hdr-h, align(right + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[AMOUNT])),
+      )
     )
-  )
-  hrule(prof, f.ml, f.pw - f.mr, tbl-y + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
-  let rows = 15
-  let list-top = tbl-y + hdr-h + 2pt
-  let rh = (f.bot - list-top) / rows
-  for i in range(rows) {
-    let ry = list-top + i * rh
-    if i < rows - 1 {
-      hrule(prof, f.ml, f.pw - f.mr, ry + rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    hrule(prof, rx, rx + right-w, tbl-y + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
+    let rows = calc.max(8, calc.floor((f.bot - tbl-y - hdr-h - 2pt) / 18pt))
+    let list-top = tbl-y + hdr-h + 2pt
+    let rh = (f.bot - list-top) / rows
+    for i in range(rows) {
+      let ry = list-top + i * rh
+      if i < rows - 1 {
+        hrule(prof, rx, rx + right-w, ry + rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      }
     }
+    vrule(prof, rx + c-date - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    vrule(prof, rx + c-date + c-item - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    vrule(prof, rx + c-date + c-item + c-cat - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+  } else {
+    let gap = 14pt
+    let cw = (f.w - gap) / 2
+    // Top: Recurring Bills (left) + Savings & Goals (right)
+    task-list-block(prof, f.ml, y, cw, label-text: "Recurring Bills / Subscriptions", count: 6, spacing: 18pt)
+    lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Budget Targets & Savings", lines: 6, spacing: 18pt, color: "faint")
+
+    // Bottom: Expense Log Table
+    let tbl-y = y + 136pt
+    let hdr-h = 15pt
+    let c-date = 44pt
+    let c-item = 160pt
+    let c-cat = 72pt
+    let c-amt = f.w - c-date - c-item - c-cat
+
+    place(top + left, dx: f.ml, dy: tbl-y,
+      stack(dir: ltr,
+        box(width: c-date, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DATE])),
+        box(width: c-item, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[DESCRIPTION])),
+        box(width: c-cat, height: hdr-h, align(left + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[CATEGORY])),
+        box(width: c-amt, height: hdr-h, align(right + horizon, mono(prof, size: 5.8pt, weight: "bold", color: "mid")[AMOUNT])),
+      )
+    )
+    hrule(prof, f.ml, f.pw - f.mr, tbl-y + hdr-h, color: "line", width: p-pt(prof.strokes_pt.rule))
+    let rows = 15
+    let list-top = tbl-y + hdr-h + 2pt
+    let rh = (f.bot - list-top) / rows
+    for i in range(rows) {
+      let ry = list-top + i * rh
+      if i < rows - 1 {
+        hrule(prof, f.ml, f.pw - f.mr, ry + rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+      }
+    }
+    vrule(prof, f.ml + c-date - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    vrule(prof, f.ml + c-date + c-item - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    vrule(prof, f.ml + c-date + c-item + c-cat - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
   }
-  vrule(prof, f.ml + c-date - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
-  vrule(prof, f.ml + c-date + c-item - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
-  vrule(prof, f.ml + c-date + c-item + c-cat - 3pt, list-top, f.bot, color: "faint", width: p-pt(prof.strokes_pt.hairline))
 }
 
 #let render-mood-sleep(prof, f) = {
   tpl-title-bar(prof, f, "Mood & Sleep Tracker", subtitle: "31-DAY GRAPH")
   let y = f.top + 32pt
-  // Sleep Hours Graph (4h..10h across 31 days)
-  place(top + left, dx: f.ml, dy: y, section-label(prof, "Sleep Hours (4 to 10 h)"))
-  let g-top = y + 16pt
-  let g-h = 154pt
-  let lbl-w = 24pt
-  let col-w = (f.w - lbl-w) / 31
-  let hours = (10, 9, 8, 7, 6, 5, 4)
-  let row-h = g-h / (hours.len() - 1)
+  if f.w > f.h {
+    // Landscape: 70/30 split. Sleep graph over mood grid in the left column
+    // (graph height derived from the frame), Patterns & Triggers dots right.
+    let gap = 14pt
+    let left-w = f.w * 0.70
+    let right-w = f.w - left-w - gap
+    let rx = f.ml + left-w + gap
+    let lbl-h = 16pt
+    let sep-h = 24pt
+    let m-rh = 20pt
+    let g-h = (f.bot - y) - 2 * lbl-h - sep-h - 5 * m-rh - 8pt
 
-  for (i, hr) in hours.enumerate() {
-    let hy = g-top + i * row-h
-    place(top + left, dx: f.ml, dy: hy - 3.5pt, mono(prof, size: 5.5pt, color: "mid")[#pad2(hr)h])
-    hrule(prof, f.ml + lbl-w, f.pw - f.mr, hy, color: if hr == 7 or hr == 8 { "line" } else { "faint" }, width: p-pt(prof.strokes_pt.hairline))
-  }
-  for d in range(1, 32) {
-    let dx = f.ml + lbl-w + (d - 1) * col-w + col-w / 2
-    vrule(prof, dx, g-top, g-top + g-h, color: "faint", width: 0.25pt)
-    if calc.rem(d, 2) == 1 or d == 31 {
-      place(top + left, dx: dx - 4pt, dy: g-top + g-h + 3pt,
-        box(width: 8pt, align(center, mono(prof, size: 4.8pt, color: "mid")[#d]))
-      )
+    place(top + left, dx: f.ml, dy: y, section-label(prof, "Sleep Hours (4 to 10 h)"))
+    let g-top = y + lbl-h
+    let lbl-w = 24pt
+    let col-w = (left-w - lbl-w) / 31
+    let hours = (10, 9, 8, 7, 6, 5, 4)
+    let row-h = g-h / (hours.len() - 1)
+    for (i, hr) in hours.enumerate() {
+      let hy = g-top + i * row-h
+      place(top + left, dx: f.ml, dy: hy - 3.5pt, mono(prof, size: 5.5pt, color: "mid")[#pad2(hr)h])
+      hrule(prof, f.ml + lbl-w, f.ml + left-w, hy, color: if hr == 7 or hr == 8 { "line" } else { "faint" }, width: p-pt(prof.strokes_pt.hairline))
     }
-  }
-
-  // Mood & Energy 5-level matrix across 31 days
-  let m-top = g-top + g-h + 24pt
-  place(top + left, dx: f.ml, dy: m-top, section-label(prof, "Mood & Energy (5 = High · 1 = Low)"))
-  let mg-top = m-top + 16pt
-  let levels = ("5 · Great", "4 · Good", "3 · Steady", "2 · Low", "1 · Rough")
-  let m-rh = 20pt
-  let m-lbl-w = 48pt
-  let m-col-w = (f.w - m-lbl-w) / 31
-  for (i, lv) in levels.enumerate() {
-    let ly = mg-top + i * m-rh
-    place(top + left, dx: f.ml, dy: ly + 6pt, mono(prof, size: 5.2pt, color: "mid")[#lv])
     for d in range(1, 32) {
-      let cx = f.ml + m-lbl-w + (d - 1) * m-col-w + m-col-w / 2
-      place(top + left, dx: cx - 2.3pt, dy: ly + 8pt,
-        circle(radius: 2.3pt, stroke: p-pt(prof.strokes_pt.hairline) + p-col(prof, "line"), fill: none)
-      )
+      let dx = f.ml + lbl-w + (d - 1) * col-w + col-w / 2
+      vrule(prof, dx, g-top, g-top + g-h, color: "faint", width: 0.25pt)
+      if calc.rem(d, 2) == 1 or d == 31 {
+        place(top + left, dx: dx - 4pt, dy: g-top + g-h + 3pt,
+          box(width: 8pt, align(center, mono(prof, size: 4.8pt, color: "mid")[#d]))
+        )
+      }
     }
-    hrule(prof, f.ml, f.pw - f.mr, ly + m-rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
-  }
 
-  let notes-y = mg-top + levels.len() * m-rh + 14pt
-  dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Patterns & Triggers")
+    let m-top = g-top + g-h + sep-h
+    place(top + left, dx: f.ml, dy: m-top, section-label(prof, "Mood & Energy (5 = High · 1 = Low)"))
+    let mg-top = m-top + lbl-h
+    let levels = ("5 · Great", "4 · Good", "3 · Steady", "2 · Low", "1 · Rough")
+    let m-lbl-w = 48pt
+    let m-col-w = (left-w - m-lbl-w) / 31
+    for (i, lv) in levels.enumerate() {
+      let ly = mg-top + i * m-rh
+      place(top + left, dx: f.ml, dy: ly + 6pt, mono(prof, size: 5.2pt, color: "mid")[#lv])
+      for d in range(1, 32) {
+        let cx = f.ml + m-lbl-w + (d - 1) * m-col-w + m-col-w / 2
+        place(top + left, dx: cx - 2.3pt, dy: ly + 8pt,
+          circle(radius: 2.3pt, stroke: p-pt(prof.strokes_pt.hairline) + p-col(prof, "line"), fill: none)
+        )
+      }
+      hrule(prof, f.ml, f.ml + left-w, ly + m-rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    }
+
+    dot-notes-block(prof, rx, y, right-w, f.bot - y, label-text: "Patterns & Triggers")
+  } else {
+    // Sleep Hours Graph (4h..10h across 31 days)
+    place(top + left, dx: f.ml, dy: y, section-label(prof, "Sleep Hours (4 to 10 h)"))
+    let g-top = y + 16pt
+    let g-h = 154pt
+    let lbl-w = 24pt
+    let col-w = (f.w - lbl-w) / 31
+    let hours = (10, 9, 8, 7, 6, 5, 4)
+    let row-h = g-h / (hours.len() - 1)
+
+    for (i, hr) in hours.enumerate() {
+      let hy = g-top + i * row-h
+      place(top + left, dx: f.ml, dy: hy - 3.5pt, mono(prof, size: 5.5pt, color: "mid")[#pad2(hr)h])
+      hrule(prof, f.ml + lbl-w, f.pw - f.mr, hy, color: if hr == 7 or hr == 8 { "line" } else { "faint" }, width: p-pt(prof.strokes_pt.hairline))
+    }
+    for d in range(1, 32) {
+      let dx = f.ml + lbl-w + (d - 1) * col-w + col-w / 2
+      vrule(prof, dx, g-top, g-top + g-h, color: "faint", width: 0.25pt)
+      if calc.rem(d, 2) == 1 or d == 31 {
+        place(top + left, dx: dx - 4pt, dy: g-top + g-h + 3pt,
+          box(width: 8pt, align(center, mono(prof, size: 4.8pt, color: "mid")[#d]))
+        )
+      }
+    }
+
+    // Mood & Energy 5-level matrix across 31 days
+    let m-top = g-top + g-h + 24pt
+    place(top + left, dx: f.ml, dy: m-top, section-label(prof, "Mood & Energy (5 = High · 1 = Low)"))
+    let mg-top = m-top + 16pt
+    let levels = ("5 · Great", "4 · Good", "3 · Steady", "2 · Low", "1 · Rough")
+    let m-rh = 20pt
+    let m-lbl-w = 48pt
+    let m-col-w = (f.w - m-lbl-w) / 31
+    for (i, lv) in levels.enumerate() {
+      let ly = mg-top + i * m-rh
+      place(top + left, dx: f.ml, dy: ly + 6pt, mono(prof, size: 5.2pt, color: "mid")[#lv])
+      for d in range(1, 32) {
+        let cx = f.ml + m-lbl-w + (d - 1) * m-col-w + m-col-w / 2
+        place(top + left, dx: cx - 2.3pt, dy: ly + 8pt,
+          circle(radius: 2.3pt, stroke: p-pt(prof.strokes_pt.hairline) + p-col(prof, "line"), fill: none)
+        )
+      }
+      hrule(prof, f.ml, f.pw - f.mr, ly + m-rh, color: "faint", width: p-pt(prof.strokes_pt.hairline))
+    }
+
+    let notes-y = mg-top + levels.len() * m-rh + 14pt
+    dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Patterns & Triggers")
+  }
 }
 
 #let render-travel(prof, f) = {
   tpl-title-bar(prof, f, "Travel & Trip Planner", subtitle: "ITINERARY · LOGISTICS · PACKING")
   let y = f.top + 32pt
-  let gap = 12pt
-  let cw = (f.w - gap) / 2
-  lined-block(prof, f.ml, y, cw, label-text: "Destination & Dates", lines: 2, spacing: 18pt)
-  lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Flights / Rail / Confirmations", lines: 2, spacing: 18pt)
+  if f.w > f.h {
+    // Landscape: three columns 34/38/28. Metadata stacked left,
+    // full-height Itinerary and Packing List in the other columns.
+    let gap = 12pt
+    let c1 = f.w * 0.34
+    let c2 = f.w * 0.38
+    let c3 = f.w - c1 - c2 - 2 * gap
+    let x2 = f.ml + c1 + gap
+    let x3 = x2 + c2 + gap
+    let col-h = f.bot - y
+    lined-block(prof, f.ml, y, c1, label-text: "Destination & Dates", lines: 2, spacing: 18pt)
+    lined-block(prof, f.ml, y + 48pt, c1, label-text: "Flights / Rail / Confirmations", lines: 2, spacing: 18pt)
+    lined-block(prof, f.ml, y + 96pt, c1, label-text: "Hotel / Lodging & Address", lines: 3, spacing: 18pt, color: "faint")
+    lined-block(prof, f.ml, y + 162pt, c1, label-text: "Contacts & Notes", lines: 3, spacing: 18pt, color: "faint")
+    lined-block(prof, x2, y, c2, label-text: "Day-by-Day Itinerary", lines: tpl-fit-lines(col-h, spacing: 21pt), spacing: 21pt, color: "faint")
+    task-list-block(prof, x3, y, c3, label-text: "Packing List", count: tpl-fit-tasks(col-h, spacing: 19pt), spacing: 19pt)
+  } else {
+    let gap = 12pt
+    let cw = (f.w - gap) / 2
+    lined-block(prof, f.ml, y, cw, label-text: "Destination & Dates", lines: 2, spacing: 18pt)
+    lined-block(prof, f.ml + cw + gap, y, cw, label-text: "Flights / Rail / Confirmations", lines: 2, spacing: 18pt)
 
-  let y2 = y + 66pt
-  lined-block(prof, f.ml, y2, cw, label-text: "Hotel / Lodging & Address", lines: 3, spacing: 18pt, color: "faint")
-  lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "Contacts & Notes", lines: 3, spacing: 18pt, color: "faint")
+    let y2 = y + 66pt
+    lined-block(prof, f.ml, y2, cw, label-text: "Hotel / Lodging & Address", lines: 3, spacing: 18pt, color: "faint")
+    lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "Contacts & Notes", lines: 3, spacing: 18pt, color: "faint")
 
-  let y3 = y2 + 86pt
-  let left-w = f.w * 0.60
-  let right-w = f.w - left-w - gap
-  lined-block(prof, f.ml, y3, left-w, label-text: "Day-by-Day Itinerary", lines: 14, spacing: 21pt, color: "faint")
-  task-list-block(prof, f.ml + left-w + gap, y3, right-w, label-text: "Packing List", count: 15, spacing: 19pt)
+    let y3 = y2 + 86pt
+    let left-w = f.w * 0.60
+    let right-w = f.w - left-w - gap
+    lined-block(prof, f.ml, y3, left-w, label-text: "Day-by-Day Itinerary", lines: 14, spacing: 21pt, color: "faint")
+    task-list-block(prof, f.ml + left-w + gap, y3, right-w, label-text: "Packing List", count: 15, spacing: 19pt)
+  }
 }
 
 #let render-kanban(prof, f) = {
   let y = f.top
   let gap = 8pt
-  let cw = (f.w - 3 * gap) / 4
+  // Landscape: six workflow lanes (wider board); portrait keeps four.
+  // Card band count derives from the column height so bands keep a usable
+  // writing height in every host frame. Accent follows the DOING lane by name.
+  let cols = if f.w > f.h {
+    ("BACKLOG", "READY", "DOING", "WAITING", "REVIEW", "DONE")
+  } else {
+    ("BACKLOG", "DOING", "WAITING", "DONE")
+  }
+  let n = cols.len()
+  let cw = (f.w - (n - 1) * gap) / n
   let ch = f.bot - y
-  let cols = ("BACKLOG", "DOING", "WAITING", "DONE")
+  let cards = if f.w > f.h { calc.max(3, calc.floor((ch - 26pt) / 56pt)) } else { 7 }
   for (i, name) in cols.enumerate() {
     let cx = f.ml + i * (cw + gap)
     place(top + left, dx: cx, dy: y,
@@ -411,11 +607,10 @@
     )
     place(top + left, dx: cx, dy: y,
       box(width: cw, height: 20pt, align(center + horizon,
-        mono(prof, size: 6.2pt, weight: "bold", color: if i == 1 { "accent" } else { "mid" }, tracking: 0.7pt)[#name]
+        mono(prof, size: 6.2pt, weight: "bold", color: if name == "DOING" { "accent" } else { "mid" }, tracking: 0.7pt)[#name]
       ))
     )
     hrule(prof, cx + 6pt, cx + cw - 6pt, y + 20pt, color: "line", width: p-pt(prof.strokes_pt.hairline))
-    let cards = 7
     let card-h = (ch - 26pt) / cards
     for k in range(1, cards) {
       hrule(prof, cx + 6pt, cx + cw - 6pt, y + 22pt + k * card-h, color: "faint", width: p-pt(prof.strokes_pt.hairline), dash: (2pt, 2pt))
@@ -426,19 +621,38 @@
 #let render-decision-journal(prof, f) = {
   tpl-title-bar(prof, f, "Decision Journal", subtitle: "CONTEXT · OPTIONS · REVIEW")
   let y = f.top + 32pt
-  let gap = 14pt
-  let cw = (f.w - gap) / 2
-  lined-block(prof, f.ml, y, f.w, label-text: "Decision & Context (What & Why Now)", lines: 4, spacing: 19pt)
-  let y2 = y + 106pt
-  lined-block(prof, f.ml, y2, cw, label-text: "Options Considered", lines: 5, spacing: 19pt, color: "faint")
-  lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "Key Assumptions & Unknowns", lines: 5, spacing: 19pt, color: "faint")
-  let y3 = y2 + 124pt
-  lined-block(prof, f.ml, y3, cw, label-text: "Upside / Best Case", lines: 4, spacing: 19pt, color: "faint")
-  lined-block(prof, f.ml + cw + gap, y3, cw, label-text: "Downside / Mitigation", lines: 4, spacing: 19pt, color: "faint")
-  let y4 = y3 + 106pt
-  lined-block(prof, f.ml, y4, f.w, label-text: "Choice Made & Expected Outcome", lines: 3, spacing: 19pt)
-  let y5 = y4 + 84pt
-  lined-block(prof, f.ml, y5, f.w, label-text: "6-Month Review Date & Actual Result", lines: 3, spacing: 19pt, color: "faint")
+  if f.w > f.h {
+    // Landscape: full-width Context, then a 3 x 2 grid of the six fields
+    // with cell-derived writing counts.
+    let gap = 12pt
+    lined-block(prof, f.ml, y, f.w, label-text: "Decision & Context (What & Why Now)", lines: 3, spacing: 19pt)
+    let g-y = y + 68pt
+    let cw = (f.w - 2 * gap) / 3
+    let chh = (f.bot - g-y - gap) / 2
+    let fields = (
+      ("Options Considered", "faint"), ("Key Assumptions & Unknowns", "faint"), ("Upside / Best Case", "faint"),
+      ("Downside / Mitigation", "faint"), ("Choice Made & Expected Outcome", "line"), ("6-Month Review & Result", "faint"),
+    )
+    for (i, (lbl, colr)) in fields.enumerate() {
+      let r = calc.quo(i, 3)
+      let c = calc.rem(i, 3)
+      lined-block(prof, f.ml + c * (cw + gap), g-y + r * (chh + gap), cw, label-text: lbl, lines: tpl-fit-lines(chh, spacing: 18pt), spacing: 18pt, color: colr)
+    }
+  } else {
+    let gap = 14pt
+    let cw = (f.w - gap) / 2
+    lined-block(prof, f.ml, y, f.w, label-text: "Decision & Context (What & Why Now)", lines: 4, spacing: 19pt)
+    let y2 = y + 106pt
+    lined-block(prof, f.ml, y2, cw, label-text: "Options Considered", lines: 5, spacing: 19pt, color: "faint")
+    lined-block(prof, f.ml + cw + gap, y2, cw, label-text: "Key Assumptions & Unknowns", lines: 5, spacing: 19pt, color: "faint")
+    let y3 = y2 + 124pt
+    lined-block(prof, f.ml, y3, cw, label-text: "Upside / Best Case", lines: 4, spacing: 19pt, color: "faint")
+    lined-block(prof, f.ml + cw + gap, y3, cw, label-text: "Downside / Mitigation", lines: 4, spacing: 19pt, color: "faint")
+    let y4 = y3 + 106pt
+    lined-block(prof, f.ml, y4, f.w, label-text: "Choice Made & Expected Outcome", lines: 3, spacing: 19pt)
+    let y5 = y4 + 84pt
+    lined-block(prof, f.ml, y5, f.w, label-text: "6-Month Review Date & Actual Result", lines: 3, spacing: 19pt, color: "faint")
+  }
 }
 
 #let render-home-maintenance(prof, f) = {
@@ -468,7 +682,7 @@
   }
 }
 
-// ---------- SIMPLE NOTES / PAPER TEMPLATES (7) ----------
+// ---------- SIMPLE NOTES / PAPER TEMPLATES (9) ----------
 
 #let render-paper-dotted(prof, f) = {
   place(top + left, dx: f.ml, dy: f.top, dot-grid-box(prof, f.w, f.h))
@@ -531,17 +745,20 @@
   }
 }
 
-// Slides / Storyboard: 6 crisp 16:9 slide wireframes (2 cols x 3 rows) with speaker-notes lines under each
+// Slides / Storyboard: 6 crisp 16:9 slide wireframes (portrait 2 cols x 3 rows,
+// landscape 3 cols x 2 rows) with speaker-notes lines under each
 #let render-paper-slides(prof, f) = {
   let cgap = 14pt
   let rgap = 12pt
-  let cw = (f.w - cgap) / 2
-  let slot-h = (f.h - 2 * rgap) / 3
-  let slide-h = cw * 9 / 16 // exact 16:9 ratio
+  let g = slide-grid(f, cgap: cgap, rgap: rgap)
+  let cols = g.cols
+  let cw = g.cw
+  let slot-h = g.slot-h
+  let slide-h = g.slide-h
 
   for i in range(6) {
-    let r = calc.quo(i, 2)
-    let c = calc.rem(i, 2)
+    let r = calc.quo(i, cols)
+    let c = calc.rem(i, cols)
     let cx = f.ml + c * (cw + cgap)
     let cy = f.top + r * (slot-h + rgap)
     place(top + left, dx: cx, dy: cy,
@@ -591,29 +808,57 @@
 }
 
 // Project Overview: Goal & Outcome, Milestones, Action Items, and Open Dotted Notes
+// Landscape: left column stacks Goal, Milestones, Next Actions; right column is a
+// full-height notes canvas.
 #let render-project-overview(prof, f) = {
   let y = f.top
-  lined-block(prof, f.ml, y, f.w, label-text: "Goal & Outcome", lines: 3, spacing: 20pt)
-  let mid-y = y + 86pt
-  let gap = 14pt
-  let cw = (f.w - gap) / 2
-  task-list-block(prof, f.ml, mid-y, cw, label-text: "Milestones", count: 5, spacing: 19pt)
-  task-list-block(prof, f.ml + cw + gap, mid-y, cw, label-text: "Next Actions", count: 5, spacing: 19pt)
-  let notes-y = mid-y + 120pt
-  dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Key Notes & Decisions")
+  if f.w > f.h {
+    let gap = 14pt
+    let cw = (f.w - gap) / 2
+    let nx = f.ml + cw + gap
+    lined-block(prof, f.ml, y, cw, label-text: "Goal & Outcome", lines: 3, spacing: 20pt)
+    let mid-y = y + 74pt
+    task-list-block(prof, f.ml, mid-y, cw, label-text: "Milestones", count: 5, spacing: 19pt)
+    let act-y = mid-y + 114pt
+    task-list-block(prof, f.ml, act-y, cw, label-text: "Next Actions", count: tpl-fit-tasks(f.bot - act-y, spacing: 19pt), spacing: 19pt)
+    dot-notes-block(prof, nx, y, cw, f.bot - y, label-text: "Key Notes & Decisions")
+  } else {
+    lined-block(prof, f.ml, y, f.w, label-text: "Goal & Outcome", lines: 3, spacing: 20pt)
+    let mid-y = y + 86pt
+    let gap = 14pt
+    let cw = (f.w - gap) / 2
+    task-list-block(prof, f.ml, mid-y, cw, label-text: "Milestones", count: 5, spacing: 19pt)
+    task-list-block(prof, f.ml + cw + gap, mid-y, cw, label-text: "Next Actions", count: 5, spacing: 19pt)
+    let notes-y = mid-y + 120pt
+    dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Key Notes & Decisions")
+  }
 }
 
 // Area Overview: Purpose & Standards, Ongoing Routines, Active Initiatives, and Open Notes
+// Landscape: left column stacks Purpose, Routines, Initiatives; right column is a
+// full-height notes canvas.
 #let render-area-overview(prof, f) = {
   let y = f.top
-  lined-block(prof, f.ml, y, f.w, label-text: "Purpose & Standards", lines: 4, spacing: 20pt)
-  let mid-y = y + 106pt
-  let gap = 14pt
-  let cw = (f.w - gap) / 2
-  lined-block(prof, f.ml, mid-y, cw, label-text: "Ongoing Routines", lines: 4, spacing: 20pt)
-  task-list-block(prof, f.ml + cw + gap, mid-y, cw, label-text: "Active Initiatives", count: 4, spacing: 20pt)
-  let notes-y = mid-y + 108pt
-  dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Open Notes")
+  if f.w > f.h {
+    let gap = 14pt
+    let cw = (f.w - gap) / 2
+    let nx = f.ml + cw + gap
+    lined-block(prof, f.ml, y, cw, label-text: "Purpose & Standards", lines: 4, spacing: 20pt)
+    let mid-y = y + 94pt
+    lined-block(prof, f.ml, mid-y, cw, label-text: "Ongoing Routines", lines: 4, spacing: 20pt)
+    let ini-y = mid-y + 94pt
+    task-list-block(prof, f.ml, ini-y, cw, label-text: "Active Initiatives", count: tpl-fit-tasks(f.bot - ini-y, spacing: 20pt), spacing: 20pt)
+    dot-notes-block(prof, nx, y, cw, f.bot - y, label-text: "Open Notes")
+  } else {
+    lined-block(prof, f.ml, y, f.w, label-text: "Purpose & Standards", lines: 4, spacing: 20pt)
+    let mid-y = y + 106pt
+    let gap = 14pt
+    let cw = (f.w - gap) / 2
+    lined-block(prof, f.ml, mid-y, cw, label-text: "Ongoing Routines", lines: 4, spacing: 20pt)
+    task-list-block(prof, f.ml + cw + gap, mid-y, cw, label-text: "Active Initiatives", count: 4, spacing: 20pt)
+    let notes-y = mid-y + 108pt
+    dot-notes-block(prof, f.ml, notes-y, f.w, f.bot - notes-y, label-text: "Open Notes")
+  }
 }
 
 // Storybook (Dotted): top ~54% clean framed sketch canvas + bottom ~46% 5 mm dotted notes (1.5x dot gap below frame)
@@ -634,25 +879,37 @@
   }
 }
 
-// Slides (Dotted): 6 crisp 16:9 slide wireframes (2 cols x 3 rows) with 5 mm dotted speaker notes (1.25x dot gap below frame)
+// Slides (Dotted): 6 crisp 16:9 slide wireframes (portrait 2 cols x 3 rows,
+// landscape 3 cols x 2 rows) with 5 mm dotted speaker notes (1.25x dot gap below frame)
 #let render-paper-slides-dotted(prof, f) = {
   let cgap = 14pt
   let rgap = 12pt
-  let cw = (f.w - cgap) / 2
-  let slot-h = (f.h - 2 * rgap) / 3
-  let slide-h = cw * 9 / 16
+  let g = slide-grid(f, cgap: cgap, rgap: rgap)
+  let cols = g.cols
+  let cw = g.cw
+  let slot-h = g.slot-h
+  let slide-h = g.slide-h
   let step = p-mm(prof.grid.dot_spacing_mm)
   let r-dot = p-pt(prof.strokes_pt.dot_radius)
   let dc = p-col(prof, "dot")
   let top-gap = 1.25 * step
-  let cols = calc.floor(cw / step)
-  let ox = (cw - cols * step) / 2
+  let cols-n = calc.floor(cw / step)
+  let ox = (cw - cols-n * step) / 2
   let avail-h = slot-h - slide-h - top-gap
-  let rows = if avail-h >= 0pt { calc.floor(avail-h / step) } else { -1 }
+  // Landscape keeps the last dot row inside the slot by reserving the dot radius
+  let rows = if avail-h >= 0pt {
+    if f.w > f.h {
+      if avail-h >= 2 * r-dot { calc.floor((avail-h - 2 * r-dot) / step) } else { -1 }
+    } else {
+      calc.floor(avail-h / step)
+    }
+  } else {
+    -1
+  }
 
   for i in range(6) {
-    let r = calc.quo(i, 2)
-    let c = calc.rem(i, 2)
+    let r = calc.quo(i, cols)
+    let c = calc.rem(i, cols)
     let cx = f.ml + c * (cw + cgap)
     let cy = f.top + r * (slot-h + rgap)
     place(top + left, dx: cx, dy: cy,
@@ -664,7 +921,7 @@
     if rows >= 0 {
       let y0 = cy + slide-h + top-gap
       for row in range(rows + 1) {
-        for col in range(cols + 1) {
+        for col in range(cols-n + 1) {
           place(top + left, dx: cx + ox + col * step - r-dot, dy: y0 + row * step - r-dot,
             circle(radius: r-dot, fill: dc)
           )
