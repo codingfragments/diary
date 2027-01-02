@@ -759,7 +759,11 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
     if (targetPage === "week") return altHint("week", cfg.options.week_variant, "pages/week.typ");
     if (targetPage === "month-jan" || targetPage === "month-may") return altHint("month", cfg.options.month_variant, "pages/month.typ");
     if (targetPage === "day-weekday") return altHint("workday", cfg.options.workday_variant, "pages/day.typ");
-    if (targetPage === "day-weekend") return altHint("weekend", cfg.options.weekend_variant, "pages/day.typ");
+    // same-as-workday delegates to the ACTIVE workday body (L7 triage finding)
+    if (targetPage === "day-weekend") {
+      const wev = cfg.options.weekend_variant === "same-as-workday" ? cfg.options.workday_variant : cfg.options.weekend_variant;
+      return altHint("weekend", wev, "pages/day.typ");
+    }
     if (targetPage === "day-notes") return altHint("notes", cfg.options.weekday_notes_style, "pages/day.typ");
 
     const pageMeta = PAGE_CATALOG.find((p) => p.id === targetPage);
@@ -2099,15 +2103,47 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const vParam = url.searchParams.get("version");
         const ver = vParam ? Number(vParam) : item.activeVersion;
         if (!Number.isInteger(ver) || ver < 1) return jsonRes({ error: "Invalid version" }, 400);
-        const curSrc = await readCraftedItemSource(dataPaths.craftedDir, slug, ver);
-        if (curSrc === null) return jsonRes({ error: `Version v${ver} not found` }, 404);
-        const prevSrc = ver > 1 ? await readCraftedItemSource(dataPaths.craftedDir, slug, ver - 1) : undefined;
-        const diff = computeUnifiedDiff(craftedItemRelPath(slug), prevSrc ?? undefined, curSrc);
-        const files = diff ? [diff] : [];
-        // Resolve the snapshot that actually exists for this version: a version
-        // crafted (or refined) in landscape only has -landscape snapshots.
+        const entry = item.versions.find((v) => v.version === ver);
+        const operationOrientation = entry?.orientation ?? "portrait";
+
+        // L7 (SETUP.md section 7): the diff shows the module(s) this operation
+        // actually changed. The parent of each orientation's source is the most
+        // recent earlier snapshot whose source REFERENCE differs, so legacy ver-1
+        // assumptions and cross-orientation refinements both resolve correctly.
+        const prevRefFor = (orientation: "portrait" | "landscape"): number | undefined => {
+          const curRef = orientation === "landscape" ? entry?.sources?.landscape : entry?.sources?.portrait;
+          const earlier = item.versions
+            .filter((v) => v.version < ver)
+            .slice()
+            .sort((a, b) => b.version - a.version);
+          for (const v of earlier) {
+            const ref = orientation === "landscape" ? v.sources?.landscape : (v.sources?.portrait ?? v.version);
+            if (curRef !== undefined && ref === curRef) continue; // unchanged since then
+            return ref;
+          }
+          return undefined;
+        };
+
+        const files: FileDiffRecord[] = [];
+        const orientationsToDiff: Array<"portrait" | "landscape"> =
+          operationOrientation === "both" ? ["portrait", "landscape"] : [operationOrientation === "landscape" ? "landscape" : "portrait"];
+        for (const orientation of orientationsToDiff) {
+          const curSrc = await readCraftedItemSource(dataPaths.craftedDir, slug, ver, orientation);
+          if (curSrc === null) continue;
+          const prevRef = prevRefFor(orientation);
+          const prevSrc = prevRef !== undefined ? await readCraftedItemSource(dataPaths.craftedDir, slug, prevRef, orientation) : undefined;
+          const diff = computeUnifiedDiff(craftedItemRelPath(slug, orientation), prevSrc ?? undefined, curSrc);
+          if (diff) files.push(diff);
+        }
+        const curSrcCheck = await readCraftedItemSource(dataPaths.craftedDir, slug, ver, "portrait");
+        if (curSrcCheck === null && files.length === 0) return jsonRes({ error: "Version v" + String(ver) + " not found" }, 404);
+
+        // Resolve the snapshot that actually exists for this version: prefer the
+        // orientation whose renderer produced the historical PNGs, then probe the other.
         const resolveSnapshot = async (kind: "before" | "after", v: number): Promise<string | null> => {
-          for (const orientation of ["portrait", "landscape"] as const) {
+          const pref = entry?.previewOrientation === "landscape" ? "landscape" : "portrait";
+          const order = pref === "landscape" ? (["landscape", "portrait"] as const) : (["portrait", "landscape"] as const);
+          for (const orientation of order) {
             const name = craftedSnapshotName(slug, v, kind, orientation);
             try {
               await stat(path.join(previewsDir, name));
@@ -2119,12 +2155,14 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
           return null;
         };
         const beforeUrl = ver > 1 ? await resolveSnapshot("before", ver - 1) : null;
-        const afterUrl = (await resolveSnapshot("after", ver)) ?? `/api/previews/${craftedSnapshotName(slug, ver, "after")}`;
+        const afterUrl = (await resolveSnapshot("after", ver)) ?? `/api/previews/${craftedSnapshotName(slug, ver, "after", entry?.previewOrientation ?? "portrait")}`;
+        const orientLabel = operationOrientation === "both" ? " (both orientations)" : operationOrientation === "landscape" ? " (landscape module)" : "";
         return jsonRes({
           ok: true,
           title: `${item.title} (v${ver})`,
-          subtitle: ver > 1 ? `Crafted ${item.kind} diff: v${ver - 1} -> v${ver}` : `Crafted ${item.kind}: initial v1`,
+          subtitle: ver > 1 ? `Crafted ${item.kind} diff: v${ver - 1} -> v${ver}${orientLabel}` : `Crafted ${item.kind}: initial v${ver}${orientLabel}`,
           version: ver,
+          orientation: operationOrientation,
           diffStat: formatDiffStat(files),
           files,
           beforePreviewUrl: beforeUrl,
@@ -2137,9 +2175,24 @@ export function createApp(repoRoot: string, cliOverride?: Partial<StudioCliConfi
         const slug = craftedSrcMatch[1]!;
         const vRaw = url.searchParams.get("version");
         const ver = vRaw ? Number(vRaw) : undefined;
-        const content = await readCraftedItemSource(dataPaths.craftedDir, slug, Number.isInteger(ver) ? ver : undefined);
+        // L7 (SETUP.md section 7): orientation selects the module; landscape reads
+        // fall back to the portrait source for grandfathered single-file items.
+        const oRaw = url.searchParams.get("orientation");
+        if (oRaw !== null && oRaw !== "portrait" && oRaw !== "landscape") {
+          return jsonRes({ error: "Invalid orientation: must be 'portrait' or 'landscape'" }, 400);
+        }
+        const orientation = oRaw === "landscape" ? "landscape" : "portrait";
+        const content = await readCraftedItemSource(dataPaths.craftedDir, slug, Number.isInteger(ver) ? ver : undefined, orientation);
         if (content === null) return jsonRes({ error: `Crafted item '${slug}' not found` }, 404);
-        return jsonRes({ ok: true, slug, version: ver ?? null, content });
+        let landscapeModule = false;
+        try {
+          await stat(craftedItemFilePath(dataPaths.craftedDir, slug, "landscape"));
+          landscapeModule = true;
+        } catch {
+          // no dedicated landscape module
+        }
+        const fallback = orientation === "landscape" && !landscapeModule;
+        return jsonRes({ ok: true, slug, version: ver ?? null, orientation, landscapeModule, fallback, content });
       }
 
       const craftedVerMatch = pathname.match(/^\/api\/crafted\/([a-z0-9-]+)\/version$/);

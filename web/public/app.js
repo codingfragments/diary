@@ -3759,11 +3759,19 @@ function renderCraftedStudioList() {
           ? `TEMPLATE · ${it.templateGroup || "Structured"}`
           : `PAGE · ${it.cadence}`;
 
+    // L7 (SETUP.md section 7): version buttons label which orientation(s) the
+    // operation authored (L = landscape module, P = portrait module, Both).
+    const verLabel = (v) => {
+      const o = v.orientation || "portrait";
+      const suffix = o === "landscape" ? " L" : o === "both" ? " Both" : o === "portrait" ? " P" : "";
+      return `v${v.version}${suffix}`;
+    };
     const verButtons = (it.versions || []).map((v) =>
       el("button", {
         class: `btn small ${it.activeVersion === v.version ? "primary" : "secondary"}`,
         style: "padding:2px 7px;font-size:11px",
-        text: `v${v.version}`,
+        title: v.orientation === "landscape" ? "Landscape module change" : v.orientation === "both" ? "Both modules authored" : "Portrait module change",
+        text: verLabel(v),
         onclick: async () => {
           if (it.activeVersion === v.version) return;
           const res = await fetch(`/api/crafted/${encodeURIComponent(it.slug)}/version`, {

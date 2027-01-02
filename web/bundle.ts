@@ -261,7 +261,17 @@ export interface BundleCraftedEntry {
   pillLabel: string;
   description: string;
   activeVersion: number;
-  versions: Array<{ version: number; createdAt: string; summary: string; prompt: string }>;
+  versions: Array<{
+    version: number;
+    createdAt: string;
+    summary: string;
+    prompt: string;
+    /** L7 per-orientation module metadata (absent on legacy bundles). */
+    orientation?: "portrait" | "landscape" | "both";
+    baseVersion?: number | null;
+    sources?: { portrait: number; landscape?: number };
+    previewOrientation?: "portrait" | "landscape";
+  }>;
   includesHistory: boolean;
 }
 
@@ -409,19 +419,34 @@ export async function exportCustomizationBundle(
   for (const slug of selectedCrafted) {
     const item = craftedManifest.items.find((it) => it.slug === slug);
     if (!item) continue;
-    const activeSrc = await readCraftedItemSource(paths.craftedDir, slug);
+    const activeSrc = await readCraftedItemSource(paths.craftedDir, slug, undefined, "portrait");
     if (activeSrc === null) continue;
     zipEntries.push({ name: `crafted/items/${slug}.typ`, data: activeSrc });
+    // L7 (SETUP.md section 7): carry the landscape module when one exists
+    const activeLs = await readCraftedItemSource(paths.craftedDir, slug, undefined, "landscape");
+    const hasLandscapeModule = activeLs !== null && activeLs !== activeSrc;
+    if (hasLandscapeModule) {
+      zipEntries.push({ name: `crafted/items/${slug}.landscape.typ`, data: activeLs! });
+    }
 
     let copiedHistory = false;
     if (includeVersions && item.versions.length > 0) {
       for (const v of item.versions) {
+        // Portrait snapshot
         try {
-          const vSrc = await readFile(craftedVersionFilePath(paths.craftedDir, slug, v.version), "utf8");
+          const vSrc = await readFile(craftedVersionFilePath(paths.craftedDir, slug, v.version, "portrait"), "utf8");
           zipEntries.push({ name: `crafted/versions/${slug}/v${v.version}.typ`, data: vSrc });
           copiedHistory = true;
         } catch {
           // skip missing historical file
+        }
+        // Landscape snapshot (per-orientation modules)
+        try {
+          const vSrcLs = await readFile(craftedVersionFilePath(paths.craftedDir, slug, v.version, "landscape"), "utf8");
+          zipEntries.push({ name: `crafted/versions/${slug}/v${v.version}.landscape.typ`, data: vSrcLs });
+          copiedHistory = true;
+        } catch {
+          // skip missing historical landscape file
         }
       }
     }
@@ -441,6 +466,10 @@ export async function exportCustomizationBundle(
         createdAt: v.createdAt,
         summary: v.summary,
         prompt: v.prompt,
+        orientation: v.orientation,
+        baseVersion: v.baseVersion,
+        sources: v.sources,
+        previewOrientation: v.previewOrientation,
       })),
       includesHistory: copiedHistory,
     });
@@ -688,6 +717,8 @@ export async function applyCustomizationBundle(
   for (const slug of selCrafted) {
     const entry = inspected.items.crafted.find((c) => c.slug === slug);
     const rawTyp = files.get(`crafted/items/${slug}.typ`);
+    // L7: per-orientation modules — a landscape module rides along when present
+    const rawTypLs = files.get(`crafted/items/${slug}.landscape.typ`);
     if (!entry || !rawTyp) continue;
 
     if (entry.kind !== "alternative" && entry.kind !== "page") continue;
@@ -729,12 +760,21 @@ export async function applyCustomizationBundle(
         createdAt: now,
         updatedAt: now,
       };
+      nextItem.versions[0]!.orientation = rawTypLs ? "both" : "portrait";
+      nextItem.versions[0]!.sources = { portrait: 1, ...(rawTypLs ? { landscape: 1 } : {}) };
       if (idx >= 0) manifest.items[idx] = nextItem;
       else manifest.items.push(nextItem);
-      await atomicWriteFile(craftedVersionFilePath(paths.craftedDir, slug, 1), typSource);
-      await atomicWriteFile(craftedItemFilePath(paths.craftedDir, slug), typSource);
+      await atomicWriteFile(craftedVersionFilePath(paths.craftedDir, slug, 1, "portrait"), typSource);
+      await atomicWriteFile(craftedItemFilePath(paths.craftedDir, slug, "portrait"), typSource);
+      if (rawTypLs) {
+        const typSourceLs = dec.decode(rawTypLs);
+        await atomicWriteFile(craftedVersionFilePath(paths.craftedDir, slug, 1, "landscape"), typSourceLs);
+        await atomicWriteFile(craftedItemFilePath(paths.craftedDir, slug, "landscape"), typSourceLs);
+      } else {
+        await rm(craftedItemFilePath(paths.craftedDir, slug, "landscape"), { force: true }).catch(() => undefined);
+      }
       await saveCraftedManifest(paths.craftedDir, manifest);
-      summary.imported.push(`crafted:${slug}`);
+      summary.imported.push(`crafted:${slug}${rawTypLs ? " (portrait + landscape)" : ""}`);
     } else {
       // New item OR conflict with policy === "version" (appends as next vN+1 without losing local history!)
       const saved = await upsertCraftedItemVersion(
@@ -749,10 +789,11 @@ export async function applyCustomizationBundle(
           pillLabel: entry.pillLabel,
           description: entry.description,
         },
-        typSource,
+        rawTypLs ? { portrait: typSource, landscape: dec.decode(rawTypLs) } : typSource,
         entry.versions?.[entry.versions.length - 1]?.prompt || "Imported from bundle",
         entry.conflict ? "Imported from bundle (new version)" : "Imported from bundle",
         null,
+        { orientation: rawTypLs ? "both" : "portrait", baseVersion: entry.conflict ? null : null },
       );
       if (entry.conflict) {
         summary.versioned.push(`crafted:${slug} (v${saved.activeVersion})`);

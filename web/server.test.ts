@@ -2911,6 +2911,17 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
         "p",
         "v1",
       );
+      // L7 (SETUP.md section 7): seed a per-orientation item (portrait + landscape modules)
+      const dualSrc = (label: string) => `#let render(prof, cfg, ctx) = { /* ${label} */ }\n`;
+      await upsertCraftedItemVersion(
+        craftedDirA,
+        { slug: "dual-item", kind: "page", cadence: "diary", title: "Dual Item", pillLabel: "Dual", description: "Both orientations" },
+        { portrait: dualSrc("portrait"), landscape: dualSrc("landscape") },
+        "p",
+        "v1",
+        null,
+        { orientation: "both", baseVersion: null },
+      );
       await upsertCraftedItemVersion(
         craftedDirA,
         { slug: "retro-tpl", kind: "page", cadence: "template", templateGroup: "Structured", title: "Retro Board", pillLabel: "Retro", description: "Retro template" },
@@ -2990,7 +3001,7 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       );
       expect(inspRes.status).toBe(200);
       const insp = (await inspRes.json()) as any;
-      expect(insp.items.crafted).toHaveLength(2);
+      expect(insp.items.crafted).toHaveLength(3); // compact-wk + dual-item (L7 per-orientation) + retro-tpl
       expect(insp.items.crafted[0].conflict).toBe(false);
       expect(insp.items.templates).toHaveLength(1);
       expect(insp.items.profiles).toHaveLength(1);
@@ -3021,6 +3032,16 @@ describe("Crafted pages, layout alternatives & adaptive navigation (LLM mode)", 
       expect(impData.configNames).toContain("2027");
       expect(impData.configNames).toContain("2027-imported");
       expect(impData.config.options.week_variant).toBe("compact-wk");
+
+      // L7 (SETUP.md section 7): the per-orientation item round-trips with BOTH modules
+      const dualP = await readCraftedItemSource(path.join(homeB, "crafted"), "dual-item", undefined, "portrait");
+      const dualL = await readCraftedItemSource(path.join(homeB, "crafted"), "dual-item", undefined, "landscape");
+      expect(dualP).toContain("portrait");
+      expect(dualL).toContain("landscape");
+      const dualManifest = await loadCraftedManifest(path.join(homeB, "crafted"));
+      const dualItem = dualManifest.items.find((i: any) => i.slug === "dual-item");
+      expect(dualItem?.versions[0]?.orientation).toBe("both");
+      expect(dualItem?.versions[0]?.sources).toEqual({ portrait: 1, landscape: 1 });
 
       // Render real Typst previews on Home B using the imported crafted items + imported custom profile!
       for (const pageType of ["week", "tpl:retro-tpl"]) {
