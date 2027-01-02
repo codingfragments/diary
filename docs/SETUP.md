@@ -238,6 +238,7 @@ Adjustments are scoped to the orientation they are asked for: portrait and lands
 - Built-in pages keep their single adaptive file. A landscape LLM change edits only the landscape branch of the target renderer, and the flow enforces portrait pixel-identity before/after so a landscape-only request can never alter the portrait diary. (Landing in L7 part 2.)
 - The annotator is orientation-scoped (part 1, done): sessions carry their own orientation and page dimensions, coordinates live in the annotated orientation's page space, and the exported `annotations.json` + prompt state that space explicitly. The Device UI overlay stays portrait-only (it derives from portrait profile dimensions).
 - Requests record their orientation. Landscape change requests are orientation-scoped end to end: built-in targets are verified by the portrait pixel-identity guard (target page + full portrait sampler rasters byte-identical before persistence, both storage modes, repo mode restores on violation) and crafted targets persist only through the touched orientation module (sibling hash-guarded). Landscape new-page requests stay rejected until orientation-scoped creation gets a design decision.
+- Customization bundles carry both orientation modules (active and versioned history) with their lineage metadata; `/api/crafted/<slug>/source?orientation=landscape` serves the landscape module (with a fallback indicator for grandfathered items), and version history labels which orientation each version authored.
 
 ### Acceptance split
 
